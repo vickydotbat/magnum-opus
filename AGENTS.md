@@ -26,6 +26,7 @@ A hook reads state: the branch, the files, the exit code. A hook never polices t
 - Rules: name a rule by its term of art first (_idempotent_, _fail closed_, _single source of truth_), then the rule.
 - Commit kinds and file names: plain words.
 - Skill headers: the line under a skill's title leads with its rule, borrowed from a like-minded statement and then made exact, never a trope for its own sake: `> _There can be only one: one screen, one commit, one branch._`. `scripts/skills.test.sh` checks the form.
+  Proven by: scripts/skills.test.sh
 
 ## Ubiquitous language
 
