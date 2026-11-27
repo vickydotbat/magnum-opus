@@ -52,6 +52,17 @@ Run `claude plugin validate .` and `scripts/check` before every push. `scripts/c
 
 Run eval cases only through `scripts/eval`, which keeps their sandbox writable. `scripts/eval.test.ts` proves it.
 
+## Scripts and hooks
+
+ADR-0002 holds the rule. To add one:
+
+1. Write it as `.ts` with `node:` imports. A hook goes in `plugins/magnum-opus/hooks/`, and a repo script in `scripts/`.
+2. Run it through the launcher. A hook's command in `hooks/hooks.json` is `"${CLAUDE_PLUGIN_ROOT}/bin/run-ts" --hook "${CLAUDE_PLUGIN_ROOT}/hooks/<name>.ts"`. A repo script gets a sh file that runs `plugins/magnum-opus/bin/run-ts` on it, as `scripts/eval` does.
+3. Test it in `scripts/<name>.test.ts` with `node:test`.
+
+Done when `scripts/check` exits 0.
+  Proven by: scripts/check
+
 ## What stays out of the repo
 
 Plans, research and status reports stay out of the repo. The repo holds durable reference only: the README, the goals, the decision records, the guides and the code.

@@ -31,7 +31,7 @@ for (const plugin of readdirSync(dir)) {
     seen++;
     if (!want.test(c)) {
       console.log(
-        `FAIL: ${plugin}/hooks/hooks.json: a hook runs without bin/run-ts --hook: ${c}`,
+        `FAIL: ${plugin}/hooks/hooks.json: a hook runs without bin/run-ts --hook (ADR-0002): ${c}`,
       );
       bad = 1;
     }
