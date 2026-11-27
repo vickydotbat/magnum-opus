@@ -4,12 +4,12 @@ What magnum-opus is for. Weigh every change against these goals, and name the go
 
 ## The goals
 
-1. Brevity: A person reads one screen per piece of work: the plan. Every other text meant for a person fits one screen too, the pull request body included.
+1. Brevity: A person reads one screen per piece of work, the plan. Every other text meant for a person fits one screen too, the pull request body included.
 2. Executable specification: Examples are the truth, and each one becomes a test. Prose explains, and holds no rules. When prose and an example disagree, the example is right.
 3. Leave no trace: Working state dies at merge. Besides the code, a change leaves only its tests, its decision records and one commit message.
-4. Portability: the flow works in any git repository and any project, on any operating system, and in any coding agent that loads skills: Claude Code first, then others such as Antigravity. It needs no tracker, and no particular language, package manager or forge.
-5. Verify state, not words: Hooks read state: the branch, the files, the exit code. No hook polices the order of the agent's work, and none guesses at its prose.
-6. Locality: Each rule lives where it gets used: in the hook that enforces it, the skill that acts on it, or the reviewer that checks it. Another place points at it, never copies it.
+4. Portability: the flow works in any git repository and any project, on any operating system, and in any coding agent that loads skills, Claude Code first, then others such as Antigravity. It needs no tracker, and no particular language, package manager or forge.
+5. Verify state, not words: Hooks read the branch, the files and the exit code. No hook polices the order of the agent's work, and none guesses at its prose.
+6. Locality: Each rule lives where it gets used, in the hook that enforces it, the skill that acts on it, or the reviewer that checks it. Another place points at it, never copies it.
 7. Ubiquitous language: Commit messages, pull request bodies and docs use words every engineer already knows. Playful names stay inside the skills.
 8. Independence: magnum-opus is not built around any repository, and no repository has to be built around it. It reads what a repo, tracker or doc says as a lead, and checks each claim against state before it acts on it. A repo may declare its preferences in its agent docs, such as how it lands changes or whether it wants AI use disclosed. With none declared, the flow runs on its defaults.
 9. Out of the way: with the plugin installed, an agent can do any task without starting a skill or meeting a hook. A skill the agent starts on its own stays only while an eval shows the agent does worse without it.
