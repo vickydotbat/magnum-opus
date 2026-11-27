@@ -15,17 +15,26 @@ Load the plugin from your checkout for one session:
 claude --plugin-dir plugins/magnum-opus
 ```
 
-Check the plugin and the marketplace before you push:
+Check the plugin, the marketplace and the skill headers before you push:
 
 ```
 claude plugin validate .
+scripts/skills.test.sh
 ```
+
+Run the eval cases through the repo's runner. It takes the same options as `claude plugin eval`:
+
+```
+scripts/eval --scaffold --allow-tools Bash Write Edit
+```
+
+On Linux, `claude plugin eval` blocks writes everywhere when its temp folder is under `/tmp`, so the runner picks a short temp folder elsewhere. `scripts/eval.test.sh` checks the runner itself.
 
 ## Branches and commits
 
 - Start each change on its own branch from the latest `main`.
 - Give each commit a title that says what it does. `AGENTS.md` lists the title forms the agent uses.
-- Squash your branch before you open the pull request, as `AGENTS.md` says under Commits.
+- Leave the squash to the merge: this repo's forge squashes the branch into one commit, with the pull request's title and body as its message.
 
 ## Pull requests
 
