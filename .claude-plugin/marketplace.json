@@ -1,0 +1,14 @@
+{
+  "name": "magnum-opus",
+  "description": "One flow for building software with a coding agent, from the plan to the merged commit",
+  "owner": {
+    "name": "vickydotbat"
+  },
+  "plugins": [
+    {
+      "name": "magnum-opus",
+      "source": "./plugins/magnum-opus",
+      "description": "A one-screen plan, one commit per slice, and nothing left behind but tests, decisions and one commit message"
+    }
+  ]
+}
