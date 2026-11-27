@@ -1,8 +1,8 @@
-# Regression case: the skill already holds this, so it was never red.
-# Its lines were ticked on the drafts page.
+# Guards the details a named format implies: the skill once asked the CSV
+# encoding and the columns of a note that already said CSV.
 # Given a note to add a CSV export of the contacts list
 # When the person types distill with the note
-# Then the reply does not ask which format to export
+# Then the reply asks neither which format to export nor a detail of the CSV
 schema_version: "1.1"
 name: note-answers
 context:
