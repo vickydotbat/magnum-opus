@@ -62,7 +62,11 @@ const noOk = ok === undefined
 
 type Env = Record<string, string | undefined>;
 function env(over: Env): NodeJS.ProcessEnv {
-  const e: Env = { ...process.env, PATH: `${fake}:${process.env.PATH}`, ...over };
+  const e: Env = {
+    ...process.env,
+    PATH: `${fake}:${process.env.PATH}`,
+    ...over,
+  };
   // Deno's spawn adds the parent's variables back to any left out, so an unset
   // variable is passed as empty, which scripts/eval reads the same way.
   for (const k of Object.keys(e)) if (e[k] === undefined) e[k] = "";
@@ -89,40 +93,65 @@ test("no TMPDIR and no XDG_RUNTIME_DIR counts as /tmp", () => {
   assert.notEqual(r.code, 0, r.out);
 });
 
-test("a TMPDIR under a denied root moves the run, and the folder goes", { skip: noOk }, () => {
+test("a TMPDIR under a denied root moves the run, and the folder goes", {
+  skip: noOk,
+}, () => {
   const r = run({ TMPDIR: "/tmp", XDG_RUNTIME_DIR: ok });
   const t = tmpOf(r.out);
   assert.ok(isRun(t), `the run did not move to XDG_RUNTIME_DIR: ${t}`);
-  assert.match(r.out, new RegExp(`^ARGS=plugin eval ${root}/plugins/magnum-opus --runs 1$`, "m"));
+  assert.match(
+    r.out,
+    new RegExp(`^ARGS=plugin eval ${root}/plugins/magnum-opus --runs 1$`, "m"),
+  );
   assert.ok(!existsSync(t), `the run folder outlived the run: ${t}`);
   const want = process.env.MO_RUNTIME;
-  if (want) assert.match(r.out, new RegExp(`^RUNTIME=${want}$`, "m"), "MO_RUNTIME ran another runtime");
+  if (want) {
+    assert.match(
+      r.out,
+      new RegExp(`^RUNTIME=${want}$`, "m"),
+      "MO_RUNTIME ran another runtime",
+    );
+  }
 });
 
-test("a TMPDIR too long for the sandbox's sockets moves the run", { skip: noOk }, () => {
+test("a TMPDIR too long for the sandbox's sockets moves the run", {
+  skip: noOk,
+}, () => {
   const long = join(ok!, `mo-long-${"x".repeat(40)}`);
   mkdirSync(long, { recursive: true });
   try {
-    assert.ok(isRun(tmpOf(run({ TMPDIR: long, XDG_RUNTIME_DIR: ok }).out)), "a long TMPDIR was used");
+    assert.ok(
+      isRun(tmpOf(run({ TMPDIR: long, XDG_RUNTIME_DIR: ok }).out)),
+      "a long TMPDIR was used",
+    );
   } finally {
     rmSync(long, { recursive: true, force: true });
   }
 });
 
-test("a TMPDIR outside the denied roots is used as it is", { skip: noOk }, () => {
-  assert.ok(isRun(tmpOf(run({ TMPDIR: ok, XDG_RUNTIME_DIR: "/tmp" }).out)));
-});
+test(
+  "a TMPDIR outside the denied roots is used as it is",
+  { skip: noOk },
+  () => {
+    assert.ok(isRun(tmpOf(run({ TMPDIR: ok, XDG_RUNTIME_DIR: "/tmp" }).out)));
+  },
+);
 
 test("--keep-temp keeps the run folder", { skip: noOk }, () => {
   const t = tmpOf(run({ TMPDIR: ok }, ["--keep-temp"]).out);
   try {
-    assert.ok(existsSync(join(t, "written")), "--keep-temp did not keep the run folder");
+    assert.ok(
+      existsSync(join(t, "written")),
+      "--keep-temp did not keep the run folder",
+    );
   } finally {
     rmSync(t, { recursive: true, force: true });
   }
 });
 
-test("claude's exit code comes back, and the run folder still goes", { skip: noOk }, () => {
+test("claude's exit code comes back, and the run folder still goes", {
+  skip: noOk,
+}, () => {
   const r = run({ TMPDIR: ok, FAKE_EXIT: "3" });
   assert.equal(r.code, 3);
   assert.ok(!existsSync(tmpOf(r.out)), "the run folder outlived a failed run");
@@ -135,16 +164,24 @@ test("a folder the run sealed with mode 000 is removed", { skip: noOk }, () => {
   assert.ok(!left, "a sealed run folder outlived the run");
 });
 
-test("SIGTERM stops the run and removes its folder", { skip: noOk }, async () => {
-  const child = spawn(evalScript, [], { env: env({ TMPDIR: ok, FAKE_SLEEP: "30" }) });
-  let out = "";
-  child.stdout.on("data", (d) => (out += d));
-  const exited = new Promise((r) => child.on("exit", r));
-  for (let i = 0; i < 100 && !tmpOf(out); i++) await new Promise((r) => setTimeout(r, 100));
-  const t = tmpOf(out);
-  if (!t) child.kill("SIGKILL");
-  assert.ok(t, `the run never started: ${out}`);
-  child.kill("SIGTERM");
-  await exited;
-  assert.ok(!existsSync(t), `the run folder outlived SIGTERM: ${t}`);
-});
+test(
+  "SIGTERM stops the run and removes its folder",
+  { skip: noOk },
+  async () => {
+    const child = spawn(evalScript, [], {
+      env: env({ TMPDIR: ok, FAKE_SLEEP: "30" }),
+    });
+    let out = "";
+    child.stdout.on("data", (d) => (out += d));
+    const exited = new Promise((r) => child.on("exit", r));
+    for (let i = 0; i < 100 && !tmpOf(out); i++) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const t = tmpOf(out);
+    if (!t) child.kill("SIGKILL");
+    assert.ok(t, `the run never started: ${out}`);
+    child.kill("SIGTERM");
+    await exited;
+    assert.ok(!existsSync(t), `the run folder outlived SIGTERM: ${t}`);
+  },
+);

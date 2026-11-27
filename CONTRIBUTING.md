@@ -19,7 +19,7 @@ Check the plugin, the marketplace and the skill headers before you push:
 
 ```
 claude plugin validate .
-scripts/test
+scripts/check
 ```
 
 Run the eval cases through the repo's runner. It takes the same options as `claude plugin eval`:

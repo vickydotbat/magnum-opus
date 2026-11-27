@@ -1,0 +1,16 @@
+#!/bin/sh
+# Runs every check this repo has: formatting, lint and type checks on Deno,
+# then the tests on each runtime the machine has. CI runs it on both.
+# Needs Deno. Node is optional: without it, the Node test run is skipped.
+set -eu
+cd "$(dirname "$0")/.."
+command -v deno >/dev/null 2>&1 || { echo "scripts/check: needs Deno, from https://deno.com." >&2; exit 127; }
+deno fmt --check
+deno lint
+deno check scripts/*.ts
+MO_RUNTIME=deno scripts/test
+if command -v node >/dev/null 2>&1; then
+  MO_RUNTIME=node scripts/test
+else
+  echo "scripts/check: no node, so the Node test run was skipped." >&2
+fi

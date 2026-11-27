@@ -20,7 +20,7 @@ export function headerLine(text: string): string | undefined {
   }
   let titled = false;
   for (; i < lines.length; i++) {
-    const l = lines[i];
+    const l = lines[i] ?? "";
     if (!titled) {
       if (l.startsWith("# ")) titled = true;
       continue;
@@ -48,20 +48,29 @@ test("every skill header has the borrowed-line form", () => {
   assert.ok(files.length > 0, "found no skills");
   const bad = files.flatMap((f) => {
     const line = headerLine(readFileSync(f, "utf8"));
-    return line !== undefined && form.test(line)
-      ? []
-      : [`${relative(root, f)}: the line under the title is not '> _<borrowed line>: <the rule>._': ${line ?? "<none>"}`];
+    return line !== undefined && form.test(line) ? [] : [
+      `${
+        relative(root, f)
+      }: the line under the title is not '> _<borrowed line>: <the rule>._': ${
+        line ?? "<none>"
+      }`,
+    ];
   });
   assert.deepEqual(bad, []);
 });
 
 test("the header form accepts and refuses the right lines", () => {
   const ok = (t: string) => form.test(headerLine(t) ?? "");
-  assert.ok(ok("---\nname: x\n---\n\n# X\n\n> _There can be only one: one screen._\n"));
+  assert.ok(
+    ok("---\nname: x\n---\n\n# X\n\n> _There can be only one: one screen._\n"),
+  );
   assert.ok(!ok("# X\n\n> _No colon here._\n"), "no colon");
   assert.ok(!ok("# X\n\n> _Line: rule_\n"), "no full stop");
   assert.ok(!ok("# X\n\n> _: rule._\n"), "empty borrowed line");
   assert.ok(!ok("# X\n\nPlain text: rule.\n"), "not a quote");
-  assert.ok(!ok("---\n# Fake\n> _a: b._\n---\n# X\n\ntext\n"), "title inside frontmatter");
+  assert.ok(
+    !ok("---\n# Fake\n> _a: b._\n---\n# X\n\ntext\n"),
+    "title inside frontmatter",
+  );
   assert.equal(headerLine("# X\n"), undefined);
 });

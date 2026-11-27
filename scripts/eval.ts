@@ -57,7 +57,9 @@ if (!base) {
   console.error(
     "scripts/eval: no temp folder of 25 characters or fewer outside /tmp, /var/tmp, /dev/shm and /run/shm.",
   );
-  console.error("Set TMPDIR to a short folder outside them, then run it again.");
+  console.error(
+    "Set TMPDIR to a short folder outside them, then run it again.",
+  );
   process.exit(2);
 }
 const tmp = mkdtempSync(join(base, "mo-eval."));
