@@ -44,7 +44,7 @@ You don't need a tracker for any of this. Git already had the drawer.
 | `distill` | Plan | Turns your idea into the one screen, and makes it the branch's first commit. |
 | `transmute` | Build | Builds one slice at a time: its examples, its tests, one commit. |
 | `assay` | Review | Sends reviewers to break the branch before anyone else does. |
-| `seal` | Finish | Squashes the branch, writes a short pull request body and opens the pull request. |
+| `seal` | Finish | Writes a short pull request body and opens the pull request. It squashes the branch first only when the forge can't squash on merge. |
 
 Only `distill` exists so far. The other three come next.
 

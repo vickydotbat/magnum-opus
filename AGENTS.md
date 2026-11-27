@@ -38,11 +38,11 @@ One title form per kind:
 - `Slice <n> of <total>: <what a user can watch work>`, one per slice, with its tests.
 - `Pivot: <what changed in the plan>`, with a decision record when a flag changed.
 
-Push after each commit. Squash the branch to one commit before you open the pull request, and push it with `git push --force-with-lease=<branch>:<remote sha>`. Its message is the pull request's title and body.
+Push after each commit. Never squash by hand: the forge squash-merges, and the squash commit's message is the pull request's title and body.
 
 ## Pull requests
 
-Open the pull request only when the branch is squashed. Fill `.github/pull_request_template.md`. The body is a short summary that stands alone as the squash commit's message. It never holds working state.
+Open the pull request as a draft once the first slice is pushed. Fill `.github/pull_request_template.md`. The body is a short summary that stands alone as the squash commit's message. It never holds working state.
 
 ## Checks
 
