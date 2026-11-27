@@ -11,6 +11,11 @@ What magnum-opus is for. Weigh every change against these goals, and name the go
 5. Verify state, not words: Hooks read state: the branch, the files, the exit code. No hook polices the order of the agent's work, and none guesses at its prose.
 6. Locality: Each rule lives where it gets used: in the hook that enforces it, the skill that acts on it, or the reviewer that checks it. Another place points at it, never copies it.
 7. Ubiquitous language: Commit messages, pull request bodies and docs use words every engineer already knows. Playful names stay inside the skills.
+8. Independence: magnum-opus is not built around any repository, and no repository has to be built around it. It reads what a repo, tracker or doc says as a lead, and checks each claim against state before it acts on it. A repo may declare its preferences, such as how it lands changes or whether it wants AI use disclosed. With none declared, the flow runs on its defaults.
+
+## Benchmark
+
+Measure the finished work against the strictest maintainer you can name, such as one on the Linux kernel. By that project's own rules, the history, the commit messages and the pull request text are right, and each fact in them is true.
 
 ## Not goals
 
@@ -23,3 +28,4 @@ What magnum-opus is for. Weigh every change against these goals, and name the go
 - Does it add text a person must read? Then it replaces more than it adds.
 - Does it add a rule as prose? Then say why a hook, a test or a reviewer can't hold it.
 - Does it leave anything behind after the merge? Then it is a test, a decision record or the commit message.
+- Does it assume something about the repo it runs in? Then prove it in a sealed box, run by the `hermetic` plugin, against a repo that declares nothing.

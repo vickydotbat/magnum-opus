@@ -50,7 +50,7 @@ None of these exist yet. The names are picked, and the skills come next.
 
 ## Hermetic, the second plugin
 
-A second plugin, `hermetic`, is planned for this marketplace. It runs each piece of work in a sealed box that holds only what the project declares, and lets nothing private out. It needs Nix, so it stays optional, and the flow above works without it.
+A second plugin, `hermetic`, is planned for this marketplace. It runs each piece of work in a sealed box that holds only what the project declares, and lets nothing private out. It needs Nix, so it stays optional, and the flow above works without it. It is also how this repo proves a change works everywhere, since a check in the box sees only what the project declares.
 
 ## What you won't find
 
