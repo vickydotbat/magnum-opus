@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import process from "node:process";
 
 const want =
-  /^"\$\{CLAUDE_PLUGIN_ROOT\}\/lib\/run-ts" --hook "\$\{CLAUDE_PLUGIN_ROOT\}\/hooks\/[\w.-]+\.ts"( |$)/;
+  /^"\$\{CLAUDE_PLUGIN_ROOT\}\/lib\/run-ts" --hook "\$\{CLAUDE_PLUGIN_ROOT\}\/hooks\/[\w.-]+\.ts"(?: [\w.=\/-]+)*$/;
 
 function commands(node: unknown, out: string[]): string[] {
   if (Array.isArray(node)) {

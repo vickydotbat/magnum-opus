@@ -2,7 +2,7 @@
 # Runs a TypeScript script on Deno or Node:
 #   lib/run-ts [--hook] <script.ts> [args]
 # It sits in the plugin, since an install copies only the plugin's folder, and
-# in lib/ rather than bin/, which Claude Code puts on the agent's PATH.
+# in lib/ rather than bin/, so it stays off any PATH a plugin's bin/ joins.
 # MO_RUNTIME=deno or MO_RUNTIME=node picks one. Otherwise it takes Deno, then a
 # Node that runs TypeScript itself. The script sees MO_RUNTIME_USED, and gets
 # this launcher's stdin, so a hook reads its event as usual.

@@ -56,6 +56,9 @@ test("a hook that skips the launcher fails, and names ADR-0002", () => {
       '"${CLAUDE_PLUGIN_ROOT}/lib/run-ts" "${CLAUDE_PLUGIN_ROOT}/hooks/guard.ts"',
       '"${CLAUDE_PLUGIN_ROOT}/hooks/guard.sh"',
       `${good}; rm -rf x`,
+      `${good} ; rm -rf x`,
+      `${good} && rm -rf x`,
+      `${good} $(rm -rf x)`,
     ]
   ) {
     const r = check({ "p/hooks/hooks.json": hooks(bad) });

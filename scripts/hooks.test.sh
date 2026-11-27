@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # Checks that every hook command in a plugin's hooks/hooks.json runs through the
 # plugin's launcher with --hook, so a missing runtime never blocks the agent:
 #   "\${CLAUDE_PLUGIN_ROOT}/lib/run-ts" --hook "\${CLAUDE_PLUGIN_ROOT}/hooks/<name>.ts"

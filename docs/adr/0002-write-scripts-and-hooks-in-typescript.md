@@ -15,7 +15,7 @@ Accepted 2026-11-27.
 
 ## Decision
 
-While F1, F2 and F3 hold, the plugin's hooks and the repo's scripts and tests are TypeScript that runs unchanged on Deno or Node. They use `node:` built-ins and only syntax Node can strip. A hook runs through `lib/run-ts --hook`, which exits 0 when no runtime can run it, and a script through `lib/run-ts`. Three things stay in POSIX sh, each because it must run before a runtime is known: the launcher, its own test, and the `scripts/check` and `scripts/test` entry points, which only pick a runtime and call it. While F4 holds, eval scaffolds stay bash.
+While F1, F2 and F3 hold, the plugin's hooks and the repo's scripts and tests are TypeScript that runs unchanged on Deno or Node. They use `node:` built-ins and only syntax Node can strip. A hook runs through `lib/run-ts --hook`, which exits 0 when no runtime can run it, and a script through `lib/run-ts`. A few files stay in POSIX sh, each because it must run before a runtime is known: the launcher, its own test, and the entry points `scripts/check`, `scripts/test`, `scripts/eval` and `scripts/hooks.test.sh`, which only pick a runtime and call it. While F4 holds, eval scaffolds stay bash.
 
 ## Consequences
 
