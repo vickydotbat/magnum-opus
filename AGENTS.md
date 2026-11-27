@@ -1,0 +1,53 @@
+# magnum-opus: agent guide
+
+A Claude Code plugin marketplace. `plugins/magnum-opus` is where the build flow goes. `GOALS.md` holds the goals each change serves. Decisions live in `docs/adr/`.
+
+## Before you change anything
+
+1. Read `GOALS.md`. Done when you can name the goal your change serves.
+2. Start a branch from fresh `main`: `git fetch --prune && git switch -c <name> origin/main`. Done when `git status` shows the new branch.
+
+## Where a rule goes
+
+Locality: put each rule in the strongest home that can decide it, and point at it from anywhere else.
+
+1. A hook that reads state and refuses with a steer.
+2. A test or CI step.
+3. The skill that acts on it, or the reviewer prompt that checks it.
+4. A line in this file, which names what backs it.
+
+Portability: write each hook's decision once, as a script that reads state and runs under any coding agent. Each coding agent gets a thin adapter that passes its event to that script. When a git hook can decide the rule, use it, since it works under every coding agent.
+
+A hook reads state: the branch, the files, the exit code. A hook never polices the order of the agent's work, and never guesses at its prose. Done when no home above the one you chose can decide the rule.
+
+## Names
+
+- Typed names: a skill a person types takes an alchemy term an agent already knows (`distill`, `transmute`, `assay`, `seal`).
+- Rules: name a rule by its term of art first (_idempotent_, _fail closed_, _single source of truth_), then the rule.
+- Commit kinds and file names: plain words.
+
+## Ubiquitous language
+
+Commit messages, pull request bodies and docs name what a change does in words every engineer knows. A typed skill name appears there only as a command in backticks, beside its plain name ("`distill`, the plan step"). Tropes and jokes stay inside skill files and chat.
+
+## Commits
+
+One title form per kind:
+
+- `Plan: <purpose>`, the branch's first commit, with no file changes. Its body lists the slices and the flags.
+- `Slice <n> of <total>: <what a user can watch work>`, one per slice, with its tests.
+- `Pivot: <what changed in the plan>`, with a decision record when a flag changed.
+
+Push after each commit. Squash the branch to one commit before you open the pull request, and push it with `git push --force-with-lease=<branch>:<remote sha>`. Its message is the pull request's title and body.
+
+## Pull requests
+
+Open the pull request only when the branch is squashed. Fill `.github/pull_request_template.md`. The body is a short summary that stands alone as the squash commit's message. It never holds working state.
+
+## Checks
+
+Run `claude plugin validate .` before every push. Done when it exits 0.
+
+## What stays out of the repo
+
+Plans, research and status reports stay out of the repo. The repo holds durable reference only: the README, the goals, the decision records, the guides and the code.
