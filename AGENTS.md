@@ -25,6 +25,7 @@ A hook reads state: the branch, the files, the exit code. A hook never polices t
 - Typed names: a skill a person types takes an alchemy term an agent already knows (`distill`, `transmute`, `assay`, `seal`).
 - Rules: name a rule by its term of art first (_idempotent_, _fail closed_, _single source of truth_), then the rule.
 - Commit kinds and file names: plain words.
+- Skill headers: the line under a skill's title leads with its rule, borrowed from a like-minded statement and then made exact, never a trope for its own sake: `> _There can be only one: one screen, one commit, one branch._`. `scripts/skills.test.sh` checks the form.
 
 ## Ubiquitous language
 
@@ -38,7 +39,7 @@ One title form per kind:
 - `Slice <n> of <total>: <what a user can watch work>`, one per slice, with its tests.
 - `Pivot: <what changed in the plan>`, with a decision record when a flag changed.
 
-Push after each commit. Never squash by hand: the forge squash-merges, and the squash commit's message is the pull request's title and body.
+Push after each commit. Never squash by hand on a forge that squash-merges, as this repo's does: the squash commit's message is the pull request's title and body. Only on a forge that can't squash on merge does `seal`, the finish step, squash the branch first and push it with `git push --force-with-lease=<branch>:<remote sha>`.
 
 ## Pull requests
 
@@ -46,7 +47,7 @@ Open the pull request as a draft once the first slice is pushed. Fill `.github/p
 
 ## Checks
 
-Run `claude plugin validate .` before every push. Done when it exits 0.
+Run `claude plugin validate .` and `scripts/skills.test.sh` before every push. Done when both exit 0.
 
 Run eval cases only through `scripts/eval`, which keeps their sandbox writable. `scripts/eval.test.sh` proves it.
 

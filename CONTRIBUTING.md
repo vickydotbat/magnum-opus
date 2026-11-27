@@ -33,7 +33,7 @@ On Linux, `claude plugin eval` blocks writes everywhere when its temp folder is 
 
 - Start each change on its own branch from the latest `main`.
 - Give each commit a title that says what it does. `AGENTS.md` lists the title forms the agent uses.
-- Leave the squash to the merge: the forge squashes the branch into one commit, with the pull request's title and body as its message.
+- Leave the squash to the merge: this repo's forge squashes the branch into one commit, with the pull request's title and body as its message.
 
 ## Pull requests
 
