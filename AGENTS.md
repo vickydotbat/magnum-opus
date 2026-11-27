@@ -25,8 +25,8 @@ A hook reads state: the branch, the files, the exit code. A hook never polices t
 - Typed names: a skill a person types takes an alchemy term an agent already knows (`distill`, `transmute`, `assay`, `seal`).
 - Rules: name a rule by its term of art first (_idempotent_, _fail closed_, _single source of truth_), then the rule.
 - Commit kinds and file names: plain words.
-- Skill headers: the line under a skill's title is a strong leading statement of its rule, both informative and attractive. Borrow its opening from poetry, literature or a like-minded statement, then make the rule exact after the colon, never a trope for its own sake: `> _There can be only one: one screen, one commit, one branch._`. `scripts/skills.test.sh` checks the form, and a reviewer judges the words.
-  Proven by: scripts/skills.test.sh
+- Skill headers: the line under a skill's title is a strong leading statement of its rule, both informative and attractive. Borrow its opening from poetry, literature or a like-minded statement, then make the rule exact after the colon, never a trope for its own sake: `> _There can be only one: one screen, one commit, one branch._`. `scripts/skills.test.ts` checks the form, and a reviewer judges the words.
+  Proven by: scripts/skills.test.ts
 
 ## Ubiquitous language
 
@@ -48,9 +48,9 @@ Open the pull request as a draft once the first slice is pushed. Fill `.github/p
 
 ## Checks
 
-Run `claude plugin validate .` and `scripts/skills.test.sh` before every push. Done when both exit 0.
+Run `claude plugin validate .` and `scripts/test` before every push. `scripts/test` runs every test on Deno when it is installed, else on Node, and `MO_RUNTIME=deno` or `MO_RUNTIME=node` picks one. Done when both exit 0.
 
-Run eval cases only through `scripts/eval`, which keeps their sandbox writable. `scripts/eval.test.sh` proves it.
+Run eval cases only through `scripts/eval`, which keeps their sandbox writable. `scripts/eval.test.ts` proves it.
 
 ## What stays out of the repo
 
