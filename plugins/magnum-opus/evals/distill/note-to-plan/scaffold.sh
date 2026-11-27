@@ -3,12 +3,12 @@
 # bare origin. The origin logs each push so the graders read state, not prose.
 set -eu
 mkdir -p .case-files
-id='-c user.name=eval -c user.email=eval@example.invalid'
+g() { git -c user.name=eval -c user.email=eval@example.invalid "$@"; }
 git init -q -b trunk .
 echo '.case-files/' >> .git/info/exclude
 printf 'def add(a, b):\n    return a + b\n' > calc.py
 git add -A
-git $id commit -q -m 'Add calc'
+g commit -q -m 'Add calc'
 git init -q --bare -b trunk .case-files/origin.git
 cat > .case-files/origin.git/hooks/post-receive <<'HOOK'
 #!/usr/bin/env bash

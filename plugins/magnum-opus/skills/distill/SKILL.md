@@ -42,7 +42,7 @@ A **plan** is one screen: the purpose, the slices, the flags and what is not don
 5. **Hand over**: tell the person the plan is parked, and give them the view command, filled in with the base and the branch:
 
    ```
-   git log --reverse --format='%h %s%n%n%b' <base>..origin/<name>
+   git log --reverse --format='%h %s%n%n%b' <base>..<name>
    ```
 
    It shows the plan with its pivots folded in, oldest first. Then ask for approval, or for what to change. Each change becomes a `Pivot: <what changed>` commit, empty and pushed, followed by the view command again. Done when the reply holds the view command, and every change asked for is a pushed `Pivot:` commit.

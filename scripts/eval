@@ -12,15 +12,20 @@ denied() {
   esac
   return 1
 }
+# shortcut: a 51-character run folder broke the sandbox and a 29-character one
+# worked, so the base is capped at 25 characters, a run folder of 40. Measure the
+# real limit if a run ever fails below it.
 base=
-if [ -n "${TMPDIR:-}" ] && ! denied "$TMPDIR"; then base=$TMPDIR
-elif [ -n "${XDG_RUNTIME_DIR:-}" ] && ! denied "$XDG_RUNTIME_DIR"; then base=$XDG_RUNTIME_DIR
-else
-  echo "scripts/eval: no temp folder outside /tmp, /var/tmp, /dev/shm and /run/shm." >&2
+for b in "${TMPDIR:-}" "${XDG_RUNTIME_DIR:-}"; do
+  b=${b%/}
+  if [ -n "$b" ] && [ "${#b}" -le 25 ] && ! denied "$b"; then base=$b; break; fi
+done
+if [ -z "$base" ]; then
+  echo "scripts/eval: no temp folder of 25 characters or fewer outside /tmp, /var/tmp, /dev/shm and /run/shm." >&2
   echo "Set TMPDIR to a short folder outside them, then run it again." >&2
   exit 2
 fi
-tmp=$(mktemp -d "${base%/}/mo-eval.XXXXXX")
+tmp=$(mktemp -d "$base/mo-eval.XXXXXX")
 keep=no
 for arg in "$@"; do [ "$arg" = --keep-temp ] && keep=yes; done
 if [ "$keep" = no ]; then
