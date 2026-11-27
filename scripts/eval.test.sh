@@ -14,8 +14,11 @@ done
 trap 'rm -rf "$fake"' EXIT
 cat > "$fake/claude" <<'FAKE'
 #!/usr/bin/env bash
-printf 'TMPDIR=%s\nARGS=%s\n' "$TMPDIR" "$*"
+printf 'TMPDIR=%s\nARGS=%s\nRUNTIME=%s\n' "$TMPDIR" "$*" "${MO_RUNTIME_USED:-}"
 touch "$TMPDIR/written"
+if [ -n "${FAKE_SEAL:-}" ]; then mkdir -p "$TMPDIR/sealed/inner"; chmod 000 "$TMPDIR/sealed"; fi
+if [ -n "${FAKE_SLEEP:-}" ]; then exec sleep "$FAKE_SLEEP"; fi
+exit "${FAKE_EXIT:-0}"
 FAKE
 chmod +x "$fake/claude"
 fail() { echo "FAIL: $1"; exit 1; }
@@ -41,6 +44,36 @@ t=$(tmpdir "$out")
 case "$t" in "$ok"/mo-eval.*) ;; *) fail "TMPDIR=/tmp did not move the run to XDG_RUNTIME_DIR: $t" ;; esac
 printf '%s\n' "$out" | grep -qx "ARGS=plugin eval $root/plugins/magnum-opus --runs 1" || fail "the plugin path does not come right after plugin eval: $out"
 [ ! -e "$t" ] || fail "the run folder outlived the run: $t"
+# MO_RUNTIME picks the runtime, and the run proves which one it was.
+if [ -n "${MO_RUNTIME:-}" ]; then
+  printf '%s\n' "$out" | grep -qx "RUNTIME=$MO_RUNTIME" || fail "MO_RUNTIME=$MO_RUNTIME ran another runtime: $out"
+fi
+
+# claude's exit code comes back, and the run folder still goes.
+set +e
+out=$(run FAKE_EXIT=3 TMPDIR="$ok")
+code=$?
+set -e
+[ "$code" = 3 ] || fail "claude exited 3 and scripts/eval exited $code"
+t=$(tmpdir "$out")
+[ ! -e "$t" ] || fail "the run folder outlived a failed run: $t"
+
+# A folder the run sealed with mode 000 is removed too.
+t=$(tmpdir "$(run FAKE_SEAL=1 TMPDIR="$ok")")
+[ ! -e "$t" ] || { chmod -R u+rwx "$t"; rm -rf "$t"; fail "a sealed run folder outlived the run"; }
+
+# SIGTERM stops the run and removes its folder.
+log=$(mktemp -p "$fake")
+env PATH="$fake:$PATH" FAKE_SLEEP=30 TMPDIR="$ok" "$root/scripts/eval" >"$log" 2>&1 &
+pid=$!
+for _ in $(seq 1 100); do grep -q '^TMPDIR=' "$log" && break; sleep 0.1; done
+t=$(tmpdir "$(cat "$log")")
+[ -n "$t" ] || { kill "$pid"; fail "the run never started: $(cat "$log")"; }
+kill -TERM "$pid"
+set +e
+wait "$pid"
+set -e
+[ ! -e "$t" ] || fail "the run folder outlived SIGTERM: $t"
 
 # A TMPDIR too long for the sandbox's sockets: the run moves to XDG_RUNTIME_DIR.
 long="$ok/mo-long-$(printf 'x%.0s' $(seq 1 40))"

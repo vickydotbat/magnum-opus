@@ -1,0 +1,33 @@
+#!/bin/sh
+# Runs a TypeScript script on Deno or Node: scripts/run-ts <script.ts> [args].
+# MO_RUNTIME=deno or MO_RUNTIME=node picks one. Otherwise it takes Deno, then a
+# Node that runs TypeScript itself. The script sees MO_RUNTIME_USED.
+set -eu
+script=$1
+shift
+has_deno() { command -v deno >/dev/null 2>&1; }
+# process.features.typescript is "strip" or "transform" on a Node that runs .ts
+# files without flags, and false or undefined on an older one.
+has_node() {
+  command -v node >/dev/null 2>&1 &&
+    [ -n "$(node -p 'process.features.typescript || ""' 2>/dev/null)" ]
+}
+run_deno() {
+  MO_RUNTIME_USED=deno exec deno run --quiet --no-config --no-lock \
+    --allow-read --allow-write --allow-env --allow-run "$script" "$@"
+}
+run_node() { MO_RUNTIME_USED=node exec node "$script" "$@"; }
+missing() {
+  echo "$0: needs Deno, or a Node that runs TypeScript (22.18 or later). Install one from https://deno.com or https://nodejs.org." >&2
+  exit 127
+}
+export MO_RUNTIME_USED
+case "${MO_RUNTIME:-}" in
+  deno) has_deno || missing; run_deno "$@" ;;
+  node) has_node || missing; run_node "$@" ;;
+  '') ;;
+  *) echo "$0: MO_RUNTIME must be deno or node, not $MO_RUNTIME." >&2; exit 2 ;;
+esac
+if has_deno; then run_deno "$@"; fi
+if has_node; then run_node "$@"; fi
+missing
