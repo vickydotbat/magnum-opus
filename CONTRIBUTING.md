@@ -25,7 +25,7 @@ claude plugin validate .
 
 - Start each change on its own branch from the latest `main`.
 - Give each commit a title that says what it does. `AGENTS.md` lists the title forms the agent uses.
-- Squash your branch to one commit before you mark the pull request ready. Its message is the pull request's title and body.
+- Squash your branch before you open the pull request, as `AGENTS.md` says under Commits.
 
 ## Pull requests
 

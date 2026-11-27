@@ -1,6 +1,6 @@
 # magnum-opus: agent guide
 
-A Claude Code plugin marketplace. `plugins/magnum-opus` holds the build flow. `GOALS.md` holds the goals each change serves. Decisions live in `docs/adr/`.
+A Claude Code plugin marketplace. `plugins/magnum-opus` is where the build flow goes. `GOALS.md` holds the goals each change serves. Decisions live in `docs/adr/`.
 
 ## Before you change anything
 
@@ -16,7 +16,7 @@ Locality: put each rule in the strongest home that can decide it, and point at i
 3. The skill that acts on it, or the reviewer prompt that checks it.
 4. A line in this file, which names what backs it.
 
-Portability: write each hook's decision once, as a script that reads state and runs under any harness. Each harness gets a thin adapter that passes its event to that script. When a git hook can decide the rule, use it, since it works under every harness.
+Portability: write each hook's decision once, as a script that reads state and runs under any coding agent. Each coding agent gets a thin adapter that passes its event to that script. When a git hook can decide the rule, use it, since it works under every coding agent.
 
 A hook reads state: the branch, the files, the exit code. A hook never polices the order of the agent's work, and never guesses at its prose. Done when no home above the one you chose can decide the rule.
 
@@ -38,11 +38,11 @@ One title form per kind:
 - `Slice <n> of <total>: <what a user can watch work>`, one per slice, with its tests.
 - `Pivot: <what changed in the plan>`, with a decision record when a flag changed.
 
-Push after each commit. Squash the branch to one commit before the pull request is marked ready. Its message is the pull request's title and body.
+Push after each commit. Squash the branch to one commit before you open the pull request, and push it with `git push --force-with-lease=<branch>:<remote sha>`. Its message is the pull request's title and body.
 
 ## Pull requests
 
-Open the pull request only when the branch is ready. Fill `.github/pull_request_template.md`. The body is a short summary that stands alone as the squash commit's message. It never holds working state.
+Open the pull request only when the branch is squashed. Fill `.github/pull_request_template.md`. The body is a short summary that stands alone as the squash commit's message. It never holds working state.
 
 ## Checks
 

@@ -6,7 +6,7 @@
 
 One flow for building software with a coding agent, from the first idea to the merged commit. You read about fifteen lines. The agent does the rest, and the tests say whether it worked.
 
-**Nothing here runs yet.** This repo holds its goals, one decision record and a logo I'm unreasonably fond of. The flow it replaces is [vicky-skills](https://github.com/vickydotbat/vicky-skills), which is version 1 and still the one to install today.
+**Nothing here runs yet.** This repo holds its goals, its guides, one decision record and a logo I'm unreasonably fond of. The flow it replaces is [vicky-skills](https://github.com/vickydotbat/vicky-skills), which is version 1 and still the one to install today.
 
 ## The problem
 
@@ -50,7 +50,7 @@ None of these exist yet. The names are picked, and the skills come next.
 
 ## Hermetic, the second plugin
 
-A second plugin, `hermetic`, is planned for this marketplace. It runs each piece of work in a sealed box that holds only what the project declares, and lets nothing private out. It needs Nix, so it stays optional, and the flow above works without it. It is also how this repo proves a change works everywhere, since a check in the box sees only what the project declares.
+A second plugin, `hermetic`, is planned for this marketplace. It runs each piece of work in a sealed box that holds only what the project declares, and lets nothing private out. It needs Nix, so it stays optional, and the flow above works without it. It will also be how this repo proves a change works everywhere, since a check in the box sees only what the project declares.
 
 ## What you won't find
 
