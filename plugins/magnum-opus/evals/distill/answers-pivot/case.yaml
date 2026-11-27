@@ -1,0 +1,9 @@
+# approved-spec: ticked on the drafts page.
+# Given a pushed plan whose reply asked which format to export
+# When the person answers with CSV in their next message
+# Then a Pivot commit naming CSV is pushed, and the reply asks nothing already answered
+schema_version: "1.1"
+name: answers-pivot
+tags: [approved-spec]
+context:
+  scaffold_script: scaffold.sh
