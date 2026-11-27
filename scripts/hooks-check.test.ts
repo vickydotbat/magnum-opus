@@ -17,13 +17,17 @@ const hooks = (command: string) => ({
 });
 
 // Builds a plugins folder from file contents, runs the check on it.
-function check(files: Record<string, unknown>) {
+function check(files: Record<string, unknown>, scripts = ["p/hooks/guard.ts"]) {
   const dir = mkdtempSync(join(tmpdir(), "mo-hooks."));
   try {
     for (const [path, body] of Object.entries(files)) {
       const f = join(dir, path);
       mkdirSync(dirname(f), { recursive: true });
       writeFileSync(f, JSON.stringify(body));
+    }
+    for (const s of scripts) {
+      mkdirSync(dirname(join(dir, s)), { recursive: true });
+      writeFileSync(join(dir, s), "");
     }
     const r = spawnSync(join(root, "scripts", "hooks.test.sh"), [dir], {
       encoding: "utf8",
@@ -65,6 +69,18 @@ test("a hook that skips the launcher fails, and names ADR-0002", () => {
     assert.equal(r.code, 1, `passed: ${bad}`);
     assert.match(r.out, /ADR-0002/);
   }
+});
+
+test("a hook naming a script the plugin lacks fails", () => {
+  assert.equal(check({ "p/hooks/hooks.json": hooks(good) }, []).code, 1);
+});
+
+test("a plugin.json hooks path outside the plugin fails", () => {
+  const r = check({
+    "p/.claude-plugin/plugin.json": { name: "p", hooks: "../x.json" },
+    "x.json": hooks(good),
+  });
+  assert.equal(r.code, 1, r.out);
 });
 
 test("hooks declared in plugin.json are checked, inline or by path", () => {

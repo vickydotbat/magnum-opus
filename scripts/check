@@ -8,6 +8,14 @@ command -v deno >/dev/null 2>&1 || { echo "scripts/check: needs Deno, from https
 deno fmt --check
 deno lint
 deno check scripts plugins
+# ADR-0002: the type check must refuse syntax Node cannot strip.
+probe=$(mktemp -d)
+trap 'rm -rf "$probe"' EXIT
+printf 'enum A { B }\nexport const a = A.B;\n' > "$probe/enum.ts"
+if deno check --quiet --config deno.json "$probe/enum.ts" >/dev/null 2>&1; then
+  echo "scripts/check: deno check accepted an enum, so deno.json no longer holds ADR-0002." >&2
+  exit 1
+fi
 MO_RUNTIME=deno scripts/test
 if command -v node >/dev/null 2>&1; then
   MO_RUNTIME=node scripts/test

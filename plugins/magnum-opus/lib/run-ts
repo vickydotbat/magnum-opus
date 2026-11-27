@@ -12,6 +12,7 @@
 set -eu
 hook=no
 if [ "${1:-}" = --hook ]; then hook=yes; shift; fi
+if [ $# -eq 0 ]; then echo "usage: $0 [--hook] <script.ts> [args]" >&2; exit 2; fi
 script=$1
 shift
 has_deno() { command -v deno >/dev/null 2>&1; }

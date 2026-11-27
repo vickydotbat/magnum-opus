@@ -1,6 +1,6 @@
 # Runs scripts/check: formatting, lint and type checks on Deno, then the tests
-# on Deno and on Node. The Node versions are the lowest one lib/run-ts names
-# and the current one.
+# on Deno and on Node. The Node versions are the lowest one lib/run-ts's install
+# line names and the current one.
 name: check
 on:
   pull_request:

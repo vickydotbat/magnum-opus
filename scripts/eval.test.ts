@@ -59,6 +59,14 @@ const ok = findOk();
 const noOk = ok === undefined
   ? "no short writable folder outside /tmp to test a run with"
   : false;
+// CI must run these tests, never skip them for want of a base folder.
+test(
+  "CI has a base folder for the run tests",
+  { skip: !process.env.CI },
+  () => {
+    assert.ok(!noOk, "no short, writable base outside /tmp for the eval tests");
+  },
+);
 
 type Env = Record<string, string | undefined>;
 function env(over: Env): NodeJS.ProcessEnv {

@@ -2,11 +2,11 @@
 // in hooks/hooks.json or in plugin.json's "hooks" (inline, or a path to a
 // file), runs through lib/run-ts --hook, as ADR-0002 says.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import process from "node:process";
 
 const want =
-  /^"\$\{CLAUDE_PLUGIN_ROOT\}\/lib\/run-ts" --hook "\$\{CLAUDE_PLUGIN_ROOT\}\/hooks\/[\w.-]+\.ts"(?: [\w.=\/-]+)*$/;
+  /^"\$\{CLAUDE_PLUGIN_ROOT\}\/lib\/run-ts" --hook "\$\{CLAUDE_PLUGIN_ROOT\}\/hooks\/([\w.-]+\.ts)"(?: [\w.=\/-]+)*$/;
 
 function commands(node: unknown, out: string[]): string[] {
   if (Array.isArray(node)) {
@@ -32,7 +32,11 @@ function hookSources(plugin: string): [string, unknown][] {
     const hooks = (readJson(manifest) as { hooks?: unknown }).hooks;
     for (const h of Array.isArray(hooks) ? hooks : [hooks]) {
       if (typeof h === "string") {
-        out.push([h, readJson(resolve(plugin, h))]);
+        // An install copies only the plugin's folder, so a path out of it breaks.
+        const f = resolve(plugin, h);
+        if (relative(plugin, f).startsWith("..")) {
+          out.push([h, { command: `<${h} is outside the plugin>` }]);
+        } else out.push([h, readJson(f)]);
       } else if (h !== undefined) {
         out.push([".claude-plugin/plugin.json", h]);
       }
@@ -52,9 +56,11 @@ for (const name of readdirSync(dir)) {
   for (const [where, hooks] of hookSources(join(dir, name))) {
     for (const c of commands(hooks, [])) {
       seen++;
-      if (!want.test(c)) {
+      const m = want.exec(c);
+      const script = m && join(dir, name, "hooks", m[1] ?? "");
+      if (!m || !existsSync(script ?? "")) {
         console.log(
-          `FAIL: ${name}/${where}: a hook runs without lib/run-ts --hook (ADR-0002): ${c}`,
+          `FAIL: ${name}/${where}: a hook runs without lib/run-ts --hook, or names a script the plugin lacks (ADR-0002): ${c}`,
         );
         bad = 1;
       }
