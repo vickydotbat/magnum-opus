@@ -1,8 +1,16 @@
 #!/bin/sh
-# Runs a TypeScript script on Deno or Node: scripts/run-ts <script.ts> [args].
+# Runs a TypeScript script on Deno or Node:
+#   bin/run-ts [--hook] <script.ts> [args]
+# It sits in the plugin, since an install copies only the plugin's folder.
 # MO_RUNTIME=deno or MO_RUNTIME=node picks one. Otherwise it takes Deno, then a
-# Node that runs TypeScript itself. The script sees MO_RUNTIME_USED.
+# Node that runs TypeScript itself. The script sees MO_RUNTIME_USED, and gets
+# this launcher's stdin, so a hook reads its event as usual.
+# With no runtime, a script fails with exit 127. A hook fails open: it prints
+# the same install line and exits 0, so a missing runtime never blocks the
+# agent. Every hook goes through --hook.
 set -eu
+hook=no
+if [ "${1:-}" = --hook ]; then hook=yes; shift; fi
 script=$1
 shift
 has_deno() { command -v deno >/dev/null 2>&1; }
@@ -18,7 +26,8 @@ run_deno() {
 }
 run_node() { MO_RUNTIME_USED=node exec node "$script" "$@"; }
 missing() {
-  echo "$0: needs Deno, or a Node that runs TypeScript (22.18 or later). Install one from https://deno.com or https://nodejs.org." >&2
+  echo "$0: $script needs Deno, or a Node that runs TypeScript (22.18 or later). Install one from https://deno.com or https://nodejs.org." >&2
+  if [ "$hook" = yes ]; then exit 0; fi
   exit 127
 }
 export MO_RUNTIME_USED

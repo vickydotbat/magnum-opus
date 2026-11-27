@@ -3,4 +3,4 @@
 # The work is in eval.ts.
 set -eu
 here=$(dirname "$0")
-exec "$here/run-ts" "$here/eval.ts" "$@"
+exec "$here/../plugins/magnum-opus/bin/run-ts" "$here/eval.ts" "$@"
