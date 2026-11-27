@@ -16,6 +16,8 @@ Locality: put each rule in the strongest home that can decide it, and point at i
 3. The skill that acts on it, or the reviewer prompt that checks it.
 4. A line in this file, which names what backs it.
 
+Portability: write each hook's decision once, as a script that reads state and runs under any harness. Each harness gets a thin adapter that passes its event to that script. When a git hook can decide the rule, use it, since it works under every harness.
+
 A hook reads state: the branch, the files, the exit code. A hook never polices the order of the agent's work, and never guesses at its prose. Done when no home above the one you chose can decide the rule.
 
 ## Names
