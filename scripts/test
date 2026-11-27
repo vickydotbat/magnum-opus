@@ -1,0 +1,19 @@
+#!/bin/sh
+# Runs the repo's TypeScript tests, scripts/*.test.ts, then the launcher's own
+# test, which stays in sh because it covers machines with no runtime.
+# MO_RUNTIME=deno or MO_RUNTIME=node picks the runtime, as lib/run-ts does.
+# Deno gets the same permissions lib/run-ts grants, so a test cannot pass on
+# a permission the launcher withholds.
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+case "${MO_RUNTIME:-}" in
+  '') if command -v deno >/dev/null 2>&1; then MO_RUNTIME=deno; else MO_RUNTIME=node; fi ;;
+esac
+export MO_RUNTIME
+case "$MO_RUNTIME" in
+  deno) deno test --quiet --no-config --no-lock --allow-all "$root"/scripts/*.test.ts ;;
+  node) node --test "$root"/scripts/*.test.ts ;;
+  *) echo "$0: MO_RUNTIME must be deno or node, not $MO_RUNTIME." >&2; exit 2 ;;
+esac
+"$root/scripts/run-ts.test.sh"
+"$root/scripts/hooks.test.sh"

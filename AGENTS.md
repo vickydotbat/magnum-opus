@@ -25,8 +25,8 @@ A hook reads state: the branch, the files, the exit code. A hook never polices t
 - Typed names: a skill a person types takes an alchemy term an agent already knows (`distill`, `transmute`, `assay`, `seal`).
 - Rules: name a rule by its term of art first (_idempotent_, _fail closed_, _single source of truth_), then the rule.
 - Commit kinds and file names: plain words.
-- Skill headers: the line under a skill's title is a strong leading statement of its rule, both informative and attractive. Borrow its opening from poetry, literature or a like-minded statement, then make the rule exact after the colon, never a trope for its own sake: `> _There can be only one: one screen, one commit, one branch._`. `scripts/skills.test.sh` checks the form, and a reviewer judges the words.
-  Proven by: scripts/skills.test.sh
+- Skill headers: the line under a skill's title is a strong leading statement of its rule, both informative and attractive. Borrow its opening from poetry, literature or a like-minded statement, then make the rule exact after the colon, never a trope for its own sake: `> _There can be only one: one screen, one commit, one branch._`. `scripts/skills.test.ts` checks the form, and a reviewer judges the words.
+  Proven by: scripts/skills.test.ts
 
 ## Ubiquitous language
 
@@ -48,9 +48,20 @@ Open the pull request as a draft once the first slice is pushed. Fill `.github/p
 
 ## Checks
 
-Run `claude plugin validate .` and `scripts/skills.test.sh` before every push. Done when both exit 0.
+Run `claude plugin validate .` and `scripts/check` before every push. `scripts/check` formats, lints and type-checks the TypeScript with Deno, then runs `scripts/test` on Deno, and on Node when Node is installed. CI runs it on both. Done when both exit 0.
 
-Run eval cases only through `scripts/eval`, which keeps their sandbox writable. `scripts/eval.test.sh` proves it.
+Run eval cases only through `scripts/eval`, which keeps their sandbox writable. `scripts/eval.test.ts` proves it.
+
+## Scripts and hooks
+
+ADR-0002 holds the rule. To add one:
+
+1. Write it as `.ts` with `node:` imports. A hook goes in `plugins/magnum-opus/hooks/`, and a repo script in `scripts/`.
+2. Run it through the launcher. A hook's command in `hooks/hooks.json` is `"${CLAUDE_PLUGIN_ROOT}/lib/run-ts" --hook "${CLAUDE_PLUGIN_ROOT}/hooks/<name>.ts"`. A repo script gets a sh file that runs `plugins/magnum-opus/lib/run-ts` on it, as `scripts/eval` does.
+3. Test it in `scripts/<name>.test.ts` with `node:test`.
+
+Done when `scripts/check` exits 0.
+  Proven by: scripts/check
 
 ## What stays out of the repo
 

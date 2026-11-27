@@ -19,7 +19,7 @@ Check the plugin, the marketplace and the skill headers before you push:
 
 ```
 claude plugin validate .
-scripts/skills.test.sh
+scripts/check
 ```
 
 Run the eval cases through the repo's runner. It takes the same options as `claude plugin eval`:
@@ -28,7 +28,7 @@ Run the eval cases through the repo's runner. It takes the same options as `clau
 scripts/eval --scaffold --allow-tools Bash Write Edit
 ```
 
-On Linux, `claude plugin eval` blocks writes everywhere when its temp folder is under `/tmp`, so the runner picks a short temp folder elsewhere. `scripts/eval.test.sh` checks the runner itself.
+On Linux, `claude plugin eval` blocks writes everywhere when its temp folder is under `/tmp`, so the runner picks a short temp folder elsewhere. `scripts/eval.test.ts` checks the runner itself.
 
 ## Branches and commits
 

@@ -1,0 +1,108 @@
+// Checks scripts/hooks.test.sh against plugins built for the test.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const good =
+  '"${CLAUDE_PLUGIN_ROOT}/lib/run-ts" --hook "${CLAUDE_PLUGIN_ROOT}/hooks/guard.ts"';
+const hooks = (command: string) => ({
+  hooks: {
+    PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command }] }],
+  },
+});
+
+// Builds a plugins folder from file contents, runs the check on it.
+function check(files: Record<string, unknown>, scripts = ["p/hooks/guard.ts"]) {
+  const dir = mkdtempSync(join(tmpdir(), "mo-hooks."));
+  try {
+    for (const [path, body] of Object.entries(files)) {
+      const f = join(dir, path);
+      mkdirSync(dirname(f), { recursive: true });
+      writeFileSync(f, JSON.stringify(body));
+    }
+    for (const s of scripts) {
+      mkdirSync(dirname(join(dir, s)), { recursive: true });
+      writeFileSync(join(dir, s), "");
+    }
+    const r = spawnSync(join(root, "scripts", "hooks.test.sh"), [dir], {
+      encoding: "utf8",
+    });
+    return { code: r.status, out: r.stdout + r.stderr };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("the repo's own hooks pass", () => {
+  const r = spawnSync(join(root, "scripts", "hooks.test.sh"), [], {
+    encoding: "utf8",
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+});
+
+test("a hook through lib/run-ts --hook passes, with arguments too", () => {
+  assert.equal(check({ "p/hooks/hooks.json": hooks(good) }).code, 0);
+  assert.equal(
+    check({ "p/hooks/hooks.json": hooks(`${good} --strict`) }).code,
+    0,
+  );
+});
+
+test("a hook that skips the launcher fails, and names ADR-0002", () => {
+  for (
+    const bad of [
+      'node "${CLAUDE_PLUGIN_ROOT}/hooks/guard.ts"',
+      '"${CLAUDE_PLUGIN_ROOT}/lib/run-ts" "${CLAUDE_PLUGIN_ROOT}/hooks/guard.ts"',
+      '"${CLAUDE_PLUGIN_ROOT}/hooks/guard.sh"',
+      `${good}; rm -rf x`,
+      `${good} ; rm -rf x`,
+      `${good} && rm -rf x`,
+      `${good} $(rm -rf x)`,
+    ]
+  ) {
+    const r = check({ "p/hooks/hooks.json": hooks(bad) });
+    assert.equal(r.code, 1, `passed: ${bad}`);
+    assert.match(r.out, /ADR-0002/);
+  }
+});
+
+test("a hook naming a script the plugin lacks fails", () => {
+  assert.equal(check({ "p/hooks/hooks.json": hooks(good) }, []).code, 1);
+});
+
+test("a plugin.json hooks path outside the plugin fails", () => {
+  const r = check({
+    "p/.claude-plugin/plugin.json": { name: "p", hooks: "../x.json" },
+    "x.json": hooks(good),
+  });
+  assert.equal(r.code, 1, r.out);
+});
+
+test("hooks declared in plugin.json are checked, inline or by path", () => {
+  const bad = 'node "${CLAUDE_PLUGIN_ROOT}/hooks/guard.ts"';
+  assert.equal(
+    check({ "p/.claude-plugin/plugin.json": { name: "p", ...hooks(bad) } })
+      .code,
+    1,
+    "inline",
+  );
+  assert.equal(
+    check({
+      "p/.claude-plugin/plugin.json": { name: "p", hooks: "./extra/h.json" },
+      "p/extra/h.json": hooks(bad),
+    }).code,
+    1,
+    "by path",
+  );
+  assert.equal(
+    check({ "p/.claude-plugin/plugin.json": { name: "p", ...hooks(good) } })
+      .code,
+    0,
+    "inline, good",
+  );
+});

@@ -1,0 +1,24 @@
+#!/bin/sh
+# Runs every check this repo has: formatting, lint and type checks on Deno,
+# then the tests on each runtime the machine has. CI runs it on both.
+# Needs Deno. Node is optional: without it, the Node test run is skipped.
+set -eu
+cd "$(dirname "$0")/.."
+command -v deno >/dev/null 2>&1 || { echo "scripts/check: needs Deno, from https://deno.com." >&2; exit 127; }
+deno fmt --check
+deno lint
+deno check scripts plugins
+# ADR-0002: the type check must refuse syntax Node cannot strip.
+probe=$(mktemp -d)
+trap 'rm -rf "$probe"' EXIT
+printf 'enum A { B }\nexport const a = A.B;\n' > "$probe/enum.ts"
+if deno check --quiet --config deno.json "$probe/enum.ts" >/dev/null 2>&1; then
+  echo "scripts/check: deno check accepted an enum, so deno.json no longer holds ADR-0002." >&2
+  exit 1
+fi
+MO_RUNTIME=deno scripts/test
+if command -v node >/dev/null 2>&1; then
+  MO_RUNTIME=node scripts/test
+else
+  echo "scripts/check: no node, so the Node test run was skipped." >&2
+fi

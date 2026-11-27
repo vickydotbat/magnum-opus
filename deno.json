@@ -1,0 +1,21 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "noUncheckedIndexedAccess": true
+  },
+  "fmt": {
+    "include": [
+      "scripts/**/*.ts",
+      "plugins/**/*.ts"
+    ]
+  },
+  "lint": {
+    "include": [
+      "scripts/**/*.ts",
+      "plugins/**/*.ts"
+    ]
+  },
+  "lock": false
+}
