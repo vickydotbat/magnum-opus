@@ -51,7 +51,7 @@ A **plan** is one screen: the purpose, the slices, the flags and what is not don
    git log --reverse --format='%h %s%n%n%b' <base>..<name>
    ```
 
-   It shows the plan with its pivots folded in, oldest first. Unless the person said they are away, ask about each flag only they can settle, with its pick as the recommended answer. Ask in rounds, and stop once you can predict the next three answers. Then ask for approval, or for what to change. Each answer or change becomes a `Pivot: <what changed>` commit, empty and pushed, followed by the view command again. Done when the reply holds the view command, and every change asked for is a pushed `Pivot:` commit.
+   It shows the plan with its pivots folded in, oldest first. Unless the person said they are away, ask about each flag only they can settle, with its pick as the recommended answer. Then ask for approval, or for what to change. Each answer or change becomes a `Pivot: <what changed>` commit, empty and pushed, followed by the view command again. Done when the reply holds the view command, and every change asked for is a pushed `Pivot:` commit.
    Proven by: plugins/magnum-opus/evals/distill/note-to-plan
    Proven by: plugins/magnum-opus/evals/distill/no-remote
    Proven by: plugins/magnum-opus/evals/distill/pivot-handover
