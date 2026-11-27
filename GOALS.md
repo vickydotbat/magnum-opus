@@ -7,7 +7,7 @@ What magnum-opus is for. Weigh every change against these goals, and name the go
 1. Brevity: A person reads one screen per piece of work: the plan. Every other text meant for a person fits one screen too, the pull request body included.
 2. Executable specification: Examples are the truth, and each one becomes a test. Prose explains, and holds no rules. When prose and an example disagree, the example is right.
 3. Leave no trace: Working state dies at merge. Only tests, decision records and one commit message per change outlive it.
-4. Portability: the flow works in any git repository and any project, on any operating system, and in any agent harness that loads skills: Claude Code first, then others such as Antigravity. It needs no tracker, and no particular language, package manager or forge.
+4. Portability: the flow works in any git repository and any project, on any operating system, and in any coding agent that loads skills: Claude Code first, then others such as Antigravity. It needs no tracker, and no particular language, package manager or forge.
 5. Verify state, not words: Hooks read state: the branch, the files, the exit code. No hook polices the order of the agent's work, and none guesses at its prose.
 6. Locality: Each rule lives where it gets used: in the hook that enforces it, the skill that acts on it, or the reviewer that checks it. Another place points at it, never copies it.
 7. Ubiquitous language: Commit messages, pull request bodies and docs use words every engineer already knows. Playful names stay inside the skills.
