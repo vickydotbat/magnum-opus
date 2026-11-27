@@ -82,7 +82,7 @@ const child = spawn(
   ["plugin", "eval", join(root, "plugins", "magnum-opus"), ...args],
   { stdio: "inherit", env: { ...process.env, TMPDIR: tmp } },
 );
-for (const sig of ["SIGINT", "SIGTERM"] as const) {
+for (const sig of ["SIGHUP", "SIGINT", "SIGTERM"] as const) {
   process.on(sig, () => child.kill(sig));
 }
 child.on("error", (e) => {

@@ -59,6 +59,33 @@ test("every skill header has the borrowed-line form", () => {
   assert.deepEqual(bad, []);
 });
 
+// A small seeded generator, so a failing case can be replayed.
+function* lcg(seed: number): Generator<number> {
+  let s = seed;
+  for (;;) yield (s = (s * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
+}
+
+test("headerLine finds the line after the title, whatever surrounds it", () => {
+  const rand = lcg(2026);
+  const pick = <T>(xs: T[]): T =>
+    xs[Math.floor(rand.next().value * xs.length)]!;
+  const words = ["a", "# b", "---", "> _c: d._", "", "  ", "e: f", "#g"];
+  for (let i = 0; i < 500; i++) {
+    const fm = Array.from(
+      { length: Math.floor(rand.next().value * 4) },
+      () => pick(words.filter((w) => w !== "---")),
+    );
+    const blanks = Array.from(
+      { length: Math.floor(rand.next().value * 3) },
+      () => pick(["", "  "]),
+    );
+    const body = pick(["> _x: y._", "text", "# also a title"]);
+    const tail = Array.from({ length: 3 }, () => pick(words));
+    const lines = ["---", ...fm, "---", "# Title", ...blanks, body, ...tail];
+    assert.equal(headerLine(lines.join("\n")), body, JSON.stringify(lines));
+  }
+});
+
 test("the header form accepts and refuses the right lines", () => {
   const ok = (t: string) => form.test(headerLine(t) ?? "");
   assert.ok(

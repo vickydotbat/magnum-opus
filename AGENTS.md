@@ -57,7 +57,7 @@ Run eval cases only through `scripts/eval`, which keeps their sandbox writable. 
 ADR-0002 holds the rule. To add one:
 
 1. Write it as `.ts` with `node:` imports. A hook goes in `plugins/magnum-opus/hooks/`, and a repo script in `scripts/`.
-2. Run it through the launcher. A hook's command in `hooks/hooks.json` is `"${CLAUDE_PLUGIN_ROOT}/bin/run-ts" --hook "${CLAUDE_PLUGIN_ROOT}/hooks/<name>.ts"`. A repo script gets a sh file that runs `plugins/magnum-opus/bin/run-ts` on it, as `scripts/eval` does.
+2. Run it through the launcher. A hook's command in `hooks/hooks.json` is `"${CLAUDE_PLUGIN_ROOT}/lib/run-ts" --hook "${CLAUDE_PLUGIN_ROOT}/hooks/<name>.ts"`. A repo script gets a sh file that runs `plugins/magnum-opus/lib/run-ts` on it, as `scripts/eval` does.
 3. Test it in `scripts/<name>.test.ts` with `node:test`.
 
 Done when `scripts/check` exits 0.

@@ -1,7 +1,9 @@
 #!/bin/sh
 # Runs the repo's TypeScript tests, scripts/*.test.ts, then the launcher's own
 # test, which stays in sh because it covers machines with no runtime.
-# MO_RUNTIME=deno or MO_RUNTIME=node picks the runtime, as bin/run-ts does.
+# MO_RUNTIME=deno or MO_RUNTIME=node picks the runtime, as lib/run-ts does.
+# Deno gets the same permissions lib/run-ts grants, so a test cannot pass on
+# a permission the launcher withholds.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 case "${MO_RUNTIME:-}" in
@@ -13,5 +15,5 @@ case "$MO_RUNTIME" in
   node) node --test "$root"/scripts/*.test.ts ;;
   *) echo "$0: MO_RUNTIME must be deno or node, not $MO_RUNTIME." >&2; exit 2 ;;
 esac
-"$root/plugins/magnum-opus/bin/run-ts.test.sh"
+"$root/scripts/run-ts.test.sh"
 "$root/scripts/hooks.test.sh"

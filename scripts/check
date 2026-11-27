@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 command -v deno >/dev/null 2>&1 || { echo "scripts/check: needs Deno, from https://deno.com." >&2; exit 127; }
 deno fmt --check
 deno lint
-deno check scripts/*.ts
+deno check scripts plugins
 MO_RUNTIME=deno scripts/test
 if command -v node >/dev/null 2>&1; then
   MO_RUNTIME=node scripts/test

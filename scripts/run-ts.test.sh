@@ -2,7 +2,7 @@
 # Checks the plugin's TypeScript launcher: runtime choice, stdin and exit codes, and what a script
 # and a hook do when no runtime can run them.
 set -eu
-rt="$(cd "$(dirname "$0")" && pwd)/run-ts"
+rt="$(cd "$(dirname "$0")/.." && pwd)/plugins/magnum-opus/lib/run-ts"
 box=$(mktemp -d)
 trap 'rm -rf "$box"' EXIT
 fail() { echo "FAIL: $1"; exit 1; }
@@ -17,9 +17,12 @@ TS
 # A hook's event reaches the script on stdin, and its exit code comes back,
 # since exit 2 is how a hook blocks.
 for r in deno node; do
-  if ! MO_RUNTIME=$r "$rt" "$box/echo.ts" </dev/null >/dev/null 2>&1; then
-    echo "skip: $r is not installed"; continue
-  fi
+  set +e
+  MO_RUNTIME=$r "$rt" "$box/echo.ts" </dev/null >/dev/null 2>&1
+  probe=$?
+  set -e
+  if [ "$probe" = 127 ]; then echo "skip: $r is not installed"; continue; fi
+  [ "$probe" = 0 ] || fail "$r could not run a plain script: exit $probe"
   set +e
   out=$(printf '{"x":1}' | MO_RUNTIME=$r CODE=2 "$rt" --hook "$box/echo.ts")
   code=$?
@@ -51,4 +54,4 @@ for path in /nonexistent "$box/old"; do
     [ "$code" = "$want" ] || fail "$mode with PATH=$path exited $code, not $want"
   done
 done
-echo "ok: bin/run-ts"
+echo "ok: lib/run-ts"

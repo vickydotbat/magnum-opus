@@ -1,7 +1,8 @@
 #!/bin/sh
 # Runs a TypeScript script on Deno or Node:
-#   bin/run-ts [--hook] <script.ts> [args]
-# It sits in the plugin, since an install copies only the plugin's folder.
+#   lib/run-ts [--hook] <script.ts> [args]
+# It sits in the plugin, since an install copies only the plugin's folder, and
+# in lib/ rather than bin/, which Claude Code puts on the agent's PATH.
 # MO_RUNTIME=deno or MO_RUNTIME=node picks one. Otherwise it takes Deno, then a
 # Node that runs TypeScript itself. The script sees MO_RUNTIME_USED, and gets
 # this launcher's stdin, so a hook reads its event as usual.
@@ -21,8 +22,10 @@ has_node() {
     [ -n "$(node -p 'process.features.typescript || ""' 2>/dev/null)" ]
 }
 run_deno() {
-  MO_RUNTIME_USED=deno exec deno run --quiet --no-config --no-lock \
-    --allow-read --allow-write --allow-env --allow-run "$script" "$@"
+  # --allow-all, since Node has no permission model and the two runtimes must
+  # behave the same. Narrower flags also refuse device paths such as /dev/shm.
+  MO_RUNTIME_USED=deno exec deno run --quiet --no-config --no-lock --allow-all \
+    "$script" "$@"
 }
 run_node() { MO_RUNTIME_USED=node exec node "$script" "$@"; }
 missing() {
