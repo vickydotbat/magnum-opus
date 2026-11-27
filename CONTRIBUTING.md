@@ -1,0 +1,42 @@
+# Contributing
+
+Thanks for helping. Read `GOALS.md` first: every change serves one of its goals, and review weighs it against them.
+
+## Propose a change
+
+1. Open an issue that says what you want to change and which goal it serves.
+2. Wait for a reply before you build something large. A small fix can go straight to a pull request.
+
+## Try your change locally
+
+Load the plugin from your checkout for one session:
+
+```
+claude --plugin-dir plugins/magnum-opus
+```
+
+Check the plugin and the marketplace before you push:
+
+```
+claude plugin validate .
+```
+
+## Branches and commits
+
+- Start each change on its own branch from the latest `main`.
+- Give each commit a title that says what it does. `AGENTS.md` lists the title forms the agent uses.
+- Squash your branch to one commit before you mark the pull request ready. Its message is the pull request's title and body.
+
+## Pull requests
+
+- Fill in the template. Keep the body short enough to read in one go.
+- Write it as the commit message the change will keep. Leave out the story of how you got there.
+- Name the goal the change serves.
+
+## Decisions
+
+A change that is hard to undo needs a decision record in `docs/adr/`. Copy the shape of the newest one there. A record is never edited after it is accepted. A later record supersedes it.
+
+## Security
+
+Report a security problem privately. `SECURITY.md` says how.

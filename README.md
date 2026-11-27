@@ -6,7 +6,7 @@
 
 One flow for building software with a coding agent, from the first idea to the merged commit. You read about fifteen lines. The agent does the rest, and the tests say whether it worked.
 
-**Nothing here runs yet.** This repo holds a charter, one decision record and a logo I'm unreasonably fond of. The flow it replaces is [vicky-skills](https://github.com/vickydotbat/vicky-skills), which is version 1 and still the one to install today.
+**Nothing here runs yet.** This repo holds its goals, one decision record and a logo I'm unreasonably fond of. The flow it replaces is [vicky-skills](https://github.com/vickydotbat/vicky-skills), which is version 1 and still the one to install today.
 
 ## The problem
 
@@ -37,6 +37,21 @@ Fluff holds no rules. When prose and an example disagree, the example wins.
 
 You don't need a tracker for any of this. Git already had the drawer.
 
+## The four steps you'll type
+
+| Command | Step | What it does |
+| --- | --- | --- |
+| `distill` | Plan | Turns your idea into the one screen, and makes it the branch's first commit. |
+| `transmute` | Build | Builds one slice at a time: its examples, its tests, one commit. |
+| `assay` | Review | Sends reviewers to break the branch before anyone else does. |
+| `seal` | Finish | Squashes the branch, writes a short pull request body and opens the pull request. |
+
+None of these exist yet. The names are picked, and the skills come next.
+
+## Hermetic, the second plugin
+
+A second plugin, `hermetic`, is planned for this marketplace. It runs each piece of work in a sealed box that holds only what the project declares, and lets nothing private out. It needs Nix, so it stays optional, and the flow above works without it.
+
 ## What you won't find
 
 - A spec folder.
@@ -57,5 +72,6 @@ The Great Work was never one alchemist's invention, and neither is this.
 
 ## Read next
 
-- [CHARTER.md](CHARTER.md): the rules, in full.
+- [GOALS.md](GOALS.md): what this project is for, and how a change gets weighed.
+- [CONTRIBUTING.md](CONTRIBUTING.md): how to propose and test a change.
 - [docs/adr/](docs/adr/): the decisions, one per file.
