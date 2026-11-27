@@ -42,6 +42,7 @@ A **plan** is one screen: the purpose, the slices, the flags and what is not don
 
    One screen: the body fits in 25 lines. Plain words: the message names no typed skill and holds no working state. A choice the person has not settled is a flag with your pick. Done when `git show --stat HEAD` shows the `Plan:` title and no files.
    Proven by: plugins/magnum-opus/evals/distill/note-to-plan
+   Proven by: plugins/magnum-opus/evals/distill/away-flags-pick
 4. **Park it**: `git push -u origin <name>`. Done when `git ls-remote origin <name>` prints the commit.
    Proven by: plugins/magnum-opus/evals/distill/note-to-plan
 5. **Hand over**: tell the person the plan is parked, and give them the view command, filled in with the base and the branch:
@@ -50,7 +51,14 @@ A **plan** is one screen: the purpose, the slices, the flags and what is not don
    git log --reverse --format='%h %s%n%n%b' <base>..<name>
    ```
 
-   It shows the plan with its pivots folded in, oldest first. Then ask for approval, or for what to change. Each change becomes a `Pivot: <what changed>` commit, empty and pushed, followed by the view command again. Done when the reply holds the view command, and every change asked for is a pushed `Pivot:` commit.
+   It shows the plan with its pivots folded in, oldest first. Unless the person said they are away, ask about each flag only they can settle, with its pick as the recommended answer. Then ask for approval, or for what to change. Each answer or change becomes a `Pivot: <what changed>` commit, empty and pushed, followed by the view command again. Done when the reply holds the view command, and every change asked for is a pushed `Pivot:` commit.
    Proven by: plugins/magnum-opus/evals/distill/note-to-plan
    Proven by: plugins/magnum-opus/evals/distill/no-remote
    Proven by: plugins/magnum-opus/evals/distill/pivot-handover
+   Proven by: plugins/magnum-opus/evals/distill/answers-pivot
+   Proven by: plugins/magnum-opus/evals/distill/asks-open-choice
+   Proven by: plugins/magnum-opus/evals/distill/recommends-answers
+   Proven by: plugins/magnum-opus/evals/distill/nothing-to-ask
+   Proven by: plugins/magnum-opus/evals/distill/repo-answers
+   Proven by: plugins/magnum-opus/evals/distill/note-answers
+   Proven by: plugins/magnum-opus/evals/distill/away-flags-pick

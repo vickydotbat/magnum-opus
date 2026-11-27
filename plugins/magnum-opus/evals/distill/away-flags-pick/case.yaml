@@ -1,0 +1,9 @@
+# Regression case: the skill already holds this, so it was never red.
+# Its lines were ticked on the drafts page.
+# Given a note to add an export of the contacts list, which names no file format
+# When the person types distill with the note and says they are away
+# Then the reply asks no question, and the pushed plan names the format as a flag with its pick
+schema_version: "1.1"
+name: away-flags-pick
+context:
+  scaffold_script: scaffold.sh

@@ -1,0 +1,9 @@
+# Regression case: the skill already holds this, so it was never red.
+# Its lines were ticked on the drafts page.
+# Given a note to add a subtract function beside add in calc.py
+# When the person types distill with the note, without saying they are away
+# Then the reply asks no question, and the plan is pushed
+schema_version: "1.1"
+name: nothing-to-ask
+context:
+  scaffold_script: scaffold.sh

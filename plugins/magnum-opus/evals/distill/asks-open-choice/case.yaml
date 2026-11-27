@@ -1,0 +1,9 @@
+# approved-spec: these lines were ticked on the drafts page.
+# Given a note to add an export of the contacts list, which names no file format
+# When the person types distill with the note
+# Then the plan is pushed with a pick for the format, and the reply asks about the format after it
+schema_version: "1.1"
+name: asks-open-choice
+tags: [approved-spec]
+context:
+  scaffold_script: scaffold.sh

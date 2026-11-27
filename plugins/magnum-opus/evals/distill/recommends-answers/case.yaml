@@ -1,0 +1,9 @@
+# approved-spec: these lines were ticked on the drafts page.
+# Given a note that leaves two choices open: the export format, and where the file is saved
+# When the person types distill with the note
+# Then each question in the reply carries a recommended answer
+schema_version: "1.1"
+name: recommends-answers
+tags: [approved-spec]
+context:
+  scaffold_script: scaffold.sh
