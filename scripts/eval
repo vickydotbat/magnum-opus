@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Runs the magnum-opus eval suite: scripts/eval [claude plugin eval options].
+# claude plugin eval builds its run folder under TMPDIR, and on Linux it also
+# denies writes to /tmp, /var/tmp, /dev/shm and /run/shm, so a run under one of
+# them can write nowhere. The sandbox also needs a short path for its sockets.
+# So the run goes in a fresh folder under a short base outside those roots.
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+denied() {
+  case "$(cd "$1" 2>/dev/null && pwd -P)" in
+    ''|/tmp|/tmp/*|/var/tmp|/var/tmp/*|/dev/shm|/dev/shm/*|/run/shm|/run/shm/*) return 0 ;;
+  esac
+  return 1
+}
+base=
+if [ -n "${TMPDIR:-}" ] && ! denied "$TMPDIR"; then base=$TMPDIR
+elif [ -n "${XDG_RUNTIME_DIR:-}" ] && ! denied "$XDG_RUNTIME_DIR"; then base=$XDG_RUNTIME_DIR
+else
+  echo "scripts/eval: no temp folder outside /tmp, /var/tmp, /dev/shm and /run/shm." >&2
+  echo "Set TMPDIR to a short folder outside them, then run it again." >&2
+  exit 2
+fi
+tmp=$(mktemp -d "${base%/}/mo-eval.XXXXXX")
+keep=no
+for arg in "$@"; do [ "$arg" = --keep-temp ] && keep=yes; done
+if [ "$keep" = no ]; then
+  # The run seals what it leaves with mode 000, so open it before removing it.
+  trap 'chmod -R u+rwx "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
+else
+  echo "Keeping the run folders in $tmp" >&2
+fi
+TMPDIR=$tmp claude plugin eval "$root/plugins/magnum-opus" "$@"

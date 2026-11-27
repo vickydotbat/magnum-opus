@@ -1,0 +1,50 @@
+---
+name: distill
+description: Turn a one-line note into a one-screen plan, parked as the first commit of a fresh branch. Typed by a person as distill with the note.
+disable-model-invocation: true
+---
+
+# Distill
+
+> _There can be only one: one screen, one commit, one branch._
+
+A **plan** is one screen: the purpose, the slices, the flags and what is not done. It lives only as the `Plan:` commit at the start of its own branch, with no file changes. Changes to it are `Pivot:` commits on top. The person approves the plan, and nothing else before the merge.
+
+## Steps
+
+1. **Find the base**: the remote's default branch, read from state.
+
+   ```
+   git fetch --prune origin
+   git symbolic-ref --short refs/remotes/origin/HEAD || { git remote set-head origin --auto && git symbolic-ref --short refs/remotes/origin/HEAD; }
+   ```
+
+   With no remote, the base is the current branch, and step 4 skips the push. Done when you hold the base, such as `origin/trunk`.
+2. **Branch**: `git switch -c <name> <base>`, where `<name>` is the purpose in two to four kebab-case words. Leave any uncommitted change uncommitted. Done when `git status` shows the new branch.
+3. **Commit the plan**, empty, with this message on stdin:
+
+   ```
+   git commit --allow-empty -F - <<'PLAN'
+   Plan: <purpose, in the words a user would notice>
+
+   Slices, riskiest first:
+   1. <what a user can watch work after this slice>
+
+   Flags:
+   - <a choice hard to undo>: <your pick>, because <reason>.
+
+   Not doing: <what is out of scope>.
+   PLAN
+   ```
+
+   One screen: the body fits in 25 lines. Plain words: the message names no typed skill and holds no working state. A choice the person has not settled is a flag with your pick. Done when `git show --stat HEAD` shows the `Plan:` title and no files.
+4. **Park it**: `git push -u origin <name>`. Done when `git ls-remote origin <name>` prints the commit.
+5. **Hand over**: tell the person the plan is parked, and give them the view command, filled in with the base and the branch:
+
+   ```
+   git log --reverse --format='%h %s%n%n%b' <base>..origin/<name>
+   ```
+
+   It shows the plan with its pivots folded in, oldest first. Then ask for approval, or for what to change. Each change becomes a `Pivot: <what changed>` commit, empty and pushed, followed by the view command again. Done when the reply holds the view command, and every change asked for is a pushed `Pivot:` commit.
+
+Proven by: evals/distill/note-to-plan

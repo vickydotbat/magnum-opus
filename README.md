@@ -6,7 +6,7 @@
 
 One flow for building software with a coding agent, from the first idea to the merged commit. You read about fifteen lines. The agent does the rest, and the tests say whether it worked.
 
-**Nothing here runs yet.** This repo holds its goals, its guides, one decision record and a logo I'm unreasonably fond of. The flow it replaces is [vicky-skills](https://github.com/vickydotbat/vicky-skills), which is version 1 and still the one to install today.
+**Only the first step runs so far.** `distill` turns a note into a plan. The rest of the flow is still being built. The flow it replaces is [vicky-skills](https://github.com/vickydotbat/vicky-skills), which is version 1 and still the one to install today.
 
 ## The problem
 
@@ -46,7 +46,7 @@ You don't need a tracker for any of this. Git already had the drawer.
 | `assay` | Review | Sends reviewers to break the branch before anyone else does. |
 | `seal` | Finish | Squashes the branch, writes a short pull request body and opens the pull request. |
 
-None of these exist yet. The names are picked, and the skills come next.
+Only `distill` exists so far. The other three come next.
 
 ## Hermetic, the second plugin
 

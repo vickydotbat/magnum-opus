@@ -48,6 +48,8 @@ Open the pull request only when the branch is squashed. Fill `.github/pull_reque
 
 Run `claude plugin validate .` before every push. Done when it exits 0.
 
+Run eval cases only through `scripts/eval`, which keeps their sandbox writable. `scripts/eval.test.sh` proves it.
+
 ## What stays out of the repo
 
 Plans, research and status reports stay out of the repo. The repo holds durable reference only: the README, the goals, the decision records, the guides and the code.

@@ -21,6 +21,14 @@ Check the plugin and the marketplace before you push:
 claude plugin validate .
 ```
 
+Run the eval cases through the repo's runner. It takes the same options as `claude plugin eval`:
+
+```
+scripts/eval --scaffold --allow-tools Bash Write Edit
+```
+
+On Linux, `claude plugin eval` blocks writes everywhere when its temp folder is under `/tmp`, so the runner picks a short temp folder elsewhere. `scripts/eval.test.sh` checks the runner itself.
+
 ## Branches and commits
 
 - Start each change on its own branch from the latest `main`.
