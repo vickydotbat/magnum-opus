@@ -15,10 +15,11 @@ Load the plugin from your checkout for one session:
 claude --plugin-dir plugins/magnum-opus
 ```
 
-Check the plugin and the marketplace before you push:
+Check the plugin, the marketplace and the skill headers before you push:
 
 ```
 claude plugin validate .
+scripts/skills.test.sh
 ```
 
 Run the eval cases through the repo's runner. It takes the same options as `claude plugin eval`:
