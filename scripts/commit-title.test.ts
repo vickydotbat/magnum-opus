@@ -241,3 +241,12 @@ test("a hooks folder this shell cannot write leaves the check off, with the comm
     chmodSync(hooks, 0o755);
   }
 });
+
+test("with no default branch to compare against, install says the check is off and how to turn it on", () => {
+  const w = repo();
+  git(w, "remote", "set-head", "origin", "-d");
+  const r = install(w);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /off/);
+  assert.match(r.stdout, /git remote set-head origin --auto/);
+});

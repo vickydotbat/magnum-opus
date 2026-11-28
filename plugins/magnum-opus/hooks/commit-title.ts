@@ -100,6 +100,12 @@ function install(): number {
     );
     return 0;
   }
+  if (!git("symbolic-ref", "--short", "refs/remotes/origin/HEAD")) {
+    console.log(
+      "commit-title: the title check is off, since this repo has no default branch to compare against. Run git remote set-head origin --auto, then install again.",
+    );
+    return 0;
+  }
   const gitDir = git("rev-parse", "--git-dir");
   const common = git("rev-parse", "--git-common-dir");
   const hooks = common && join(common, "hooks");
