@@ -127,6 +127,22 @@ export function stepNames(skill: string, text: string): string[] {
   return out;
 }
 
+// Numbered lines under "## Steps", outside fences, with no bold name: a step
+// the check would otherwise skip.
+export function unboldSteps(text: string): string[] {
+  const out: string[] = [];
+  let inSteps = false, fenced = false;
+  for (const l of text.split("\n")) {
+    if (l.trimStart().startsWith("```")) fenced = !fenced;
+    if (fenced) continue;
+    if (l.startsWith("## ")) inSteps = l.trim() === "## Steps";
+    if (inSteps && /^\d+\. /.test(l) && !/^\d+\. \*\*.+?\*\*/.test(l)) {
+      out.push(l.trim());
+    }
+  }
+  return out;
+}
+
 // The steps a proof names: a "proves: [a, b]" line in a case.yaml, or
 // "// proves: a, b" lines in a test script. Any other line that starts with
 // "proves:" is in a form this check cannot read, and goes in bad.
@@ -136,7 +152,7 @@ export function provesOf(text: string): { proves: string[]; bad: string[] } {
     const y = l.match(/^proves: \[([^\]"']*)\]\s*$/);
     const c = l.match(/^\/\/ proves: ([^"']+)$/);
     if (y || c) proves.push(...(y ?? c)![1]!.split(","));
-    else if (/^\s*(\/\/\s*)?proves\s*:/i.test(l)) bad.push(l.trim());
+    else if (/^(\/\/\s*)?proves\s*:/i.test(l)) bad.push(l.trim());
   }
   return { proves: proves.map((s) => s.trim()).filter((s) => s !== ""), bad };
 }
@@ -208,11 +224,21 @@ export function proofGaps(steps: string[], found: Proof[]): string[] {
 }
 
 test("every skill step has a proof, and every proof names a real step", () => {
-  const steps = skillFiles().flatMap((f) =>
+  const files = skillFiles();
+  const steps = files.flatMap((f) =>
     stepNames(basename(dirname(f)), readFileSync(f, "utf8"))
   );
-  assert.ok(steps.length > 0, "found no skill steps");
-  assert.deepEqual(proofGaps(steps, proofs()), []);
+  const unread = files.flatMap((f) => {
+    const text = readFileSync(f, "utf8");
+    const at = relative(root, f);
+    return [
+      ...(stepNames("x", text).length === 0
+        ? [`${at}: no step under ## Steps reads '1. **Name**'`]
+        : []),
+      ...unboldSteps(text).map((l) => `${at}: step has no bold name: ${l}`),
+    ];
+  });
+  assert.deepEqual([...unread, ...proofGaps(steps, proofs())], []);
 });
 
 test("stepSlug turns a bold heading into kebab case", () => {
@@ -263,7 +289,6 @@ test("provesOf reads the two forms and flags any other", () => {
       "proves:\n  - d/a",
       "proves: [d/a] # why",
       "proves: d/a",
-      "  proves: [d/a]",
       'proves: ["d/a"]',
       "//proves: d/a",
       "// Proves: d/a",
@@ -272,6 +297,19 @@ test("provesOf reads the two forms and flags any other", () => {
     assert.equal(provesOf(t).proves.length, 0, t);
     assert.equal(provesOf(t).bad.length, 1, t);
   }
+});
+
+test("unboldSteps finds a numbered step with no bold name", () => {
+  const text =
+    "## Steps\n1. **A**\n2. Park it\n```\n3. fenced\n```\n## Other\n4. plain\n";
+  assert.deepEqual(unboldSteps(text), ["2. Park it"]);
+});
+
+test("an indented proves: line, such as one inside a prompt, is not a proof line", () => {
+  assert.deepEqual(provesOf("context:\n  proves: this prompt line\n"), {
+    proves: [],
+    bad: [],
+  });
 });
 
 test("proofGaps reports each kind of gap", () => {
