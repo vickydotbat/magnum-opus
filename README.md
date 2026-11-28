@@ -24,6 +24,8 @@ Who's going to read all that? _Certainly not me._
 
 ## The idea
 
+But when we're reading less and less, how does plain language get proven in code? That's where Example-Driven Development comes in.
+
 Text comes in three kinds, and each kind gets one home.
 
 | Kind          | What it is                                           | Where it lives            | When it dies |
