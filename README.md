@@ -64,11 +64,11 @@ The Great Work was never one alchemist's invention, and neither is this.
 
 - [Addy Osmani's agent-skills](https://github.com/addyosmani/agent-skills), for a flow with a clear shape.
 - [Matt Pocock's skills](https://github.com/mattpocock/skills), for slices that cut through every layer.
-- Lauren Tan's pstack, for runs that keep going without you.
+- [Lauren Tan's pstack](https://github.com/cursor/plugins/tree/main/pstack), for runs that keep going without you.
 - [Cucumber](https://cucumber.io/docs/bdd/who-does-what/) and Matt Wynne's example mapping: "When the outcome (Then) is unclear, you don't have an example, you have a question."
 - [OpenSpec](https://github.com/Fission-AI/OpenSpec), for the rule that a spec holds only what changes behaviour.
 - [Shape Up](https://basecamp.com/shapeup/1.5-chapter-06), for writing down what you won't do.
-- Michael Nygard, for decision records.
+- Michael Nygard, for decision records, and the [architecture decision record collection](https://github.com/architecture-decision-record/architecture-decision-record) for their form.
 
 ## Read next
 
