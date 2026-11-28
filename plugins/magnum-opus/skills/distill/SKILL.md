@@ -37,17 +37,21 @@ A **plan** is one screen: the purpose, the slices, the flags and what is not don
    - <a choice hard to undo>: <your pick>, because <reason>.
 
    Not doing: <what is out of scope>.
+
+   Examples, one behaviour each:
+   - <slice n>: <what someone does>; <observer> sees <result>.
    PLAN
    ```
 
-   One screen: the body fits in 25 lines. Plain words: the message names no typed skill and holds no working state. A flag is a choice the note and the repo leave open and that is hard to undo, with your pick. A choice the note or the repo already answers goes into a slice as settled, never into a flag or a question. Settle the details that answer implies too, and write each pick into the slice: for a format the note names, take its standard or its library's default for encoding, byte-order mark and line endings; take columns from the data the repo already has. Done when `git show --stat HEAD` shows the `Plan:` title and no files.
+   One screen: the body above the examples fits in 25 lines. Each slice has an example, and each example is one behaviour seen from outside: its observer is a person, another program, a file or a command's output, never an internal. Plain words: the message names no typed skill and holds no working state. A flag is a choice the note and the repo leave open and that is hard to undo, with your pick. A choice the note or the repo already answers goes into a slice as settled, never into a flag or a question. Settle the details that answer implies too, and write each pick into the slice: for a format the note names, take its standard or its library's default for encoding, byte-order mark and line endings; take columns from the data the repo already has. Done when `git show --stat HEAD` shows the `Plan:` title and no files.
    Proven by: plugins/magnum-opus/evals/distill/note-to-plan
    Proven by: plugins/magnum-opus/evals/distill/away-flags-pick
    Proven by: plugins/magnum-opus/evals/distill/repo-answers
    Proven by: plugins/magnum-opus/evals/distill/note-answers
+   Proven by: plugins/magnum-opus/evals/distill/examples-observed
 4. **Park it**: `git push -u origin <name>`. Done when `git ls-remote origin <name>` prints the commit.
    Proven by: plugins/magnum-opus/evals/distill/note-to-plan
-5. **Hand over**: tell the person the plan is parked, and give them the view command, filled in with the base and the branch:
+5. **Hand over**: tell the person the plan is parked, and give them the view command, filled in with the base and the branch, with how many examples the plan holds, and quote each example that settles a flag:
 
    ```
    git log --reverse --format='%h %s%n%n%b' <base>..<name>
@@ -62,3 +66,4 @@ A **plan** is one screen: the purpose, the slices, the flags and what is not don
    Proven by: plugins/magnum-opus/evals/distill/recommends-answers
    Proven by: plugins/magnum-opus/evals/distill/nothing-to-ask
    Proven by: plugins/magnum-opus/evals/distill/away-flags-pick
+   Proven by: plugins/magnum-opus/evals/distill/examples-observed
