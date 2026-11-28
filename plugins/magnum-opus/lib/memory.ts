@@ -1,12 +1,16 @@
 // Local memory: notes a clone keeps in a hidden git ref that never leaves the
 // machine.
 //   lib/run-ts lib/memory.ts setup
+//   lib/run-ts lib/memory.ts read <name>
+//   lib/run-ts lib/memory.ts append <name> <text>
 // The memory is one ref, refs/magnum-opus/memory, with a history of its own.
 // Every worktree of a clone shares it, and clones and git push --all skip it.
 // setup creates the ref and installs a pre-push git hook that refuses any push
 // naming it. A repo whose hooks another tool owns (core.hooksPath), or that has
 // a pre-push hook already, keeps its hooks: setup refuses and prints the lines
-// to add.
+// to add. The memory holds named text files, each written as a new commit
+// whose ref update names the old tip, so a write that raced another starts
+// over on the new tip instead of losing it.
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -37,27 +41,33 @@ done
 `;
 export const GUARD = "#!/bin/sh\n" + GUARD_LINES + "exit 0\n";
 
-export type Git = (
-  ...args: string[]
-) => { status: number; out: string; err: string };
+type Result = { status: number; out: string; err: string };
+// A git run in one folder: git(...args), or git.input(stdin, ...args).
+export type Git = {
+  (...args: string[]): Result;
+  input(stdin: string, ...args: string[]): Result;
+};
 
 export function gitIn(
   cwd: string,
   env: Record<string, string | undefined> = process.env,
 ): Git {
-  return (...args) => {
-    const r = spawnSync("git", args, { cwd, env, encoding: "utf8" });
+  const run = (input: string | undefined, args: string[]): Result => {
+    const r = spawnSync("git", args, { cwd, env, input, encoding: "utf8" });
     return { status: r.status ?? 1, out: r.stdout ?? "", err: r.stderr ?? "" };
   };
+  return Object.assign((...args: string[]) => run(undefined, args), {
+    input: (stdin: string, ...args: string[]) => run(stdin, args),
+  });
 }
 
-function must(git: Git, ...args: string[]): string {
-  const r = git(...args);
+function check(r: Result, args: string[]): string {
   if (r.status !== 0) {
     throw new Error(r.err.trim() || "git " + args[0] + " failed");
   }
   return r.out.trim();
 }
+const must = (git: Git, ...args: string[]) => check(git(...args), args);
 
 // Memory commits use the repo's identity, or a stand-in where it has none, so
 // a repo with no user.email can still keep memory.
@@ -122,14 +132,97 @@ export function setup(git: Git): Setup {
   };
 }
 
+const NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
+
+function tip(git: Git): string {
+  const r = git("rev-parse", "-q", "--verify", REF + "^{commit}");
+  if (r.status !== 0) {
+    throw new Error("this clone has no local memory yet: run setup first");
+  }
+  return r.out.trim();
+}
+
+function named(name: string): string {
+  if (!NAME.test(name)) throw new Error("not a memory name: " + name);
+  return name;
+}
+
+export function read(git: Git, name: string): string {
+  const at = tip(git);
+  const r = git("cat-file", "blob", at + ":" + named(name));
+  return r.status === 0 ? r.out : "";
+}
+
+// Waits without a timer, so a synchronous retry loop runs on Deno and Node.
+const pause = (ms: number) =>
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+export const TRIES = 5;
+
+// Sets file name to change(its text), retried up to TRIES times when another
+// writer moves the memory first.
+export function update(
+  git: Git,
+  name: string,
+  change: (text: string) => string,
+): void {
+  named(name);
+  for (let i = 0; i < TRIES; i++) {
+    const old = tip(git);
+    const r = git("cat-file", "blob", old + ":" + name);
+    const text = change(r.status === 0 ? r.out : "");
+    const blob = check(git.input(text, "hash-object", "-w", "--stdin"), [
+      "hash-object",
+    ]);
+    const entries = must(git, "ls-tree", old).split("\n").filter((l) =>
+      l && l.split("\t")[1] !== name
+    );
+    entries.push("100644 blob " + blob + "\t" + name);
+    const tree = check(git.input(entries.join("\n") + "\n", "mktree"), [
+      "mktree",
+    ]);
+    const commit = must(
+      git,
+      ...identity(git),
+      "commit-tree",
+      tree,
+      "-p",
+      old,
+      "-m",
+      "Update " + name,
+    );
+    if (git("update-ref", REF, commit, old).status === 0) return;
+    pause(10 + Math.floor(Math.random() * 40));
+  }
+  throw new Error(
+    "another writer kept changing the memory, so " + name +
+      " was not written after " + TRIES + " tries",
+  );
+}
+
+export function append(git: Git, name: string, line: string): void {
+  update(git, name, (text) => text + line.replace(/\n+$/, "") + "\n");
+}
+
 function main(argv: string[]): number {
-  const [cmd] = argv;
+  const [cmd, name, ...rest] = argv;
+  const git = gitIn(process.cwd());
+  if (cmd === "read" && name) {
+    process.stdout.write(read(git, name));
+    return 0;
+  }
+  if (cmd === "append" && name && rest.length) {
+    append(git, name, rest.join(" "));
+    return 0;
+  }
   if (cmd === "setup") {
-    const r = setup(gitIn(process.cwd()));
+    const r = setup(git);
     (r.ok ? console.log : console.error)(r.message);
     return r.ok ? 0 : 1;
   }
-  console.error("usage: memory.ts setup");
+  console.error(
+    "usage: memory.ts setup | read <name> | append <name> <text>",
+  );
   return 2;
 }
 

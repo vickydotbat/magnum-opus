@@ -1,6 +1,7 @@
-// Checks lib/memory.ts against real repos: setup, and the push guard it installs.
+// Checks lib/memory.ts against real repos: setup, the push guard it installs,
+// and notes shared between worktrees.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -15,6 +16,12 @@ import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import {
+  append,
+  gitIn,
+  read,
+  update,
+} from "../plugins/magnum-opus/lib/memory.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const runTs = join(root, "plugins", "magnum-opus", "lib", "run-ts");
@@ -164,4 +171,94 @@ test("with a pre-push hook already there, setup says what to add and leaves it",
   assert.match(r.out, /pre-push hook already/);
   assert.match(r.out, /refs\/magnum-opus\//);
   assert.equal(readFileSync(hook, "utf8"), "#!/bin/sh\necho theirs\n");
+});
+
+const mem = (cwd: string, ...args: string[]) =>
+  run(cwd, runTs, script, ...args);
+
+test("a note written in one worktree reads back in another, and git status stays clean", () => {
+  const { dir } = repo();
+  const wt = join(dirname(dir), "wt");
+  ok(dir, "worktree", "add", "-q", "-b", "side", wt);
+  assert.equal(setup(dir).status, 0);
+  const w = mem(wt, "append", "notes", "the parser needs a fuzz test");
+  assert.equal(w.status, 0, w.out);
+  const r = mem(dir, "read", "notes");
+  assert.equal(r.status, 0, r.out);
+  assert.equal(r.out, "the parser needs a fuzz test\n");
+  assert.equal(ok(wt, "status", "--porcelain"), "");
+  assert.equal(ok(dir, "status", "--porcelain"), "");
+});
+
+test("a note outlives the worktree that wrote it", () => {
+  const { dir } = repo();
+  const wt = join(dirname(dir), "wt");
+  ok(dir, "worktree", "add", "-q", "-b", "side", wt);
+  assert.equal(setup(wt).status, 0);
+  assert.equal(mem(wt, "append", "notes", "from the worktree").status, 0);
+  ok(dir, "worktree", "remove", wt);
+  assert.equal(mem(dir, "read", "notes").out, "from the worktree\n");
+});
+
+test("before setup, a read or a write says to run setup", () => {
+  const { dir } = repo();
+  for (const args of [["read", "notes"], ["append", "notes", "x"]]) {
+    const r = mem(dir, ...args);
+    assert.notEqual(r.status, 0);
+    assert.match(r.out, /run setup first/);
+  }
+});
+
+test("a name that is a path is refused", () => {
+  const { dir } = repo();
+  assert.equal(setup(dir).status, 0);
+  for (const name of ["a/b", "../x", ".hidden", ""]) {
+    assert.notEqual(mem(dir, "append", name, "x").status, 0, name);
+  }
+});
+
+test("a write that loses a race starts over on the new tip and keeps both", () => {
+  const { dir } = repo();
+  assert.equal(setup(dir).status, 0);
+  const g = gitIn(dir, env);
+  let raced = false;
+  update(g, "notes", (text) => {
+    // Another writer lands between this read and this ref update, once.
+    if (!raced) {
+      raced = true;
+      append(g, "notes", "theirs");
+    }
+    return text + "mine\n";
+  });
+  assert.equal(read(g, "notes"), "theirs\nmine\n");
+});
+
+test("two writers at once both keep their lines", async () => {
+  const { dir } = repo();
+  assert.equal(setup(dir).status, 0);
+  const writer = (who: string) =>
+    new Promise<number>((done) => {
+      const loop =
+        'for i in 1 2 3 4 5; do "$0" "$1" append notes "$2 $i" || exit 1; done';
+      spawn("sh", ["-c", loop, runTs, script, who], {
+        cwd: dir,
+        env,
+        stdio: "inherit",
+      })
+        .on("exit", (code) => done(code ?? 1));
+    });
+  assert.deepEqual(await Promise.all([writer("a"), writer("b")]), [0, 0]);
+  const lines = read(gitIn(dir, env), "notes").trim().split("\n").sort();
+  assert.deepEqual(lines, [
+    "a 1",
+    "a 2",
+    "a 3",
+    "a 4",
+    "a 5",
+    "b 1",
+    "b 2",
+    "b 3",
+    "b 4",
+    "b 5",
+  ]);
 });
