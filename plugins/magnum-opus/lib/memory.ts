@@ -4,9 +4,10 @@
 //   lib/run-ts lib/memory.ts read <name>
 //   lib/run-ts lib/memory.ts append <name> <text>
 // The memory is one ref, refs/magnum-opus/memory, with a history of its own.
-// Every worktree of a clone shares it, and clones and git push --all skip it.
+// Every worktree of a clone shares it. An ordinary clone and git push --all
+// skip it; only a --mirror clone, which stays on this machine, copies it.
 // setup creates the ref and installs a pre-push git hook that refuses any push
-// naming it. A repo whose hooks another tool owns (core.hooksPath), or that has
+// naming it or carrying its history. A repo whose hooks another tool owns (core.hooksPath), or that has
 // a pre-push hook already, keeps its hooks: setup refuses and prints the lines
 // to add. The memory holds named text files, each written as a new commit
 // whose ref update names the old tip, so a write that raced another starts
@@ -28,18 +29,36 @@ const MARK = "# magnum-opus memory guard";
 // The guard stays POSIX sh, so it runs from the clone's hooks folder with no
 // runtime and no plugin path, and fails closed: see ADR-0002.
 export const GUARD_LINES =
-  `${MARK}: refuse any push that names refs/magnum-opus/.
-refused=
-while read -r local_ref local_sha remote_ref remote_sha; do
-  case "$local_ref $remote_ref" in
-    refs/magnum-opus/* | *" refs/magnum-opus/"*)
-      echo "pre-push: refused $local_ref -> $remote_ref, since refs/magnum-opus/ is this clone's local memory, which never leaves the machine." >&2
-      refused=yes ;;
+  `${MARK}: refuse any push that names refs/magnum-opus/ or carries its history.
+mo_refs=$(cat)
+mo_root=$(git rev-list --max-parents=0 refs/magnum-opus/memory 2>/dev/null)
+mo_refused=
+while read -r mo_lref mo_lsha mo_rref mo_rsha; do
+  [ -n "$mo_lref" ] || continue
+  mo_hit=
+  case "$mo_lref $mo_rref" in
+    refs/magnum-opus/* | *" refs/magnum-opus/"*) mo_hit=yes ;;
   esac
-done
-[ -z "$refused" ] || exit 1
+  case "$mo_lsha" in
+    *[!0]*)
+      if [ -n "$mo_root" ] && git merge-base --is-ancestor "$mo_root" "$mo_lsha" 2>/dev/null; then
+        mo_hit=yes
+      fi ;;
+  esac
+  if [ -n "$mo_hit" ]; then
+    echo "pre-push: refused $mo_lref -> $mo_rref, since it carries this clone's local memory, which never leaves the machine." >&2
+    mo_refused=yes
+  fi
+done <<mo_end
+$mo_refs
+mo_end
+[ -z "$mo_refused" ] || exit 1
 `;
-export const GUARD = "#!/bin/sh\n" + GUARD_LINES + "exit 0\n";
+// Only a hook that holds this line is setup's to rewrite, so lines a person
+// pasted into a hook of their own never mark it as setup's.
+const OWNED =
+  "# Installed by magnum-opus memory setup, which rewrites this file.";
+export const GUARD = "#!/bin/sh\n" + OWNED + "\n" + GUARD_LINES + "exit 0\n";
 
 type Result = { status: number; out: string; err: string };
 // A git run in one folder: git(...args), or git.input(stdin, ...args).
@@ -53,7 +72,14 @@ export function gitIn(
   env: Record<string, string | undefined> = process.env,
 ): Git {
   const run = (input: string | undefined, args: string[]): Result => {
-    const r = spawnSync("git", args, { cwd, env, input, encoding: "utf8" });
+    // No output cap, so a large note is never cut short and read as empty.
+    const r = spawnSync("git", args, {
+      cwd,
+      env,
+      input,
+      encoding: "utf8",
+      maxBuffer: Infinity,
+    });
     return { status: r.status ?? 1, out: r.stdout ?? "", err: r.stderr ?? "" };
   };
   return Object.assign((...args: string[]) => run(undefined, args), {
@@ -61,11 +87,11 @@ export function gitIn(
   });
 }
 
-function check(r: Result, args: string[]): string {
+function check(r: Result, args: string[], trim = true): string {
   if (r.status !== 0) {
     throw new Error(r.err.trim() || "git " + args[0] + " failed");
   }
-  return r.out.trim();
+  return trim ? r.out.trim() : r.out;
 }
 const must = (git: Git, ...args: string[]) => check(git(...args), args);
 
@@ -81,8 +107,9 @@ export type Setup = { ok: boolean; message: string };
 export function setup(git: Git): Setup {
   must(git, "rev-parse", "--git-dir");
   const add =
-    "Add these lines to its pre-push hook, before it pushes anything:\n\n" +
-    GUARD_LINES;
+    "Add these lines at the top of its pre-push hook. They read the hook's " +
+    "input into $mo_refs, so the rest of the hook reads it from there, " +
+    "as printf '%s\\n' \"$mo_refs\" | ...\n\n" + GUARD_LINES;
   const hooksPath = git("config", "--get", "core.hooksPath").out.trim();
   if (hooksPath) {
     return {
@@ -101,7 +128,7 @@ export function setup(git: Git): Setup {
   );
   const hooks = join(common, "hooks");
   const hook = join(hooks, "pre-push");
-  if (existsSync(hook) && !readFileSync(hook, "utf8").includes(MARK)) {
+  if (existsSync(hook) && !readFileSync(hook, "utf8").includes(OWNED)) {
     return {
       ok: false,
       message:
@@ -127,7 +154,7 @@ export function setup(git: Git): Setup {
   return {
     ok: true,
     message: "setup: local memory is " + REF +
-      ", and a pre-push hook refuses any push that names it.\n" +
+      ", and a pre-push hook refuses any push that names it or carries its history.\n" +
       "git push --no-verify skips that hook, so it can still push the memory.",
   };
 }
@@ -147,10 +174,19 @@ function named(name: string): string {
   return name;
 }
 
+// A file's text at a memory commit, or "" when the commit has no such file.
+// Any other failure throws, so a write never starts from a text it misread.
+function textAt(git: Git, commit: string, name: string): string {
+  if (!must(git, "ls-tree", commit, "--", name)) return "";
+  return check(
+    git("cat-file", "blob", commit + ":" + name),
+    ["cat-file"],
+    false,
+  );
+}
+
 export function read(git: Git, name: string): string {
-  const at = tip(git);
-  const r = git("cat-file", "blob", at + ":" + named(name));
-  return r.status === 0 ? r.out : "";
+  return textAt(git, tip(git), named(name));
 }
 
 // Waits without a timer, so a synchronous retry loop runs on Deno and Node.
@@ -167,23 +203,27 @@ export function update(
   change: (text: string) => string,
 ): void {
   named(name);
+  const who = identity(git);
   for (let i = 0; i < TRIES; i++) {
+    // Few git runs between reading the tip and moving it, so a race is rare.
     const old = tip(git);
-    const r = git("cat-file", "blob", old + ":" + name);
-    const text = change(r.status === 0 ? r.out : "");
+    const all = must(git, "ls-tree", old).split("\n").filter((l) => l);
+    const mine = all.find((l) => l.split("\t")[1] === name);
+    const sha = mine?.split("\t")[0]?.split(" ")[2];
+    const text = change(
+      sha ? check(git("cat-file", "blob", sha), ["cat-file"], false) : "",
+    );
     const blob = check(git.input(text, "hash-object", "-w", "--stdin"), [
       "hash-object",
     ]);
-    const entries = must(git, "ls-tree", old).split("\n").filter((l) =>
-      l && l.split("\t")[1] !== name
-    );
+    const entries = all.filter((l) => l !== mine);
     entries.push("100644 blob " + blob + "\t" + name);
     const tree = check(git.input(entries.join("\n") + "\n", "mktree"), [
       "mktree",
     ]);
     const commit = must(
       git,
-      ...identity(git),
+      ...who,
       "commit-tree",
       tree,
       "-p",
@@ -192,7 +232,9 @@ export function update(
       "Update " + name,
     );
     if (git("update-ref", REF, commit, old).status === 0) return;
-    pause(10 + Math.floor(Math.random() * 40));
+    // A wait that doubles with each try, at a random point, so writers that
+    // collided once spread out.
+    pause(Math.floor(Math.random() * 50 * 2 ** (i + 1)));
   }
   throw new Error(
     "another writer kept changing the memory, so " + name +

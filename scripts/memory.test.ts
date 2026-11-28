@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 import {
   append,
   gitIn,
+  GUARD_LINES,
   read,
   update,
 } from "../plugins/magnum-opus/lib/memory.ts";
@@ -69,6 +70,17 @@ function repo(): { dir: string; remote: string } {
   ok(dir, "remote", "add", "origin", remote);
   return { dir, remote };
 }
+// Appends "<who> 1" to "<who> 5" to the notes file, one process per append.
+const writer = (dir: string, who: string) =>
+  new Promise<number>((done) => {
+    const loop =
+      'for i in 1 2 3 4 5; do "$0" "$1" append notes "$2 $i" || exit 1; done';
+    spawn("sh", ["-c", loop, runTs, script, who], {
+      cwd: dir,
+      env,
+      stdio: "inherit",
+    }).on("exit", (code) => done(code ?? 1));
+  });
 const remoteRefs = (remote: string) =>
   ok(remote, "for-each-ref", "--format=%(refname)");
 
@@ -236,18 +248,10 @@ test("a write that loses a race starts over on the new tip and keeps both", () =
 test("two writers at once both keep their lines", async () => {
   const { dir } = repo();
   assert.equal(setup(dir).status, 0);
-  const writer = (who: string) =>
-    new Promise<number>((done) => {
-      const loop =
-        'for i in 1 2 3 4 5; do "$0" "$1" append notes "$2 $i" || exit 1; done';
-      spawn("sh", ["-c", loop, runTs, script, who], {
-        cwd: dir,
-        env,
-        stdio: "inherit",
-      })
-        .on("exit", (code) => done(code ?? 1));
-    });
-  assert.deepEqual(await Promise.all([writer("a"), writer("b")]), [0, 0]);
+  assert.deepEqual(await Promise.all([writer(dir, "a"), writer(dir, "b")]), [
+    0,
+    0,
+  ]);
   const lines = read(gitIn(dir, env), "notes").trim().split("\n").sort();
   assert.deepEqual(lines, [
     "a 1",
@@ -310,4 +314,74 @@ test("done on a number with no open to-do is refused and changes nothing", () =>
     assert.match(r.out, /no open to-do numbered/);
   }
   assert.equal(ok(dir, "rev-parse", REF), before);
+});
+
+test("a push of the memory's history by hash, under any name, is refused", () => {
+  const { dir, remote } = repo();
+  assert.equal(setup(dir).status, 0);
+  assert.equal(mem(dir, "append", "notes", "secret").status, 0);
+  const first = ok(dir, "rev-list", "--max-parents=0", REF);
+  for (const sha of [ok(dir, "rev-parse", REF), first]) {
+    const r = git(dir, "push", "origin", sha + ":refs/heads/leak");
+    assert.notEqual(r.status, 0, sha);
+    assert.match(r.out, /pre-push: refused/, sha);
+  }
+  assert.equal(remoteRefs(remote), "");
+});
+
+test("a note over a megabyte reads back whole, and a write keeps all of it", () => {
+  const { dir } = repo();
+  assert.equal(setup(dir).status, 0);
+  const g = gitIn(dir, env);
+  const line = "x".repeat(700_000);
+  append(g, "big", line);
+  append(g, "big", line);
+  assert.equal(read(g, "big").length, 2 * (line.length + 1));
+});
+
+test("a hook holding pasted guard lines is the person's, and setup leaves it", () => {
+  const { dir } = repo();
+  const hook = join(dir, ".git", "hooks", "pre-push");
+  const theirs = "#!/bin/sh\n" + GUARD_LINES + "echo mine\n";
+  writeFileSync(hook, theirs, { mode: 0o755 });
+  assert.notEqual(setup(dir).status, 0);
+  assert.equal(readFileSync(hook, "utf8"), theirs);
+});
+
+test("the lines setup says to add guard a tool's hook and leave it the input", () => {
+  const { dir, remote } = repo();
+  const tool = join(dirname(dir), "tool-hooks");
+  mkdirSync(tool);
+  ok(dir, "config", "core.hooksPath", tool);
+  const seen = join(dirname(dir), "seen");
+  writeFileSync(
+    join(tool, "pre-push"),
+    "#!/bin/sh\n" + GUARD_LINES + 'printf "%s\\n" "$mo_refs" > ' +
+      JSON.stringify(seen) + "\n",
+    { mode: 0o755 },
+  );
+  // A memory of its own history, as setup would make, without running setup.
+  const empty = ok(dir, "mktree");
+  ok(dir, "update-ref", REF, ok(dir, "commit-tree", empty, "-m", "memory"));
+  assert.notEqual(git(dir, "push", "origin", REF).status, 0);
+  const r = git(dir, "push", "origin", "trunk");
+  assert.equal(r.status, 0, r.out);
+  assert.match(
+    readFileSync(seen, "utf8"),
+    /^refs\/heads\/trunk [0-9a-f]+ refs\/heads\/trunk /,
+  );
+  assert.doesNotMatch(remoteRefs(remote), /magnum-opus/);
+});
+
+test("four writers at once all keep their lines", async () => {
+  const { dir } = repo();
+  assert.equal(setup(dir).status, 0);
+  const who = ["a", "b", "c", "d"];
+  const codes = await Promise.all(who.map((w) => writer(dir, w)));
+  assert.deepEqual(codes, [0, 0, 0, 0]);
+  const lines = read(gitIn(dir, env), "notes").trim().split("\n").sort();
+  assert.deepEqual(
+    lines,
+    who.flatMap((w) => [1, 2, 3, 4, 5].map((i) => w + " " + i)),
+  );
 });
