@@ -20,7 +20,7 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname } from "node:path";
 import process from "node:process";
 
 export const REF = "refs/magnum-opus/memory";
@@ -31,7 +31,7 @@ const MARK = "# magnum-opus memory guard";
 export const GUARD_LINES =
   `${MARK}: refuse any push that names refs/magnum-opus/ or carries its history.
 mo_refs=$(cat)
-mo_root=$(git rev-list --max-parents=0 refs/magnum-opus/memory 2>/dev/null)
+mo_root=$(git rev-list --max-parents=0 refs/magnum-opus/memory 2>/dev/null) || :
 mo_refused=
 while read -r mo_lref mo_lsha mo_rref mo_rsha; do
   [ -n "$mo_lref" ] || continue
@@ -41,7 +41,12 @@ while read -r mo_lref mo_lsha mo_rref mo_rsha; do
   esac
   case "$mo_lsha" in
     *[!0]*)
-      if [ -n "$mo_root" ] && git merge-base --is-ancestor "$mo_root" "$mo_lsha" 2>/dev/null; then
+      # Exit 1 means the commit lacks the memory's history. Anything else, such
+      # as a tree or blob that is no commit, is refused: the guard fails closed.
+      if [ -z "$mo_root" ]; then :
+      elif git merge-base --is-ancestor "$mo_root" "$mo_lsha" 2>/dev/null; then
+        mo_hit=yes
+      elif [ $? -ne 1 ]; then
         mo_hit=yes
       fi ;;
   esac
@@ -111,7 +116,21 @@ export function setup(git: Git): Setup {
     "input into $mo_refs, so the rest of the hook reads it from there, " +
     "as printf '%s\\n' \"$mo_refs\" | ...\n\n" + GUARD_LINES;
   const hooksPath = git("config", "--get", "core.hooksPath").out.trim();
-  if (hooksPath) {
+  // The hook git will run: in core.hooksPath when set, or else in the common
+  // folder, so a setup run in a linked worktree guards the whole clone.
+  const hook = must(
+    git,
+    "rev-parse",
+    "--path-format=absolute",
+    "--git-path",
+    "hooks/pre-push",
+  );
+  const text = existsSync(hook) ? readFileSync(hook, "utf8") : undefined;
+  // A hook that already holds the guard lines, pasted by a person, is theirs:
+  // setup only starts the memory and writes no hook.
+  const pasted = text !== undefined && !text.includes(OWNED) &&
+    text.includes(MARK);
+  if (!pasted && hooksPath) {
     return {
       ok: false,
       message: "setup: core.hooksPath is " + hooksPath +
@@ -119,16 +138,7 @@ export function setup(git: Git): Setup {
         add,
     };
   }
-  // The common folder, so a setup run in a linked worktree guards the whole clone.
-  const common = must(
-    git,
-    "rev-parse",
-    "--path-format=absolute",
-    "--git-common-dir",
-  );
-  const hooks = join(common, "hooks");
-  const hook = join(hooks, "pre-push");
-  if (existsSync(hook) && !readFileSync(hook, "utf8").includes(OWNED)) {
+  if (!pasted && text !== undefined && !text.includes(OWNED)) {
     return {
       ok: false,
       message:
@@ -148,9 +158,11 @@ export function setup(git: Git): Setup {
     );
     must(git, "update-ref", REF, commit, "");
   }
-  mkdirSync(hooks, { recursive: true });
-  writeFileSync(hook, GUARD);
-  chmodSync(hook, 0o755);
+  if (!pasted) {
+    mkdirSync(dirname(hook), { recursive: true });
+    writeFileSync(hook, GUARD);
+    chmodSync(hook, 0o755);
+  }
   return {
     ok: true,
     message: "setup: local memory is " + REF +

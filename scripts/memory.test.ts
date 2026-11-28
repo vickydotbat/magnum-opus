@@ -339,13 +339,68 @@ test("a note over a megabyte reads back whole, and a write keeps all of it", () 
   assert.equal(read(g, "big").length, 2 * (line.length + 1));
 });
 
-test("a hook holding pasted guard lines is the person's, and setup leaves it", () => {
+test("a hook holding pasted guard lines is the person's: setup keeps it and starts the memory", () => {
   const { dir } = repo();
   const hook = join(dir, ".git", "hooks", "pre-push");
   const theirs = "#!/bin/sh\n" + GUARD_LINES + "echo mine\n";
   writeFileSync(hook, theirs, { mode: 0o755 });
-  assert.notEqual(setup(dir).status, 0);
+  const r = setup(dir);
+  assert.equal(r.status, 0, r.out);
   assert.equal(readFileSync(hook, "utf8"), theirs);
+  ok(dir, "rev-parse", "--verify", REF);
+  assert.notEqual(git(dir, "push", "origin", REF).status, 0);
+});
+
+test("after the lines are pasted into a tool's hook, setup starts the memory", () => {
+  for (const path of ["absolute", "relative"]) {
+    const { dir, remote } = repo();
+    const tool = join(dir, "tool-hooks");
+    mkdirSync(tool);
+    ok(
+      dir,
+      "config",
+      "core.hooksPath",
+      path === "absolute" ? tool : "tool-hooks",
+    );
+    assert.notEqual(setup(dir).status, 0, path);
+    const hook = join(tool, "pre-push");
+    const theirs = "#!/bin/sh -e\n" + GUARD_LINES;
+    writeFileSync(hook, theirs, { mode: 0o755 });
+    const r = setup(dir);
+    assert.equal(r.status, 0, path + ": " + r.out);
+    assert.equal(readFileSync(hook, "utf8"), theirs, path);
+    assert.deepEqual(readdirSync(tool), ["pre-push"], path);
+    assert.equal(todo(dir, "add", "works").status, 0, path);
+    assert.notEqual(git(dir, "push", "origin", REF).status, 0, path);
+    assert.doesNotMatch(remoteRefs(remote), /magnum-opus/);
+  }
+});
+
+test("the pasted lines let a push through under sh -e when there is no memory yet", () => {
+  const { dir, remote } = repo();
+  const tool = join(dirname(dir), "tool-hooks");
+  mkdirSync(tool);
+  ok(dir, "config", "core.hooksPath", tool);
+  writeFileSync(join(tool, "pre-push"), "#!/bin/sh -e\n" + GUARD_LINES, {
+    mode: 0o755,
+  });
+  const r = git(dir, "push", "origin", "trunk");
+  assert.equal(r.status, 0, r.out);
+  assert.equal(remoteRefs(remote), "refs/heads/trunk");
+});
+
+test("an annotated tag pushes, and the memory's tree pushed as a tag is refused", () => {
+  const { dir, remote } = repo();
+  assert.equal(setup(dir).status, 0);
+  assert.equal(mem(dir, "append", "notes", "secret").status, 0);
+  ok(dir, "tag", "-a", "v1", "-m", "release");
+  const t = git(dir, "push", "origin", "v1");
+  assert.equal(t.status, 0, t.out);
+  const tree = ok(dir, "rev-parse", REF + "^{tree}");
+  const r = git(dir, "push", "origin", tree + ":refs/tags/leak");
+  assert.notEqual(r.status, 0, r.out);
+  assert.match(r.out, /pre-push: refused/);
+  assert.equal(remoteRefs(remote), "refs/tags/v1");
 });
 
 test("the lines setup says to add guard a tool's hook and leave it the input", () => {
@@ -373,15 +428,35 @@ test("the lines setup says to add guard a tool's hook and leave it the input", (
   assert.doesNotMatch(remoteRefs(remote), /magnum-opus/);
 });
 
-test("four writers at once all keep their lines", async () => {
+// Five tries can run out when many writers collide, so with four this checks
+// what compare-and-swap promises: no write is lost without a word.
+test("four writers at once: every write that succeeds is kept, and the rest say so", async () => {
   const { dir } = repo();
   assert.equal(setup(dir).status, 0);
-  const who = ["a", "b", "c", "d"];
-  const codes = await Promise.all(who.map((w) => writer(dir, w)));
-  assert.deepEqual(codes, [0, 0, 0, 0]);
-  const lines = read(gitIn(dir, env), "notes").trim().split("\n").sort();
-  assert.deepEqual(
-    lines,
-    who.flatMap((w) => [1, 2, 3, 4, 5].map((i) => w + " " + i)),
+  const loop = "for i in 1 2 3 4 5; do\n" +
+    '  if out=$("$0" "$1" append notes "$2 $i" 2>&1); then echo "ok $2 $i"\n' +
+    '  else case $out in *"another writer kept changing"*) echo "busy $2 $i" ;;\n' +
+    '    *) echo "bad $2 $i: $out" ;; esac; fi\n' +
+    "done";
+  const outs = await Promise.all(
+    ["a", "b", "c", "d"].map((who) =>
+      new Promise<string>((done) => {
+        let text = "";
+        const p = spawn("sh", ["-c", loop, runTs, script, who], {
+          cwd: dir,
+          env,
+        });
+        p.stdout.on("data", (d) => (text += d));
+        p.on("exit", () => done(text));
+      })
+    ),
   );
+  const results = outs.join("").trim().split("\n");
+  assert.equal(results.length, 20, results.join("\n"));
+  assert.deepEqual(results.filter((l) => l.startsWith("bad")), []);
+  const kept = results.filter((l) => l.startsWith("ok ")).map((l) =>
+    l.slice(3)
+  );
+  const lines = read(gitIn(dir, env), "notes").trim().split("\n");
+  assert.deepEqual(lines.sort(), kept.sort());
 });
