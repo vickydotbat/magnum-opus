@@ -18,16 +18,16 @@ Locality: put each rule in the strongest home that can decide it, and point at i
 
 Portability: write each hook's decision once, as a script that reads state and runs under any coding agent. Each coding agent gets a thin adapter that passes its event to that script. When a git hook can decide the rule, use it, since it works under every coding agent.
 
-A hook or a test reads state: the branch, the files, the exit code, a line's form. Neither polices the order of the agent's work, and neither guesses at prose: no word lists, no keyword matching. A rule only a reader can judge stays with the reviewer or in this file.
+A hook or a test reads state: the branch, the files, the exit code, a line's form. Neither polices the order of the agent's work, and neither guesses at prose: no word lists, no keyword matching. A rule only a reader can judge stays with the person reviewing the pull request, or in this file. Done when no home above the one you chose can decide the rule.
 
-YAGNI: a check guards a mistake the next change can make. A mistake already fixed, made once, gets no check of its own. Done when no home above the one you chose can decide the rule, and the check names a change that could break it.
+YAGNI: a regression check guards behaviour a later change could break, read from state. A wording or choice already reversed gets no test that quotes it.
 
 ## Names
 
 - Typed names: a skill a person types takes an alchemy term an agent already knows (`distill`, `transmute`, `assay`, `seal`).
 - Rules: name a rule by its term of art first (_idempotent_, _fail closed_, _single source of truth_), then the rule.
 - Commit kinds and file names: plain words.
-- Skill headers: the line under a skill's title, `> _<Latin line>: <command>._`, steers the agent before it reads a step. Open with a Latin line from alchemy or the classics that fits the skill, then give the agent its rule after the colon as a command, never a description of the skill. `scripts/skills.test.ts` checks the form, and a reviewer judges the Latin and the command.
+- Skill headers: the line under a skill's title, `> _<Latin line>: <command>._`, steers the agent before it reads a step. Open with a Latin line from alchemy or the classics that fits the skill, then give the agent its rule after the colon as a command, never a description of the skill. `scripts/skills.test.ts` checks the form, and the person reviewing the pull request judges the Latin and the command.
   Proven by: scripts/skills.test.ts
 
 ## Ubiquitous language
