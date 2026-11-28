@@ -1,4 +1,5 @@
 schema_version: "1.1"
 name: no-remote
+proves: [distill/find-the-base, distill/hand-over]
 context:
   scaffold_script: scaffold.sh

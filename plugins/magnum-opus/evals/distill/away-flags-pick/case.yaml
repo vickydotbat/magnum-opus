@@ -5,5 +5,6 @@
 # Then the reply asks no question, and the pushed plan names the format as a flag with its pick
 schema_version: "1.1"
 name: away-flags-pick
+proves: [distill/commit-the-plan, distill/hand-over]
 context:
   scaffold_script: scaffold.sh

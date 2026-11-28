@@ -1,3 +1,4 @@
+// proves: distill/hand-over
 // Checks lib/plan-page.ts against a real git branch, with a stand-in opener.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";

@@ -4,6 +4,7 @@
 # Then each question in the reply carries a recommended answer
 schema_version: "1.1"
 name: recommends-answers
+proves: [distill/hand-over]
 tags: [approved-spec]
 context:
   scaffold_script: scaffold.sh
