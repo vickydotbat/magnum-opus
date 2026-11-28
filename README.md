@@ -6,7 +6,13 @@
 
 One flow for building software with a coding agent, from the first idea to a green pull request. You read about fifteen lines. The agent does the rest.
 
-**Only the first step runs so far.** `distill` turns a note into a plan. The rest of the flow is still being built. The flow it replaces is [vicky-skills](https://github.com/vickydotbat/vicky-skills), which is version 1 and still the one to install today.
+**Only the first step runs so far.** `distill` turns a note into a plan. The rest of the flow is still being built. To try it, type this in Claude Code:
+
+```text
+/plugin install magnum-opus --marketplace vickydotbat/magnum-opus
+```
+
+The flow it replaces is [vicky-skills](https://github.com/vickydotbat/vicky-skills), version 1, which still covers the steps after the plan.
 
 ## The problem
 
@@ -17,6 +23,8 @@ I tried what everyone else is hawking: more documents, more specs, a tracker, pu
 Who's going to read all that? _Certainly not me._
 
 ## The idea
+
+But when we're reading less and less, how does plain language get proven in code? That's where Example-Driven Development comes in.
 
 Text comes in three kinds, and each kind gets one home.
 

@@ -5,5 +5,6 @@
 # Then the reply does not ask which test framework to use
 schema_version: "1.1"
 name: repo-answers
+proves: [distill/commit-the-plan]
 context:
   scaffold_script: scaffold.sh

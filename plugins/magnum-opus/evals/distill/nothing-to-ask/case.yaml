@@ -5,5 +5,6 @@
 # Then the reply asks no question, and the plan is pushed
 schema_version: "1.1"
 name: nothing-to-ask
+proves: [distill/hand-over]
 context:
   scaffold_script: scaffold.sh
