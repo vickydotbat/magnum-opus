@@ -9,6 +9,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   foldPlan,
+  graph,
   hasDisplay,
   html,
   markdown,
@@ -154,4 +155,20 @@ test("the page and the chat say the same plan", () => {
   }]);
   assert.match(markdown(p), /1\. A[\s\S]*- B\./);
   assert.match(html(p), /<li>A<\/li>[\s\S]*<li>B\.<\/li>/);
+});
+
+test("the page follows the system's light or dark theme", () => {
+  const p = foldPlan([
+    { subject: "Plan: X", body: "Slices, riskiest first:\n1. A\n2. B" },
+    { subject: "Slice 1 of 2: A", body: "" },
+  ]);
+  const page = html(p);
+  assert.match(page, /<meta name="color-scheme" content="light dark">/);
+  assert.match(page, /:root\{color-scheme:light dark;/);
+  assert.match(
+    page,
+    /@media \(prefers-color-scheme: dark\)\{:root\{--done:[^;]+;--done-text:/,
+  );
+  assert.match(graph(p), /class="slice done"/);
+  assert.doesNotMatch(graph(p), /#[0-9a-f]{3,6}\b/i);
 });

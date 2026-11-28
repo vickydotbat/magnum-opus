@@ -110,19 +110,28 @@ export function graph(p: Plan): string {
     const x = i * (w + gap) + 4;
     const arrow = i
       ? '<line x1="' + (x - gap) + '" y1="' + (h / 2 + 4) + '" x2="' + (x - 4) +
-        '" y2="' + (h / 2 + 4) + '" stroke="#555" marker-end="url(#a)"/>'
+        '" y2="' + (h / 2 + 4) + '" class="edge" marker-end="url(#a)"/>'
       : "";
     return arrow + '<rect x="' + x + '" y="4" width="' + w + '" height="' + h +
-      '" rx="8" fill="' +
-      (s.done ? "#cfe8cf" : "#fff") + '" stroke="#555"/><text x="' + (x + 10) +
+      '" rx="8" class="slice' + (s.done ? " done" : "") + '"/><text x="' +
+      (x + 10) +
       '" y="' + (h / 2 + 9) +
       '" font-size="14">Slice ' + s.n + (s.done ? ": done" : "") + "</text>";
   }).join("");
   return '<svg role="img" aria-label="slices" width="' + width + '" height="' +
     (h + 8) +
-    '"><defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#555"/></marker></defs>' +
+    '"><defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" class="head"/></marker></defs>' +
     nodes + "</svg>";
 }
+
+// The page follows the system's light or dark theme: system colours by default, and darker fills when dark is asked for.
+const style = '<meta name="color-scheme" content="light dark"><style>' +
+  ":root{color-scheme:light dark;--done:#cfe8cf;--done-text:#2a6b2a}" +
+  "@media (prefers-color-scheme: dark){:root{--done:#1f4a1f;--done-text:#8fd18f}}" +
+  "body{font:16px/1.4 system-ui,sans-serif;max-width:60em;margin:2em auto;padding:0 1em}" +
+  "li.done{color:var(--done-text)}li.done::after{content:' (done)'}" +
+  "svg text{fill:currentColor}.slice{fill:Canvas;stroke:GrayText}.slice.done{fill:var(--done)}" +
+  ".edge{stroke:GrayText}.head{fill:GrayText}</style>";
 
 export function html(p: Plan): string {
   const body = p.sections.map((s) => {
@@ -146,7 +155,7 @@ export function html(p: Plan): string {
       "</ul>"
     : "";
   return '<!doctype html><meta charset="utf-8"><title>' + esc(p.title) +
-    "</title><style>body{font:16px/1.4 system-ui,sans-serif;max-width:60em;margin:2em auto;padding:0 1em}li.done{color:#2a6b2a}li.done::after{content:' (done)'}</style><h1>" +
+    "</title>" + style + "<h1>" +
     esc(p.title) + "</h1>" + graph(p) + pivots +
     (pivots ? "<h2>As first planned</h2>" : "") + body;
 }
