@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Distill
 
-> _There can be only one: one screen, one commit, one branch._
+> _Rectificando invenies: settle what the repo already answers, flag only what it leaves open, and leave one screen for the person to approve, parked as one empty commit on its own branch._
 
 A **plan** is one screen: the purpose, the slices, the flags, what is not done, the examples and the risks. It lives only as the `Plan:` commit at the start of its own branch, with no file changes. Changes to it are `Pivot:` commits on top. The person approves the plan, and nothing else before the merge.
 
