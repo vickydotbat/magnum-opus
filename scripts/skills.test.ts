@@ -1,7 +1,9 @@
 // Checks each skill: the form of its header, and that every step has a proof.
 // The header is the first line under its title after
 // the frontmatter: > _<borrowed line>: <the rule>._ with text on both sides.
-// Whether the line states the rule well is the reviewer's call, not this test's.
+// The borrowed line is Latin, so it holds no common English word, and the rule
+// is a command to the agent, so it never opens like a list ("one screen, ...").
+// Whether the Latin fits and the command steers well is the reviewer's call.
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -10,6 +12,33 @@ import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const form = /^> _[^ :][^:]*: [^ ].*\._$/;
+
+// Common English words no Latin line holds. "in", "a" and "non" are Latin too,
+// so they are not here.
+const english = new Set(
+  "the of and or to is are be been was were can will shall there only one two three this that these those it its you your we our they he she not no with for on at by from as but if so all any each every"
+    .split(" "),
+);
+// Words that open a list or a description, never a command.
+const listOpeners = new Set(
+  "a an the one two three each every all no this that these those its it there any some"
+    .split(" "),
+);
+
+// What is wrong with a header line that already has the form, or [].
+export function headerFaults(line: string): string[] {
+  const m = line.match(/^> _([^:]*): (.*)\._$/);
+  if (!m) return ["not '> _<Latin line>: <command>._'"];
+  const words = (s: string) => s.toLowerCase().match(/[a-z']+/g) ?? [];
+  const eng = words(m[1]!).filter((w) => english.has(w));
+  const first = words(m[2]!)[0] ?? "";
+  return [
+    ...(eng.length ? [`English before the colon: ${eng.join(", ")}`] : []),
+    ...(listOpeners.has(first)
+      ? [`the rule opens like a list ("${first}"), not a command`]
+      : []),
+  ];
+}
 
 // The first non-blank line after the first "# " title, outside the frontmatter.
 export function headerLine(text: string): string | undefined {
@@ -44,18 +73,15 @@ function skillFiles(): string[] {
   return out;
 }
 
-test("every skill header has the borrowed-line form", () => {
+test("every skill header is a Latin line and a command", () => {
   const files = skillFiles();
   assert.ok(files.length > 0, "found no skills");
   const bad = files.flatMap((f) => {
     const line = headerLine(readFileSync(f, "utf8"));
-    return line !== undefined && form.test(line) ? [] : [
-      `${
-        relative(root, f)
-      }: the line under the title is not '> _<borrowed line>: <the rule>._': ${
-        line ?? "<none>"
-      }`,
-    ];
+    const faults = line !== undefined && form.test(line)
+      ? headerFaults(line)
+      : ["not '> _<Latin line>: <command>._'"];
+    return faults.map((x) => `${relative(root, f)}: ${x}: ${line ?? "<none>"}`);
   });
   assert.deepEqual(bad, []);
 });
@@ -90,7 +116,7 @@ test("headerLine finds the line after the title, whatever surrounds it", () => {
 test("the header form accepts and refuses the right lines", () => {
   const ok = (t: string) => form.test(headerLine(t) ?? "");
   assert.ok(
-    ok("---\nname: x\n---\n\n# X\n\n> _There can be only one: one screen._\n"),
+    ok("---\nname: x\n---\n\n# X\n\n> _Solve et coagula: refine it._\n"),
   );
   assert.ok(!ok("# X\n\n> _No colon here._\n"), "no colon");
   assert.ok(!ok("# X\n\n> _Line: rule_\n"), "no full stop");
@@ -101,6 +127,25 @@ test("the header form accepts and refuses the right lines", () => {
     "title inside frontmatter",
   );
   assert.equal(headerLine("# X\n"), undefined);
+});
+
+test("headerFaults refuses English before the colon and a rule that opens like a list", () => {
+  assert.deepEqual(headerFaults("> _There can be only one: one screen._"), [
+    "English before the colon: there, can, be, only, one",
+    'the rule opens like a list ("one"), not a command',
+  ]);
+  assert.deepEqual(
+    headerFaults("> _Rectificando invenies: one screen, one commit._"),
+    ['the rule opens like a list ("one"), not a command'],
+  );
+  for (
+    const l of [
+      "> _Ars longa, vita brevis: refine the note._",
+      "> _Visita interiora terrae: search the repo first._",
+      "> _Multum, non multa: cut every word that does no work._",
+      "> _Ignis in vase: keep the fire in the vessel._",
+    ]
+  ) assert.deepEqual(headerFaults(l), [], l);
 });
 
 // A step's name: its skill, a slash, and its bold heading in kebab case.

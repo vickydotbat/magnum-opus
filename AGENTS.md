@@ -25,7 +25,7 @@ A hook reads state: the branch, the files, the exit code. A hook never polices t
 - Typed names: a skill a person types takes an alchemy term an agent already knows (`distill`, `transmute`, `assay`, `seal`).
 - Rules: name a rule by its term of art first (_idempotent_, _fail closed_, _single source of truth_), then the rule.
 - Commit kinds and file names: plain words.
-- Skill headers: the line under a skill's title is a strong leading statement of its rule, both informative and attractive. Borrow its opening from poetry, literature or a like-minded statement, then make the rule exact after the colon, never a trope for its own sake: `> _There can be only one: one screen, one commit, one branch._`. `scripts/skills.test.ts` checks the form, and a reviewer judges the words.
+- Skill headers: the line under a skill's title, `> _<Latin line>: <command>._`, steers the agent before it reads a step. Open with a Latin line from alchemy or the classics that fits the skill, then give the agent its rule after the colon as a command, never a description of the skill. `scripts/skills.test.ts` refuses English before the colon and a rule that opens like a list, and a reviewer judges the words.
   Proven by: scripts/skills.test.ts
 
 ## Ubiquitous language
