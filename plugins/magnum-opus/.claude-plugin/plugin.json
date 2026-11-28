@@ -1,6 +1,6 @@
 {
   "name": "magnum-opus",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "A one-screen plan, one commit per slice, and nothing left behind but tests, decisions and one commit message",
   "author": {
     "name": "vickydotbat"
