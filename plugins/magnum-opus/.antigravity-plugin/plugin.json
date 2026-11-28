@@ -1,0 +1,9 @@
+{
+  "name": "magnum-opus",
+  "description": "A one-screen plan, one commit per slice, and nothing left behind but tests, decisions and one commit message",
+  "author": {
+    "name": "vickydotbat"
+  },
+  "license": "MIT",
+  "logo": "assets/logo.svg"
+}
