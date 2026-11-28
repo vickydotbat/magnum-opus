@@ -8,7 +8,7 @@
 // the same plan as Markdown for the chat instead.
 // MO_OPEN names the command that opens the page, for tests and odd desktops.
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { platform, tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -176,17 +176,20 @@ function main(argv: string[]): number {
   }
   const plan = foldPlan(readCommits(base, branch));
   if (!argv.includes("--chat") && hasDisplay(process.env)) {
-    const file = join(
-      tmpdir(),
-      "plan-" + branch.replace(/[^A-Za-z0-9._-]/g, "-") + ".html",
-    );
-    writeFileSync(file, html(plan));
+    // A fresh folder, so a planted file in a shared temp folder is never followed.
+    const file = join(mkdtempSync(join(tmpdir(), "plan-")), "plan.html");
+    writeFileSync(file, html(plan), { flag: "wx" });
     const [cmd = "xdg-open", ...rest] = opener();
-    const r = spawnSync(cmd, [...rest, file], { stdio: "ignore" });
+    // An opener that stays in the foreground must not hang the handover.
+    const r = spawnSync(cmd, [...rest, file], {
+      stdio: "ignore",
+      timeout: 5000,
+    });
     if (r.status === 0) {
       console.log("page: " + file);
       return 0;
     }
+    console.error("plan-page: " + cmd + " did not open the page");
   }
   console.log(markdown(plan));
   return 0;

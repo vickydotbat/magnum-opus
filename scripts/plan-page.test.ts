@@ -141,6 +141,12 @@ test("display rules per platform", () => {
   assert.equal(hasDisplay({ SSH_TTY: "/dev/pts/1" }, "darwin"), false);
 });
 
+test("a plan with no slices still draws", () => {
+  const p = foldPlan([{ subject: "Plan: X", body: "Not doing: B." }]);
+  assert.equal(p.slices.length, 0);
+  assert.match(html(p), /<svg[^>]*width="[1-9]/);
+});
+
 test("the page and the chat say the same plan", () => {
   const p = foldPlan([{
     subject: "Plan: X",
