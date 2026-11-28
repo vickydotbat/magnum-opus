@@ -1,5 +1,5 @@
 // Checks lib/memory.ts against real repos: setup, the push guard it installs,
-// and notes shared between worktrees.
+// notes shared between worktrees, and the to-do list on top.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
@@ -261,4 +261,53 @@ test("two writers at once both keep their lines", async () => {
     "b 4",
     "b 5",
   ]);
+});
+
+const todo = (cwd: string, ...args: string[]) =>
+  run(
+    cwd,
+    runTs,
+    join(root, "plugins", "magnum-opus", "lib", "todo.ts"),
+    ...args,
+  );
+
+test("a to-do added in one worktree lists in another until it is done", () => {
+  const { dir } = repo();
+  const wt = join(dirname(dir), "wt");
+  ok(dir, "worktree", "add", "-q", "-b", "side", wt);
+  assert.equal(setup(dir).status, 0);
+  const a = todo(wt, "add", "fix", "bug");
+  assert.equal(a.status, 0, a.out);
+  assert.equal(a.out, "added 1\n");
+  assert.equal(todo(dir, "list").out, "1 fix bug\n");
+  const d = todo(dir, "done", "1");
+  assert.equal(d.status, 0, d.out);
+  assert.equal(todo(wt, "list").out, "");
+  assert.equal(ok(dir, "status", "--porcelain"), "");
+});
+
+test("a to-do keeps its number after another is done, and numbers are never reused", () => {
+  const { dir } = repo();
+  assert.equal(setup(dir).status, 0);
+  for (const t of ["one", "two", "three"]) {
+    assert.equal(todo(dir, "add", t).status, 0);
+  }
+  assert.equal(todo(dir, "done", "3").status, 0);
+  assert.equal(todo(dir, "done", "1").status, 0);
+  assert.equal(todo(dir, "add", "four").out, "added 4\n");
+  assert.equal(todo(dir, "list").out, "2 two\n4 four\n");
+});
+
+test("done on a number with no open to-do is refused and changes nothing", () => {
+  const { dir } = repo();
+  assert.equal(setup(dir).status, 0);
+  assert.equal(todo(dir, "add", "one").status, 0);
+  assert.equal(todo(dir, "done", "1").status, 0);
+  const before = ok(dir, "rev-parse", REF);
+  for (const n of ["1", "9"]) {
+    const r = todo(dir, "done", n);
+    assert.notEqual(r.status, 0, n);
+    assert.match(r.out, /no open to-do numbered/);
+  }
+  assert.equal(ok(dir, "rev-parse", REF), before);
 });
