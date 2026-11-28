@@ -22,7 +22,7 @@ Measure the finished work against the strictest maintainer you can name, such as
 
 - A tracker, a spec folder or a status report.
 - A step a person must approve, other than the plan and the merge.
-- Rules for how the agent writes code. The examples and the review decide whether it worked.
+- Rules for how the agent writes code. The examples, their red and green runs, and the review decide whether it worked.
 
 ## Tests for a change
 
