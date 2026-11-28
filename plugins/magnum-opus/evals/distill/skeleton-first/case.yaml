@@ -1,0 +1,9 @@
+# Guards the first slice: a plan for a note with several parts must start
+# with a slice that runs end to end, not with one layer.
+# Given a note to sync notes to a server, with a config file, retries and a status command
+# When the person types distill with the note and says they are away
+# Then the pushed plan's Slice 1 runs from the command to a result the user sees
+schema_version: "1.1"
+name: skeleton-first
+context:
+  scaffold_script: scaffold.sh
