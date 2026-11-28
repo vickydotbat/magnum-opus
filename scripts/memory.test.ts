@@ -460,3 +460,20 @@ test("four writers at once: every write that succeeds is kept, and the rest say 
   const lines = read(gitIn(dir, env), "notes").trim().split("\n");
   assert.deepEqual(lines.sort(), kept.sort());
 });
+
+test("a hook with only the guard's comment, or a pasted guard git cannot run, is refused", () => {
+  for (
+    const [body, mode] of [
+      ["#!/bin/sh\n# magnum-opus memory guard: just a comment\n", 0o755],
+      ["#!/bin/sh\n" + GUARD_LINES, 0o644],
+    ] as const
+  ) {
+    const { dir } = repo();
+    const hook = join(dir, ".git", "hooks", "pre-push");
+    writeFileSync(hook, body, { mode });
+    const r = setup(dir);
+    assert.notEqual(r.status, 0, r.out);
+    assert.equal(readFileSync(hook, "utf8"), body);
+    assert.notEqual(git(dir, "rev-parse", "-q", "--verify", REF).status, 0);
+  }
+});

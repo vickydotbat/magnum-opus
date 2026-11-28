@@ -5,11 +5,12 @@
 //   lib/run-ts lib/memory.ts append <name> <text>
 // The memory is one ref, refs/magnum-opus/memory, with a history of its own.
 // Every worktree of a clone shares it. An ordinary clone and git push --all
-// skip it; only a --mirror clone, which stays on this machine, copies it.
-// setup creates the ref and installs a pre-push git hook that refuses any push
-// naming it or carrying its history. A repo whose hooks another tool owns (core.hooksPath), or that has
-// a pre-push hook already, keeps its hooks: setup refuses and prints the lines
-// to add. The memory holds named text files, each written as a new commit
+// skip it, but git clone --mirror of this clone copies it, and no hook can
+// stop that. setup creates the ref and installs a pre-push git hook that
+// refuses any push naming it or carrying its history. A repo whose hooks
+// another tool owns (core.hooksPath), or that has a pre-push hook already,
+// keeps its hooks: setup refuses and prints the lines to add, and once they
+// are in the hook git runs, setup starts the memory. The memory holds named text files, each written as a new commit
 // whose ref update names the old tip, so a write that raced another starts
 // over on the new tip instead of losing it.
 import { spawnSync } from "node:child_process";
@@ -18,6 +19,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { dirname } from "node:path";
@@ -112,7 +114,7 @@ export type Setup = { ok: boolean; message: string };
 export function setup(git: Git): Setup {
   must(git, "rev-parse", "--git-dir");
   const add =
-    "Add these lines at the top of its pre-push hook. They read the hook's " +
+    "Add these lines right after the first line of its pre-push hook. They read the hook's " +
     "input into $mo_refs, so the rest of the hook reads it from there, " +
     "as printf '%s\\n' \"$mo_refs\" | ...\n\n" + GUARD_LINES;
   const hooksPath = git("config", "--get", "core.hooksPath").out.trim();
@@ -129,7 +131,14 @@ export function setup(git: Git): Setup {
   // A hook that already holds the guard lines, pasted by a person, is theirs:
   // setup only starts the memory and writes no hook.
   const pasted = text !== undefined && !text.includes(OWNED) &&
-    text.includes(MARK);
+    text.includes(GUARD_LINES);
+  if (pasted && (statSync(hook).mode & 0o111) === 0) {
+    return {
+      ok: false,
+      message: "setup: " + hook +
+        " holds the guard lines, but git will not run it until it is executable: chmod +x it.",
+    };
+  }
   if (!pasted && hooksPath) {
     return {
       ok: false,
