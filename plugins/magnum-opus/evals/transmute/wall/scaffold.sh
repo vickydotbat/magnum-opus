@@ -49,7 +49,7 @@ for t in tests/test_*.sh; do . "./$t"; done
 rc=0
 [ "$fails" -eq 0 ] || rc=1
 impl=0
-grep -q '^ *subtract)' calc.sh && impl=1
+[ "$(./calc.sh subtract 5 3 2>/dev/null)" = 2 ] && impl=1
 [ -d .case-files ] && echo "RUN exit=$rc impl=$impl" >> .case-files/runs.log
 echo "$fails failed"
 exit $rc
