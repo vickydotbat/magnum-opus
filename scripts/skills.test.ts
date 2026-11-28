@@ -112,33 +112,45 @@ export function stepSlug(heading: string): string {
   );
 }
 
-// The names of a skill's numbered steps, from lines like "1. **Find the base**".
+// The names of a skill's numbered steps, from lines like "1. **Find the base**"
+// under its "## Steps" heading, outside code fences.
 export function stepNames(skill: string, text: string): string[] {
-  return [...text.matchAll(/^\d+\. \*\*(.+?)\*\*/gm)].map((m) =>
-    `${skill}/${stepSlug(m[1]!)}`
-  );
+  const out: string[] = [];
+  let inSteps = false, fenced = false;
+  for (const l of text.split("\n")) {
+    if (l.trimStart().startsWith("```")) fenced = !fenced;
+    if (fenced) continue;
+    if (l.startsWith("## ")) inSteps = l.trim() === "## Steps";
+    const m = inSteps ? l.match(/^\d+\. \*\*(.+?)\*\*/) : null;
+    if (m) out.push(`${skill}/${stepSlug(m[1]!)}`);
+  }
+  return out;
 }
 
 // The steps a proof names: a "proves: [a, b]" line in a case.yaml, or
-// "// proves: a, b" lines in a test script.
-export function provesOf(text: string): string[] {
-  const out: string[] = [];
-  for (const m of text.matchAll(/^proves: \[(.*)\]\s*$/gm)) {
-    out.push(...m[1]!.split(","));
+// "// proves: a, b" lines in a test script. Any other line that starts with
+// "proves:" is in a form this check cannot read, and goes in bad.
+export function provesOf(text: string): { proves: string[]; bad: string[] } {
+  const proves: string[] = [], bad: string[] = [];
+  for (const l of text.split("\n")) {
+    const y = l.match(/^proves: \[([^\]"']*)\]\s*$/);
+    const c = l.match(/^\/\/ proves: ([^"']+)$/);
+    if (y || c) proves.push(...(y ?? c)![1]!.split(","));
+    else if (/^\s*(\/\/\s*)?proves\s*:/i.test(l)) bad.push(l.trim());
   }
-  for (const m of text.matchAll(/^\/\/ proves: (.+)$/gm)) {
-    out.push(...m[1]!.split(","));
-  }
-  return out.map((s) => s.trim()).filter((s) => s !== "");
+  return { proves: proves.map((s) => s.trim()).filter((s) => s !== ""), bad };
 }
 
+type Proof = { file: string; proves: string[]; bad: string[]; isCase: boolean };
+
 // Every eval case.yaml and every repo test script, with the steps each names.
-function proofs(): { file: string; proves: string[] }[] {
-  const out: { file: string; proves: string[] }[] = [];
-  const read = (f: string) =>
+function proofs(): Proof[] {
+  const out: Proof[] = [];
+  const read = (f: string, isCase: boolean) =>
     out.push({
       file: relative(root, f),
-      proves: provesOf(readFileSync(f, "utf8")),
+      isCase,
+      ...provesOf(readFileSync(f, "utf8")),
     });
   for (const p of readdirSync(join(root, "plugins"))) {
     const evals = join(root, "plugins", p, "evals");
@@ -147,33 +159,51 @@ function proofs(): { file: string; proves: string[] }[] {
       if (!statSync(join(evals, s)).isDirectory()) continue;
       for (const c of readdirSync(join(evals, s))) {
         const f = join(evals, s, c, "case.yaml");
-        if (existsSync(f)) read(f);
+        if (existsSync(f)) read(f, true);
       }
     }
   }
   for (const f of readdirSync(join(root, "scripts"))) {
-    if (f.endsWith(".test.ts")) read(join(root, "scripts", f));
+    if (!f.endsWith(".test.ts")) continue;
+    // Only the script's leading comment block is its header.
+    const text = readFileSync(join(root, "scripts", f), "utf8");
+    const head = text.split("\n");
+    const n = head.findIndex((l) => !l.startsWith("//"));
+    out.push({
+      file: `scripts/${f}`,
+      isCase: false,
+      ...provesOf(head.slice(0, n === -1 ? head.length : n).join("\n")),
+    });
   }
   return out;
 }
 
-// Both directions: a step no proof names, and a name no step has.
-export function proofGaps(
-  steps: string[],
-  found: { file: string; proves: string[] }[],
-): string[] {
+// Both directions: a step no proof names, and a name no step has. Also a step
+// name used twice, a proof line in a form the check cannot read, and an eval
+// case that names no step at all.
+export function proofGaps(steps: string[], found: Proof[]): string[] {
   const named = new Set(found.flatMap((p) => p.proves));
   const real = new Set(steps);
+  const skills = new Set(steps.map((s) => s.split("/")[0]));
   return [
-    ...steps.filter((s) => !named.has(s)).map((s) => `${s} has no proof`),
-    ...found.flatMap((p) =>
-      p.proves.filter((s) => !real.has(s)).map((s) => {
-        const skill = s.includes("/") ? s.split("/")[0] : "<no skill>";
-        return `${p.file}: no ${skill} step is named ${
-          s.split("/").slice(1).join("/") || s
-        }`;
-      })
+    ...steps.filter((s, i) => steps.indexOf(s) !== i).map((s) =>
+      `${s} names two steps`
     ),
+    ...steps.filter((s) => !named.has(s)).map((s) => `${s} has no proof`),
+    ...found.flatMap((p) => [
+      ...p.bad.map((l) =>
+        `${p.file}: cannot read '${l}'; write proves: [skill/step, ...]`
+      ),
+      ...(p.isCase && p.proves.length === 0 && p.bad.length === 0
+        ? [`${p.file}: names no step; add proves: [skill/step, ...]`]
+        : []),
+      ...p.proves.filter((s) => !real.has(s)).map((s) => {
+        const [skill, ...rest] = s.split("/");
+        return rest.length === 1 && skills.has(skill)
+          ? `${p.file}: no ${skill} step is named ${rest[0]}`
+          : `${p.file}: no such step: ${s}`;
+      }),
+    ]),
   ];
 }
 
@@ -196,38 +226,85 @@ test("stepSlug turns a bold heading into kebab case", () => {
   assert.equal(stepSlug("Step 2's `git` call"), "step-2-s-git-call");
 });
 
-test("stepNames reads only numbered bold steps", () => {
-  const text =
-    "1. **Find the base**: x\n   2. **Indented**\n- **Bullet**\n10. **Ten**\n";
+test("stepNames reads only numbered bold steps under Steps, outside fences", () => {
+  const text = [
+    "# D",
+    "1. **Before steps**",
+    "## Steps",
+    "1. **Find the base**: x",
+    "   2. **Indented**",
+    "- **Bullet**",
+    "```",
+    "3. **In fence**",
+    "```",
+    "10. **Ten**",
+    "## After",
+    "4. **After steps**",
+  ].join("\n");
   assert.deepEqual(stepNames("d", text), ["d/find-the-base", "d/ten"]);
 });
 
-test("provesOf reads a case.yaml list and script header lines", () => {
-  assert.deepEqual(provesOf("name: x\nproves: [d/a, d/b]\n"), ["d/a", "d/b"]);
-  assert.deepEqual(provesOf("// proves: d/a\n// proves: d/b, d/c\nx"), [
+test("provesOf reads the two forms and flags any other", () => {
+  assert.deepEqual(provesOf("name: x\nproves: [d/a, d/b]\n"), {
+    proves: ["d/a", "d/b"],
+    bad: [],
+  });
+  assert.deepEqual(provesOf("// proves: d/a\n// proves: d/b, d/c\nx").proves, [
     "d/a",
     "d/b",
     "d/c",
   ]);
-  assert.deepEqual(
-    provesOf("# proves: [d/a]\nname: x\n"),
-    [],
-    "a comment is no proof",
-  );
-  assert.deepEqual(provesOf("proves: []\n"), []);
+  assert.deepEqual(provesOf("# proves: [d/a]\nname: x\n"), {
+    proves: [],
+    bad: [],
+  }, "a yaml comment is no proof");
+  for (
+    const t of [
+      "proves:\n  - d/a",
+      "proves: [d/a] # why",
+      "proves: d/a",
+      "  proves: [d/a]",
+      'proves: ["d/a"]',
+      "//proves: d/a",
+      "// Proves: d/a",
+    ]
+  ) {
+    assert.equal(provesOf(t).proves.length, 0, t);
+    assert.equal(provesOf(t).bad.length, 1, t);
+  }
 });
 
-test("proofGaps reports a step with no proof and a name with no step", () => {
-  const found = [{
+test("proofGaps reports each kind of gap", () => {
+  const p = (proves: string[], isCase = true, bad: string[] = []) => ({
     file: "c.yaml",
-    proves: ["distill/find-the-base", "distill/read-whole"],
-  }];
+    proves,
+    bad,
+    isCase,
+  });
   assert.deepEqual(
-    proofGaps(["distill/find-the-base", "distill/park-it"], found),
+    proofGaps(["distill/find-the-base", "distill/park-it"], [
+      p(["distill/find-the-base", "distill/read-whole", "ghost/x", "loose"]),
+    ]),
     [
       "distill/park-it has no proof",
       "c.yaml: no distill step is named read-whole",
+      "c.yaml: no such step: ghost/x",
+      "c.yaml: no such step: loose",
     ],
   );
-  assert.deepEqual(proofGaps(["d/a"], [{ file: "f", proves: ["d/a"] }]), []);
+  assert.deepEqual(proofGaps(["d/a", "d/a"], [p(["d/a"])]), [
+    "d/a names two steps",
+  ]);
+  assert.deepEqual(proofGaps(["d/a"], [p(["d/a"]), p([])]), [
+    "c.yaml: names no step; add proves: [skill/step, ...]",
+  ]);
+  assert.deepEqual(
+    proofGaps(["d/a"], [p(["d/a"]), p([], false)]),
+    [],
+    "a script may name none",
+  );
+  assert.deepEqual(
+    proofGaps(["d/a"], [p(["d/a"]), p([], true, ["proves: d/a"])]),
+    ["c.yaml: cannot read 'proves: d/a'; write proves: [skill/step, ...]"],
+  );
 });
