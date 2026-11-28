@@ -1,0 +1,8 @@
+{
+  "name": "hermetic",
+  "version": "0.1.0",
+  "description": "Keeps each agent's work apart: a new branch gets its own worktree, and the main checkout's branch stays where the person left it",
+  "author": {
+    "name": "vickydotbat"
+  }
+}

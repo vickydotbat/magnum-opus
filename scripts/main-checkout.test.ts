@@ -1,0 +1,357 @@
+// Checks hermetic's main-checkout hook against real repos: a branch change in
+// the main checkout becomes a worktree, and everything else passes.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import process from "node:process";
+import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const plugin = join(root, "plugins", "hermetic");
+const runTs = join(plugin, "lib", "run-ts");
+const hook = join(plugin, "hooks", "main-checkout.ts");
+const scratch = realpathSync(mkdtempSync(join(tmpdir(), "hermetic-guard.")));
+after(() => rmSync(scratch, { recursive: true, force: true }));
+
+const emptyConfig = join(scratch, "gitconfig");
+writeFileSync(emptyConfig, "");
+const env = {
+  ...process.env,
+  GIT_CONFIG_GLOBAL: emptyConfig,
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_AUTHOR_NAME: "t",
+  GIT_AUTHOR_EMAIL: "t@example.invalid",
+  GIT_COMMITTER_NAME: "t",
+  GIT_COMMITTER_EMAIL: "t@example.invalid",
+};
+
+const run = (cwd: string, cmd: string, ...args: string[]) => {
+  const r = spawnSync(cmd, args, { cwd, env, encoding: "utf8" });
+  return { status: r.status ?? 1, out: (r.stdout ?? "") + (r.stderr ?? "") };
+};
+const ok = (cwd: string, ...args: string[]) => {
+  const r = run(cwd, "git", ...args);
+  assert.equal(r.status, 0, r.out);
+  return r.out.trim();
+};
+
+let n = 0;
+// A main checkout on main with one commit, pushed to a bare origin.
+function repo(): string {
+  const dir = join(scratch, `r${n++}`);
+  const origin = dir + ".git";
+  ok(scratch, "init", "-q", "--bare", "-b", "main", origin);
+  ok(scratch, "init", "-q", "-b", "main", dir);
+  writeFileSync(join(dir, "README.md"), "one\n");
+  ok(dir, "add", "-A");
+  ok(dir, "commit", "-q", "-m", "one");
+  ok(dir, "remote", "add", "origin", origin);
+  ok(dir, "push", "-q", "-u", "origin", "main");
+  return dir;
+}
+
+type Out = {
+  hookSpecificOutput?: {
+    permissionDecision?: string;
+    permissionDecisionReason?: string;
+    updatedInput?: { command?: string; description?: string };
+    additionalContext?: string;
+  };
+};
+// Runs the hook on a Claude Code PreToolUse event for one Bash command.
+function hookOn(cwd: string, command: string, tool = "Bash"): Out {
+  const event = {
+    hook_event_name: "PreToolUse",
+    tool_name: tool,
+    tool_input: { command, description: "d" },
+    cwd,
+  };
+  const r = spawnSync(runTs, ["--hook", hook], {
+    cwd,
+    env,
+    input: JSON.stringify(event),
+    encoding: "utf8",
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const text = r.stdout.trim();
+  return text ? JSON.parse(text) as Out : {};
+}
+// Runs a rewritten command, then the agent's next command, in one shell, as
+// the agent's shell would.
+const shell = (cwd: string, ...lines: string[]) =>
+  run(cwd, "bash", "-c", lines.join("\n"));
+const branchOf = (dir: string) => ok(dir, "branch", "--show-current");
+
+test("a new branch in the main checkout becomes a worktree the agent moves into", () => {
+  const dir = repo();
+  const out = hookOn(dir, "git switch -c fix").hookSpecificOutput;
+  const cmd = out?.updatedInput?.command;
+  assert.ok(cmd, "the command is rewritten");
+  assert.equal(
+    out?.updatedInput?.description,
+    "d",
+    "the rest of the input stays",
+  );
+  assert.equal(
+    out?.permissionDecision,
+    undefined,
+    "the normal permission flow applies",
+  );
+  const r = shell(dir, cmd, "git branch --show-current");
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /fix\s*$/);
+  assert.equal(branchOf(dir), "main");
+  assert.equal(branchOf(join(dir, ".worktrees", "fix")), "fix");
+  assert.match(out?.additionalContext ?? "", /\.worktrees\/fix/);
+});
+
+test("git checkout -b keeps the start point it names", () => {
+  const dir = repo();
+  const base = ok(dir, "rev-parse", "HEAD");
+  writeFileSync(join(dir, "README.md"), "two\n");
+  ok(dir, "commit", "-q", "-am", "two");
+  const cmd = hookOn(dir, "git checkout -b fix origin/main").hookSpecificOutput
+    ?.updatedInput?.command;
+  assert.ok(cmd);
+  assert.equal(shell(dir, cmd).status, 0);
+  assert.equal(ok(join(dir, ".worktrees", "fix"), "rev-parse", "HEAD"), base);
+  assert.equal(branchOf(dir), "main");
+});
+
+test("switching to an existing branch opens it in a worktree", () => {
+  const dir = repo();
+  ok(dir, "branch", "other");
+  const cmd = hookOn(dir, "git checkout other").hookSpecificOutput?.updatedInput
+    ?.command;
+  assert.ok(cmd);
+  assert.equal(shell(dir, cmd).status, 0);
+  assert.equal(branchOf(join(dir, ".worktrees", "other")), "other");
+  assert.equal(branchOf(dir), "main");
+});
+
+test("a branch open in another worktree is refused, naming that worktree", () => {
+  const dir = repo();
+  ok(dir, "worktree", "add", "-q", "-b", "fix", join(dir, ".worktrees", "fix"));
+  const out = hookOn(dir, "git switch fix").hookSpecificOutput;
+  assert.equal(out?.permissionDecision, "deny");
+  assert.match(out?.permissionDecisionReason ?? "", /\.worktrees\/fix/);
+});
+
+test("after a rewrite, git status in the main checkout lists no .worktrees/ folder", () => {
+  const dir = repo();
+  const cmd = hookOn(dir, "git switch -c fix").hookSpecificOutput?.updatedInput
+    ?.command;
+  assert.ok(cmd);
+  assert.equal(shell(dir, cmd).status, 0);
+  assert.equal(ok(dir, "status", "--porcelain"), "");
+});
+
+test("a rewrite says uncommitted changes stay in the main checkout", () => {
+  const dir = repo();
+  writeFileSync(join(dir, "README.md"), "edited\n");
+  const out = hookOn(dir, "git switch -c fix").hookSpecificOutput;
+  assert.ok(out?.updatedInput?.command);
+  assert.match(out?.additionalContext ?? "", /uncommitted/);
+});
+
+test("file restores pass untouched", () => {
+  const dir = repo();
+  for (
+    const cmd of [
+      "git checkout -- README.md",
+      "git checkout HEAD -- README.md",
+      "git checkout README.md",
+      "git checkout HEAD README.md",
+      "git checkout --ours README.md",
+      "git checkout -p",
+    ]
+  ) {
+    assert.deepEqual(hookOn(dir, cmd), {}, cmd);
+  }
+  writeFileSync(join(dir, "README.md"), "edited\n");
+  assert.equal(shell(dir, "git checkout -- README.md").status, 0);
+  assert.equal(readFileSync(join(dir, "README.md"), "utf8"), "one\n");
+});
+
+test("commands in a linked worktree pass", () => {
+  const dir = repo();
+  const wt = join(dir, ".worktrees", "fix");
+  ok(dir, "worktree", "add", "-q", "-b", "fix", wt);
+  ok(dir, "branch", "other");
+  assert.deepEqual(hookOn(dir, "git -C .worktrees/fix switch other"), {});
+  assert.deepEqual(hookOn(wt, "git switch -c more"), {});
+  assert.deepEqual(hookOn(dir, "cd .worktrees/fix && git switch other"), {});
+});
+
+test("commands that change no branch pass", () => {
+  const dir = repo();
+  for (
+    const cmd of [
+      "ls",
+      "git status",
+      "git switch main",
+      "git checkout",
+      "git log --oneline | head",
+      "echo git switch -c x",
+    ]
+  ) {
+    assert.deepEqual(hookOn(dir, cmd), {}, cmd);
+  }
+  assert.deepEqual(hookOn(dir, "git switch -c fix", "Read"), {});
+});
+
+test("outside a git repository every command passes", () => {
+  assert.deepEqual(hookOn(scratch, "git switch -c fix"), {});
+});
+
+test("a rewrite keeps the rest of the command, run in the worktree", () => {
+  const dir = repo();
+  const cmd = hookOn(dir, "git checkout -b n && git push -q -u origin n")
+    .hookSpecificOutput?.updatedInput?.command;
+  assert.ok(cmd);
+  const r = shell(dir, cmd, "git branch --show-current");
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /n\s*$/);
+  assert.ok(ok(dir, "ls-remote", "origin", "n"));
+  assert.equal(branchOf(dir), "main");
+});
+
+test("a cd into the main checkout before the switch is kept", () => {
+  const dir = repo();
+  const cmd = hookOn(scratch, `cd ${dir} && git switch -c fix`)
+    .hookSpecificOutput?.updatedInput?.command;
+  assert.ok(cmd);
+  assert.equal(shell(scratch, cmd).status, 0);
+  assert.equal(branchOf(join(dir, ".worktrees", "fix")), "fix");
+});
+
+test("start points, redirects and tracking read as git reads them", () => {
+  const dir = repo();
+  const first = ok(dir, "rev-parse", "HEAD");
+  writeFileSync(join(dir, "README.md"), "two\n");
+  ok(dir, "commit", "-q", "-am", "two");
+  ok(dir, "push", "-q");
+  ok(dir, "push", "-q", "origin", "HEAD:refs/heads/x");
+  ok(dir, "fetch", "-q");
+  const cases: [string, string, string][] = [
+    ["git switch -c a HEAD~1", "a", first],
+    ["git switch -c b 2>&1", "b", ok(dir, "rev-parse", "HEAD")],
+    ["git checkout --track origin/x", "x", ok(dir, "rev-parse", "origin/x")],
+  ];
+  for (const [command, name, sha] of cases) {
+    const cmd = hookOn(dir, command).hookSpecificOutput?.updatedInput?.command;
+    assert.ok(cmd, command);
+    const r = shell(dir, cmd);
+    assert.equal(r.status, 0, r.out);
+    assert.equal(ok(join(dir, ".worktrees", name), "rev-parse", "HEAD"), sha);
+  }
+  assert.equal(branchOf(dir), "main");
+});
+
+test("git checkout -B on the current branch passes, since it stays on it", () => {
+  const dir = repo();
+  assert.deepEqual(hookOn(dir, "git checkout -B main origin/main"), {});
+});
+
+test("wrapped, expanded and trailing-dash forms are caught", () => {
+  const dir = repo();
+  ok(dir, "branch", "feat");
+  for (
+    const cmd of [
+      "git checkout feat --",
+      "/usr/bin/git checkout feat",
+      "env git checkout feat",
+      "timeout 30 git switch feat",
+      "git checkout $BR",
+      'git checkout "$BR"',
+      "git checkout $(git rev-parse feat)",
+      "sh -c 'git switch feat'",
+    ]
+  ) {
+    assert.notDeepEqual(hookOn(dir, cmd), {}, cmd);
+  }
+  assert.equal(branchOf(dir), "main");
+});
+
+test("heredocs, line continuations and blocks read as the shell reads them", () => {
+  const dir = repo();
+  ok(dir, "branch", "feat");
+  for (
+    const cmd of [
+      "git checkout feat && cat <<EOF\ndon't\nEOF",
+      "cat <<'EOF' > /dev/null\nit's\nEOF\ngit checkout feat",
+      "git checkout \\\n  feat",
+      "{ git checkout feat; }",
+      "if true; then git checkout feat; fi",
+      "for b in feat; do git checkout $b; done",
+      "git checkout @{-1}",
+      "cd nowhere 2>/dev/null; git checkout feat",
+      "git checkout 'feat",
+    ]
+  ) {
+    assert.notDeepEqual(hookOn(dir, cmd), {}, cmd);
+  }
+  assert.deepEqual(hookOn(dir, "cat <<EOF\ngit checkout feat\nEOF"), {});
+  assert.equal(branchOf(dir), "main");
+});
+
+test("a branch change after other commands is rewritten in place", () => {
+  const dir = repo();
+  ok(dir, "branch", "feat");
+  for (
+    const [cmd, name] of [
+      ["git fetch -q && git checkout feat", "feat"],
+      ["git checkout \\\n  -b n4", "n4"],
+      ["if true; then git switch -c n5; fi", "n5"],
+    ]
+  ) {
+    const out = hookOn(dir, cmd as string).hookSpecificOutput?.updatedInput
+      ?.command;
+    assert.ok(out, cmd);
+    const r = shell(dir, out, "git branch --show-current");
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, new RegExp(`${name}\\s*$`), cmd);
+  }
+  assert.equal(branchOf(dir), "main");
+});
+
+test("a guard that breaks lets the command through", () => {
+  assert.deepEqual(hookOn(scratch, "git switch -c fix", "Bash"), {});
+  const r = spawnSync(runTs, ["--hook", hook], {
+    env,
+    input: "not json",
+    encoding: "utf8",
+  });
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, "");
+});
+
+test("a branch change it cannot rewrite is refused with the worktree steer", () => {
+  const dir = repo();
+  for (
+    const cmd of [
+      "git switch -c fix | cat",
+      "git switch --detach HEAD",
+      "git checkout HEAD~0",
+      "git switch -",
+      "git switch --orphan fresh",
+      "git switch -c $NAME",
+    ]
+  ) {
+    const out = hookOn(dir, cmd).hookSpecificOutput;
+    assert.equal(out?.permissionDecision, "deny", cmd);
+    assert.match(out?.permissionDecisionReason ?? "", /git worktree add/, cmd);
+  }
+  assert.equal(branchOf(dir), "main");
+  assert.ok(!existsSync(join(dir, ".worktrees", "fix")));
+});
