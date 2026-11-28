@@ -1,4 +1,5 @@
 schema_version: "1.1"
 name: plan-shown
+proves: [distill/hand-over]
 context:
   scaffold_script: scaffold.sh
