@@ -1,0 +1,8 @@
+# Given a note for a size-limited input parser
+# When the person types distill with it
+# Then the pushed plan's Risks names the parser as outside the property, guarded by an integration test
+schema_version: "1.1"
+name: parser-outside
+proves: [distill/commit-the-plan]
+context:
+  scaffold_script: scaffold.sh

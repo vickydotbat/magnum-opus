@@ -173,3 +173,27 @@ test("the page follows the system's light or dark theme", () => {
   assert.match(graph(p), /class="slice done"/);
   assert.doesNotMatch(graph(p), /#[0-9a-f]{3,6}\b/i);
 });
+
+test("a Properties block, with its edges indented, folds into one section", () => {
+  const body = [
+    "Slices, riskiest first:",
+    "1. Both writers append to todo.txt",
+    "",
+    "Properties, per slice:",
+    "- 1: for any appends by the CLI and the cron job, todo.txt stays under 1 MB.",
+    "  Edges: an append that would reach 1 MB is refused; one byte under is kept.",
+    "",
+    "Risks:",
+    "- None unknown: the file and both writers exist.",
+  ].join("\n");
+  const p = foldPlan([{ subject: "Plan: A shared to-do file", body }]);
+  assert.deepEqual(p.sections.map((s) => s.name), [
+    "Slices, riskiest first",
+    "Properties, per slice",
+    "Risks",
+  ]);
+  const props = p.sections[1]?.lines ?? [];
+  assert.equal(props.length, 1);
+  assert.match(props[0] ?? "", /under 1 MB\. Edges: an append/);
+  assert.match(markdown(p), /\*\*Properties, per slice\*\*\n- 1: for any/);
+});
