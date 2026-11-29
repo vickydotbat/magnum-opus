@@ -399,3 +399,56 @@ test("a new branch that already exists passes, so git refuses it itself", () => 
   assert.deepEqual(hookOn(dir, "git switch -c fix"), {});
   assert.deepEqual(hookOn(dir, "git checkout -b fix"), {});
 });
+
+test("when git cannot make the branch inside the new worktree, the worktree goes and the rest does not run", () => {
+  const dir = repo();
+  ok(dir, "branch", "a");
+  const cmd = hookOn(dir, "git switch -c a/b; echo ran > after.txt")
+    .hookSpecificOutput?.updatedInput?.command;
+  assert.ok(cmd);
+  const r = shell(dir, cmd);
+  assert.notEqual(r.status, 0, r.out);
+  assert.ok(!existsSync(join(dir, "after.txt")), "the rest ran");
+  assert.ok(!existsSync(join(dir, ".worktrees", "a")), "a worktree was left");
+  assert.doesNotMatch(ok(dir, "worktree", "list"), /\.worktrees/);
+});
+
+test("--track with no start point tracks the current branch, as git does", () => {
+  const dir = repo();
+  const cmd = hookOn(dir, "git switch --track -c t").hookSpecificOutput
+    ?.updatedInput?.command;
+  assert.ok(cmd);
+  const r = shell(dir, cmd);
+  assert.equal(r.status, 0, r.out);
+  assert.equal(
+    ok(
+      join(dir, ".worktrees", "t"),
+      "rev-parse",
+      "--abbrev-ref",
+      "@{upstream}",
+    ),
+    "main",
+  );
+});
+
+test("a branch change inside a subshell is refused", () => {
+  const dir = repo();
+  for (
+    const cmd of [
+      "(git switch -c s; echo in); echo out",
+      "( git checkout -b s )",
+    ]
+  ) {
+    assert.equal(
+      hookOn(dir, cmd).hookSpecificOutput?.permissionDecision,
+      "deny",
+      cmd,
+    );
+  }
+});
+
+test("a start point git cannot find passes, so git refuses it itself", () => {
+  const dir = repo();
+  assert.deepEqual(hookOn(dir, "git switch -c f nonexist"), {});
+  assert.deepEqual(hookOn(dir, "git checkout -b f nonexist"), {});
+});

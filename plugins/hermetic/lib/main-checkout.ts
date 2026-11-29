@@ -5,7 +5,7 @@
 // It reads the command's form and the repository's state, nothing else.
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { sweep } from "./sweep.ts";
 
 // What the agent's own coding agent offers when its shell cannot write a
@@ -51,7 +51,9 @@ function segments(src: string): Segment[] | null {
   let end = 0;
   const heredocs: { tag: string; tabs: boolean }[] = [];
   const close = (sep: string) => {
-    if (words.length) out.push({ words, sepAfter: sep, end });
+    // An opening bracket is kept even with no words before it, so a command
+    // after it is known to run in a subshell.
+    if (words.length || sep === "(") out.push({ words, sepAfter: sep, end });
     words = [];
   };
   let i = 0;
@@ -545,6 +547,10 @@ function rewrite(
     ask.kind === "new" && !ask.force &&
     git(top, "show-ref", "--verify", "--quiet", `refs/heads/${name}`).ok
   ) return PASS; // git refuses to make a branch that exists
+  if (
+    ask.kind === "new" && ask.start &&
+    !git(top, "rev-parse", "--verify", "--quiet", `${ask.start}^{commit}`).ok
+  ) return PASS; // git refuses a start point it cannot find
   const open = worktrees(top).get(name);
   if (open) {
     return {
@@ -574,7 +580,7 @@ function rewrite(
   // A new branch is made in a detached worktree first, so a worktree git
   // cannot write leaves no branch behind.
   const add = ["git", "-C", top, "worktree", "add", "--quiet"];
-  const then: string[][] = [];
+  const then: string[] = [];
   if (ask.kind === "new") {
     add.push("--detach", path);
     if (ask.start) add.push(ask.start);
@@ -583,20 +589,33 @@ function rewrite(
     make.push(ask.force ? "-C" : "-c", name);
     // The worktree already sits at the start point. Tracking needs its name
     // again, which is a branch, so it reads the same from the worktree.
-    if (ask.track && ask.start) make.push(ask.start);
-    then.push(make);
+    // With no start point, git tracks the branch the main checkout is on.
+    const from = ask.start ?? current;
+    if (ask.track && from) make.push(from);
+    // A branch git refuses here takes its new worktree with it.
+    // A branch git refuses here takes its new worktree with it, and the empty
+    // folders a nested name made.
+    const parents: string[] = [];
+    for (let d = dirname(path); d !== join(top, FOLDER); d = dirname(d)) {
+      parents.push(d);
+    }
+    const undo = [
+      `git -C ${quote(top)} worktree remove ${quote(path)}`,
+      ...parents.map((d) => `rmdir ${quote(d)} 2>/dev/null`),
+    ].join("; ");
+    then.push(`{ ${make.map(quote).join(" ")} || { ${undo}; exit 1; }; }`);
   } else add.push(path, name);
   const tool = options.worktreeTool ?? "your coding agent's own worktree tool";
   const cannot =
     `hermetic: this shell cannot make the worktree ${path}, so nothing ran and the main checkout stays on ${
       current || "its commit"
-    }. Make a worktree with ${tool}, then run this command again inside it, where a branch change runs as written.`;
+    }. If git's error above says it cannot write there, as under a sandbox, make a worktree with ${tool}, then run this command again inside it, where a branch change runs as written.`;
   // exit, not false: the rest of the command must not run in the main checkout.
   const command = [
     `{ ${add.map(quote).join(" ")} || { printf '%s\\n' ${
       quote(cannot)
     } >&2; exit 1; }; }`,
-    ...then.map((c) => c.map(quote).join(" ")),
+    ...then,
     `cd ${quote(path)}`,
   ].join(" && ");
   const dirty = git(top, "status", "--porcelain").out !== "";
