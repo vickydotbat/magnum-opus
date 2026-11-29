@@ -8,6 +8,11 @@ import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { sweep } from "./sweep.ts";
 
+// What the agent's own coding agent offers when its shell cannot write a
+// worktree, as under Claude Code's sandbox: the words that name its worktree
+// tool.
+export type Options = { worktreeTool?: string };
+
 export type Decision =
   | { kind: "pass" }
   | { kind: "rewrite"; command: string; message: string }
@@ -441,7 +446,11 @@ const CHAIN = ["", "&&", "||", ";", "\n"];
 const looksLikeSwitch = (s: string) =>
   /(^|[\s;&|(`]|\$\()(\S*\/)?git(\s+\S+)*\s+(checkout|switch)(\s|$)/.test(s);
 
-export function decide(command: string, cwd: string): Decision {
+export function decide(
+  command: string,
+  cwd: string,
+  options: Options = {},
+): Decision {
   const segs = segments(command);
   if (!segs) {
     // An open quote: a shell would refuse it too, unless it reads more.
@@ -473,7 +482,7 @@ export function decide(command: string, cwd: string): Decision {
     // sh -c '<command>': decide on the inner command.
     const shell = SHELLS.includes(basename(words[0]?.text ?? ""));
     if (shell && /^-[a-z]*c$/.test(words[1]?.text ?? "") && words[2]) {
-      if (decide(words[2].text, dir).kind !== "pass") {
+      if (decide(words[2].text, dir, options).kind !== "pass") {
         return {
           kind: "refuse",
           message:
@@ -509,7 +518,7 @@ export function decide(command: string, cwd: string): Decision {
         ),
       };
     }
-    const done = rewrite(top, ask);
+    const done = rewrite(top, ask, options);
     if (done.kind !== "rewrite") return done;
     const start = (words[0] as Word).at;
     return {
@@ -524,6 +533,7 @@ export function decide(command: string, cwd: string): Decision {
 function rewrite(
   top: string,
   ask: Extract<Ask, { kind: "new" | "branch" }>,
+  options: Options,
 ): Decision {
   const name = ask.name;
   const current = git(top, "branch", "--show-current").out;
@@ -531,6 +541,10 @@ function rewrite(
   // main <start> on main resets the branch without changing it.
   if (name === current && (ask.kind === "branch" || ask.force)) return PASS;
   if (!git(top, "check-ref-format", "--branch", name).ok) return PASS; // git refuses it itself
+  if (
+    ask.kind === "new" && !ask.force &&
+    git(top, "show-ref", "--verify", "--quiet", `refs/heads/${name}`).ok
+  ) return PASS; // git refuses to make a branch that exists
   const open = worktrees(top).get(name);
   if (open) {
     return {
@@ -557,13 +571,34 @@ function rewrite(
   } catch {
     // a broken cleanup never stops the worktree from being made
   }
+  // A new branch is made in a detached worktree first, so a worktree git
+  // cannot write leaves no branch behind.
   const add = ["git", "-C", top, "worktree", "add", "--quiet"];
+  const then: string[][] = [];
   if (ask.kind === "new") {
-    if (ask.track) add.push(ask.track);
-    add.push(ask.force ? "-B" : "-b", name, path);
+    add.push("--detach", path);
     if (ask.start) add.push(ask.start);
+    const make = ["git", "-C", path, "switch", "--quiet"];
+    if (ask.track) make.push(ask.track);
+    make.push(ask.force ? "-C" : "-c", name);
+    // The worktree already sits at the start point. Tracking needs its name
+    // again, which is a branch, so it reads the same from the worktree.
+    if (ask.track && ask.start) make.push(ask.start);
+    then.push(make);
   } else add.push(path, name);
-  const command = `${add.map(quote).join(" ")} && cd ${quote(path)}`;
+  const tool = options.worktreeTool ?? "your coding agent's own worktree tool";
+  const cannot =
+    `hermetic: this shell cannot make the worktree ${path}, so nothing ran and the main checkout stays on ${
+      current || "its commit"
+    }. Make a worktree with ${tool}, then run this command again inside it, where a branch change runs as written.`;
+  // exit, not false: the rest of the command must not run in the main checkout.
+  const command = [
+    `{ ${add.map(quote).join(" ")} || { printf '%s\\n' ${
+      quote(cannot)
+    } >&2; exit 1; }; }`,
+    ...then.map((c) => c.map(quote).join(" ")),
+    `cd ${quote(path)}`,
+  ].join(" && ");
   const dirty = git(top, "status", "--porcelain").out !== "";
   const message =
     `hermetic: an agent never changes the main checkout's branch, so this command was rewritten. ` +

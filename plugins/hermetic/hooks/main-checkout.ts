@@ -24,7 +24,9 @@ if (event.tool_name !== "Bash" || typeof input.command !== "string") {
 }
 let d: ReturnType<typeof decide>;
 try {
-  d = decide(input.command, event.cwd ?? process.cwd());
+  d = decide(input.command, event.cwd ?? process.cwd(), {
+    worktreeTool: "your EnterWorktree tool",
+  });
 } catch {
   process.exit(0); // fail open: a broken guard never blocks the agent
 }

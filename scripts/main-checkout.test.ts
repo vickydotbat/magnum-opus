@@ -3,7 +3,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -354,4 +356,46 @@ test("a branch change it cannot rewrite is refused with the worktree steer", () 
   }
   assert.equal(branchOf(dir), "main");
   assert.ok(!existsSync(join(dir, ".worktrees", "fix")));
+});
+
+test("when the shell cannot make the worktree, the command stops and steers to the agent's own worktree tool", () => {
+  const dir = repo();
+  ok(dir, "branch", "other");
+  // As under Claude Code's sandbox, which keeps the agent's shell from
+  // writing to .git/worktrees/.
+  const locked = join(dir, ".git", "worktrees");
+  mkdirSync(locked);
+  chmodSync(locked, 0o555);
+  try {
+    for (
+      const cmd of [
+        "git switch -c fix; echo ran > after.txt",
+        "git checkout -b fix origin/main && echo ran > after.txt",
+        "git checkout other\necho ran > after.txt",
+      ]
+    ) {
+      const out = hookOn(dir, cmd).hookSpecificOutput?.updatedInput?.command;
+      assert.ok(out, cmd);
+      const r = shell(dir, out);
+      assert.notEqual(r.status, 0, cmd);
+      assert.match(r.out, /EnterWorktree/, cmd);
+      assert.ok(!existsSync(join(dir, "after.txt")), `${cmd}: the rest ran`);
+      assert.equal(
+        ok(dir, "branch", "--list", "fix"),
+        "",
+        `${cmd}: a branch was left`,
+      );
+      assert.ok(!existsSync(join(dir, ".worktrees", "fix")), cmd);
+      assert.equal(branchOf(dir), "main");
+    }
+  } finally {
+    chmodSync(locked, 0o755);
+  }
+});
+
+test("a new branch that already exists passes, so git refuses it itself", () => {
+  const dir = repo();
+  ok(dir, "branch", "fix");
+  assert.deepEqual(hookOn(dir, "git switch -c fix"), {});
+  assert.deepEqual(hookOn(dir, "git checkout -b fix"), {});
 });
