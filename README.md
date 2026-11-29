@@ -64,9 +64,9 @@ You don't need a tracker for any of this. Git already had the drawer.
 
 <p align="center"><img src="assets/hermetic.svg" width="120" alt="A white flask, half full of gold, sealed with a red stopper and a gold band"></p>
 
-## Hermetic, the second plugin
+## Hermetic: a sealed workshop for the flow
 
-A second plugin, `hermetic`, keeps each agent's work apart, so agents working in parallel never collide. It is optional: installing it is the opt-in, and the flow above works without it.
+The flow keeps each piece of work on its own branch. `hermetic` gives each branch its own room: every agent works in a checkout of its own, so agents working in parallel never collide, and your checkout stays where you left it. It is optional: installing it is the opt-in, and the flow above works without it.
 
 ```text
 /plugin install hermetic --marketplace vickydotbat/magnum-opus
