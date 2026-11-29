@@ -6,6 +6,7 @@
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { sweep } from "./sweep.ts";
 
 export type Decision =
   | { kind: "pass" }
@@ -551,6 +552,7 @@ function rewrite(
     };
   }
   exclude(top);
+  sweep(top, { fetch: false }); // worktrees whose work has landed go first
   const add = ["git", "-C", top, "worktree", "add", "--quiet"];
   if (ask.kind === "new") {
     if (ask.track) add.push(ask.track);
