@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   utimesSync,
@@ -383,3 +384,76 @@ for (const flag of ["--assume-unchanged", "--skip-worktree"]) {
     assert.ok(listed(r, wt));
   });
 }
+
+// A worktree as Claude Code's own worktree tool leaves one: under
+// .claude/worktrees/, locked with the session's process id and start time.
+function claudeWorktree(r: Repo, name: string, pid: number, start: string) {
+  const wt = join(r.dir, ".claude", "worktrees", name);
+  ok(r.dir, "worktree", "add", "-q", "-b", name, wt);
+  writeFileSync(join(wt, `${name}.txt`), `${name}\n`);
+  ok(wt, "add", "-A");
+  ok(wt, "commit", "-q", "-m", name);
+  ok(wt, "push", "-q", "-u", "origin", name);
+  ok(
+    r.dir,
+    "worktree",
+    "lock",
+    "--reason",
+    `claude session ${name} (pid ${pid} start ${start})`,
+    wt,
+  );
+  age(wt);
+  return wt;
+}
+// The process start time Linux keeps, the 22nd field of /proc/<pid>/stat.
+const startOf = (pid: number) =>
+  readFileSync(`/proc/${pid}/stat`, "utf8").replace(/^.*\) /s, "").split(
+    " ",
+  )[19] ?? "";
+const deadPid = () => {
+  const r = spawnSync("true");
+  return r.pid as number;
+};
+const linux = existsSync("/proc/self/stat");
+
+test("a landed worktree a Claude Code session left when it ended goes, and its branch stays", () => {
+  const r = repo();
+  const wt = claudeWorktree(r, "fix", deadPid(), "1");
+  squashMerge(r, "fix");
+  sessionStart(r.dir);
+  assert.ok(!listed(r, wt));
+  assert.ok(ok(r.dir, "branch", "--list", "fix"));
+});
+
+test("a landed worktree of a Claude Code session still running stays", {
+  skip: !linux,
+}, () => {
+  const r = repo();
+  const wt = claudeWorktree(r, "fix", process.pid, startOf(process.pid));
+  squashMerge(r, "fix");
+  sessionStart(r.dir);
+  assert.ok(listed(r, wt));
+});
+
+test(
+  "a session lock whose process id now belongs to another process counts as ended",
+  { skip: !linux },
+  () => {
+    const r = repo();
+    const wt = claudeWorktree(r, "fix", process.pid, "1");
+    squashMerge(r, "fix");
+    sessionStart(r.dir);
+    assert.ok(!listed(r, wt));
+  },
+);
+
+test("an ended session's worktree that is not landed stays, and stays locked", () => {
+  const r = repo();
+  const wt = claudeWorktree(r, "fix", deadPid(), "1");
+  sessionStart(r.dir);
+  assert.ok(listed(r, wt));
+  assert.match(
+    ok(r.dir, "worktree", "list", "--porcelain"),
+    /locked claude session fix/,
+  );
+});

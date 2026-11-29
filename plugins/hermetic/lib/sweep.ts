@@ -1,19 +1,28 @@
-// Removes the worktrees under .worktrees/ whose work has landed, for any
+// Removes the worktrees under .worktrees/, or under .claude/worktrees/ where
+// Claude Code's own worktree tool puts them, whose work has landed, for any
 // coding agent. A worktree goes when all of these hold:
 // - merging its branch into the base would leave the base's tree as it is,
 //   which holds after a squash merge too;
 // - its branch holds a commit made on it, so a fresh worktree stays, even
 //   one that only caught up with the base;
-// - it holds no uncommitted, untracked or ignored file, and is not locked;
+// - it holds no uncommitted, untracked or ignored file, and is not locked,
+//   unless the lock is one a Claude Code session left when it ended;
 // - no one has worked in it for an hour, and the session is not inside it.
 // Every branch stays: removing a worktree loses only its folder. The base is
 // the remote's default branch, or with no remote, the main checkout's branch.
 import { spawnSync } from "node:child_process";
-import { readdirSync, realpathSync, rmdirSync, statSync } from "node:fs";
+import {
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmdirSync,
+  statSync,
+} from "node:fs";
 import { dirname, join, sep } from "node:path";
 import process from "node:process";
 
 export const FOLDER = ".worktrees";
+const FOLDERS = [FOLDER, join(".claude", "worktrees")];
 
 // The time the running sweep stops by; each git call ends by then, and a call
 // cut short counts as a no, so a late worktree stays.
@@ -30,7 +39,13 @@ function git(cwd: string, args: string[], timeout = 5000) {
   return { ok: r.status === 0, out: (r.stdout ?? "").trim() };
 }
 
-type Tree = { path: string; head: string; branch?: string; locked: boolean };
+type Tree = {
+  path: string;
+  head: string;
+  branch?: string;
+  locked: boolean;
+  reason?: string;
+};
 
 function list(top: string): Tree[] {
   const out: Tree[] = [];
@@ -44,7 +59,10 @@ function list(top: string): Tree[] {
     } else if (!cur) continue;
     else if (line.startsWith("HEAD ")) cur.head = line.slice(5);
     else if (line.startsWith("branch refs/heads/")) cur.branch = line.slice(18);
-    else if (line === "locked" || line.startsWith("locked ")) cur.locked = true;
+    else if (line === "locked" || line.startsWith("locked ")) {
+      cur.locked = true;
+      cur.reason = line.slice(7);
+    }
   }
   return out;
 }
@@ -115,6 +133,28 @@ function landed(top: string, baseRef: string, tip: string): boolean {
   return tree.ok && merged.out.split("\n")[0] === tree.out;
 }
 
+// Claude Code locks the worktrees its own tool makes with the reason
+// "claude session <name> (pid <id> start <time>)", the time being the one
+// Linux keeps in /proc/<id>/stat. The session has ended when no process has
+// that id, or, where /proc shows it, the process with that id started at
+// another time. Any other lock stays.
+function ended(reason: string | undefined): boolean {
+  const m = /^claude session .* \(pid (\d+) start (\d+)\)$/.exec(reason ?? "");
+  if (!m) return false;
+  const pid = Number(m[1]);
+  try {
+    process.kill(pid, 0);
+  } catch (e) {
+    return (e as { code?: string }).code === "ESRCH";
+  }
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.replace(/^.*\) /s, "").split(" ")[19] !== m[2];
+  } catch {
+    return false; // running, with no start time to compare
+  }
+}
+
 const real = (p: string) => {
   try {
     return realpathSync(p);
@@ -145,8 +185,9 @@ function sweepUntil(cwd: string, fetch: boolean): Swept {
   const main = trees[0];
   if (!main) return { removed };
   const top = main.path;
-  const folder = join(top, FOLDER);
-  const ours = trees.slice(1).filter((t) => t.path.startsWith(folder + sep));
+  const folders = FOLDERS.map((f) => join(top, f));
+  const folderOf = (p: string) => folders.find((f) => p.startsWith(f + sep));
+  const ours = trees.slice(1).filter((t) => folderOf(t.path));
   if (!ours.length) return { removed };
   if (fetch && git(top, ["remote"]).out.split("\n").includes("origin")) {
     git(top, ["fetch", "--prune", "--quiet", "origin"], 15000); // offline: judge by the refs there are
@@ -156,7 +197,8 @@ function sweepUntil(cwd: string, fetch: boolean): Swept {
   const here = real(cwd);
   for (const t of ours) {
     if (Date.now() >= until) break;
-    if (t.locked || !t.branch || inside(here, real(t.path))) continue;
+    if (t.locked && !ended(t.reason)) continue;
+    if (!t.branch || inside(here, real(t.path))) continue;
     if (!ownCommit(top, t.branch) || !idle(t.path)) continue;
     if (!changed(top, baseRef, t.head)) continue;
     if (!landed(top, baseRef, t.head)) continue;
@@ -172,14 +214,21 @@ function sweepUntil(cwd: string, fetch: boolean): Swept {
     const flags = git(t.path, ["ls-files", "-v"]);
     if (!flags.ok || /^([a-z]|S) /m.test(flags.out)) continue;
     if (until - Date.now() < 1000) break;
+    if (t.locked && !git(top, ["worktree", "unlock", t.path]).ok) continue;
     const gone = spawnSync("git", ["worktree", "remove", t.path], {
       cwd: top,
       timeout: Math.max(1, Math.min(10000, until - Date.now())),
       stdio: "ignore",
     });
-    if (gone.status !== 0) continue;
+    if (gone.status !== 0) {
+      if (t.locked) {
+        git(top, ["worktree", "lock", "--reason", t.reason ?? "", t.path]);
+      }
+      continue;
+    }
     removed.push(t.path);
     // A nested branch name, such as feat/x, leaves feat/ behind.
+    const folder = folderOf(t.path) as string;
     for (let d = dirname(t.path); d.startsWith(folder + sep); d = dirname(d)) {
       try {
         if (readdirSync(d).length) break;
