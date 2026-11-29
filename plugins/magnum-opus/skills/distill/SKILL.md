@@ -19,7 +19,7 @@ A **plan** is one screen: the purpose, the slices, the flags, what is not done, 
    git symbolic-ref --short refs/remotes/origin/HEAD || { git remote set-head origin --auto && git symbolic-ref --short refs/remotes/origin/HEAD; }
    ```
 
-   With no remote, the base is the current branch, and step 4 skips the push. Done when you hold the base, such as `origin/trunk`.
+   With no remote, the base is the current branch, and step 5 skips the push. Done when you hold the base, such as `origin/trunk`.
 2. **Branch**: `git switch -c <name> <base>`, where `<name>` is the purpose in two to four kebab-case words. Leave any uncommitted change uncommitted. Done when `git status` shows the new branch.
 3. **Commit the plan**, empty, with this message on stdin:
 
@@ -31,7 +31,7 @@ A **plan** is one screen: the purpose, the slices, the flags, what is not done, 
    1. <what a user can watch work after this slice>
 
    Flags:
-   - <a choice hard to undo>: <your pick>, because <reason>.
+   - <a choice hard to undo>: <your pick>, because <reason>; against it: <the other side's best point>.
 
    Not doing: <what is out of scope>.
 
@@ -49,8 +49,9 @@ A **plan** is one screen: the purpose, the slices, the flags, what is not done, 
    ```
 
    One screen: the whole body fits in 40 lines. Each slice has an example, and each example is one behaviour seen from outside: its observer is a person, another program, a file or a command's output, never an internal. For the risks, assume the work shipped and failed, and write each reason as a `Foreseen:` line with its guard. Write `None unknown: <why>` when nothing is open. A property holds for every input within its limits; a slice with none, or with one any build passes, writes `none: <why>`. Risks names what no property covers, such as a parser or glue, with its test. Plain words: the message names no typed skill and holds no working state. A flag is a choice the note and the repo leave open and that is hard to undo, with your pick. A choice the note or the repo already answers goes into a slice as settled, never into a flag or a question. Settle the details that answer implies too, and write each pick into the slice: for a format the note names, take its standard or its library's default for encoding, byte-order mark and line endings; take columns from the data the repo already has. Done when `git show --stat HEAD` shows the `Plan:` title and no files.
-4. **Park it**: `git push -u origin <name>`. Done when `git ls-remote origin <name>` prints the commit.
-5. **Hand over**: tell the person the plan is parked, and give them the view command, filled in with the base and the branch, with how many examples the plan holds, and quote the example that proves each flag's pick:
+4. **Red-team it**: before the push, start a fresh agent, never yourself or a fork, and give it only the note and the plan's body. Ask how the work could ship and still fail, such as one user acting on another's data. Fold each finding into the plan as an example or a `Foreseen:` line with `git commit --amend --allow-empty -F -`. When no agent can start, add `Foreseen: no separate agent reviewed this plan; guarded by the pull request's review.` Done when the plan holds the findings or that line.
+5. **Park it**, once, after the red team: `git push -u origin <name>`. Done when `git ls-remote origin <name>` prints the commit.
+6. **Hand over**: tell the person the plan is parked, and give them the view command, filled in with the base and the branch, with how many examples the plan holds, and quote the example that proves each flag's pick:
 
    ```
    git log --reverse --format='%h %s%n%n%b' <base>..<name>
