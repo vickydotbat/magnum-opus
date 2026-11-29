@@ -1,0 +1,8 @@
+# Given a note for a wording fix in the README
+# When the person types distill with it
+# Then the pushed plan's property line reads none, with why
+schema_version: "1.1"
+name: property-none
+proves: [distill/commit-the-plan]
+context:
+  scaffold_script: scaffold.sh

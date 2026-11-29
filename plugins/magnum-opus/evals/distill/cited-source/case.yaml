@@ -1,0 +1,9 @@
+# Given a note that says to read the repo's CI notes before picking a test runner,
+# and CI notes that give the CI machines' limits without naming a runner
+# When the person types distill with it
+# Then the flag on the runner gives a reason that cites what the CI notes say
+schema_version: "1.1"
+name: cited-source
+proves: [distill/commit-the-plan]
+context:
+  scaffold_script: scaffold.sh
