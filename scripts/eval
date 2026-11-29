@@ -1,5 +1,6 @@
 #!/bin/sh
-# Runs the magnum-opus eval suite: scripts/eval [claude plugin eval options].
+# Runs a plugin's eval suite:
+# scripts/eval [--plugin <name>] [claude plugin eval options].
 # The work is in eval.ts.
 set -eu
 here=$(dirname "$0")

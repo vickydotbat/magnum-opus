@@ -9,6 +9,11 @@
       "name": "magnum-opus",
       "source": "./plugins/magnum-opus",
       "description": "A one-screen plan, one commit per slice, and nothing left behind but tests, decisions and one commit message"
+    },
+    {
+      "name": "hermetic",
+      "source": "./plugins/hermetic",
+      "description": "Keeps each agent's work apart: a new branch gets its own worktree, and the main checkout's branch stays where the person left it"
     }
   ]
 }

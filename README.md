@@ -58,13 +58,22 @@ Only `distill` exists so far. The other three come next.
 
 ## Hermetic, the second plugin
 
-A second plugin, `hermetic`, is planned for this marketplace. It runs each piece of work in a sealed box that holds only what the project declares, and lets nothing private out. It needs Nix, so it stays optional, and the flow above works without it. It will also be how this repo proves a change works everywhere, since a check in the box sees only what the project declares.
+A second plugin, `hermetic`, keeps each agent's work apart, so agents working in parallel never collide. It is optional: installing it is the opt-in, and the flow above works without it.
+
+```text
+/plugin install hermetic --marketplace vickydotbat/magnum-opus
+```
+
+- **A branch is a worktree.** When an agent starts or switches a branch in the main checkout, hermetic makes a worktree under `.worktrees/<name>` instead, moves the agent into it, and tells it so. It adds `.worktrees/` to the repo's local exclude file, so the folder never shows in `git status`. The main checkout stays on the branch you left it on; only you switch it.
+- **Worktrees clean up after themselves.** When a session starts, hermetic removes each worktree under `.worktrees/` or `.claude/worktrees/` whose branch has landed in the default branch, a squash merge included. That covers the ones Claude Code's own worktree tool made, once the session that made one has ended. It keeps the branch, and keeps any worktree that holds uncommitted, untracked or ignored files, has no commit that changes a file, is locked, or was worked in within the last hour. It sweeps again, without fetching, each time it makes a new worktree.
+
+With Claude Code's sandbox on, the agent's shell cannot make a worktree. Hermetic then stops the command, changes nothing, and tells the agent to make one with Claude Code's own worktree tool and run the branch command again inside it. This part needs no Nix. Later, hermetic will run each piece of work in a sealed box that holds only what the project declares and lets nothing private out. That part will need Nix, and it will be how this repo proves a change works everywhere.
 
 ## What you won't find
 
 - A spec folder.
 - A status report.
-- A hook that polices how the agent works. Hooks here guard your machine: what leaves it, what gets cleaned up, and work a crash would take.
+- A hook that polices how the agent works. Hooks here guard your machine: what leaves it, what gets cleaned up, which checkout an agent changes, and work a crash would take.
 
 ## Thanks
 

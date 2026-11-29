@@ -1,0 +1,46 @@
+#!/bin/sh
+# Runs a TypeScript script on Deno or Node:
+#   lib/run-ts [--hook] <script.ts> [args]
+# It sits in the plugin, since an install copies only the plugin's folder, and
+# in lib/ rather than bin/, so it stays off any PATH a plugin's bin/ joins.
+# MO_RUNTIME=deno or MO_RUNTIME=node picks one. Otherwise it takes Deno, then a
+# Node that runs TypeScript itself. The script sees MO_RUNTIME_USED, and gets
+# this launcher's stdin, so a hook reads its event as usual.
+# With no runtime, a script fails with exit 127. A hook fails open: it prints
+# the same install line and exits 0, so a missing runtime never blocks the
+# agent. Every hook goes through --hook.
+set -eu
+hook=no
+if [ "${1:-}" = --hook ]; then hook=yes; shift; fi
+if [ $# -eq 0 ]; then echo "usage: $0 [--hook] <script.ts> [args]" >&2; exit 2; fi
+script=$1
+shift
+has_deno() { command -v deno >/dev/null 2>&1; }
+# process.features.typescript is "strip" or "transform" on a Node that runs .ts
+# files without flags, and false or undefined on an older one.
+has_node() {
+  command -v node >/dev/null 2>&1 &&
+    [ -n "$(node -p 'process.features.typescript || ""' 2>/dev/null)" ]
+}
+run_deno() {
+  # --allow-all, since Node has no permission model and the two runtimes must
+  # behave the same. Narrower flags also refuse device paths such as /dev/shm.
+  MO_RUNTIME_USED=deno exec deno run --quiet --no-config --no-lock --allow-all \
+    "$script" "$@"
+}
+run_node() { MO_RUNTIME_USED=node exec node "$script" "$@"; }
+missing() {
+  echo "$0: $script needs Deno, or a Node that runs TypeScript (22.18 or later). Install one from https://deno.com or https://nodejs.org." >&2
+  if [ "$hook" = yes ]; then exit 0; fi
+  exit 127
+}
+export MO_RUNTIME_USED
+case "${MO_RUNTIME:-}" in
+  deno) has_deno || missing; run_deno "$@" ;;
+  node) has_node || missing; run_node "$@" ;;
+  '') ;;
+  *) echo "$0: MO_RUNTIME must be deno or node, not $MO_RUNTIME." >&2; exit 2 ;;
+esac
+if has_deno; then run_deno "$@"; fi
+if has_node; then run_node "$@"; fi
+missing

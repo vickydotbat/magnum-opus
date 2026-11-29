@@ -171,7 +171,10 @@ function proofs(): Proof[] {
     });
   for (const p of readdirSync(join(root, "plugins"))) {
     const evals = join(root, "plugins", p, "evals");
-    if (!existsSync(evals)) continue;
+    // A plugin with no skills has no steps for its cases to prove.
+    if (!existsSync(evals) || !existsSync(join(root, "plugins", p, "skills"))) {
+      continue;
+    }
     for (const s of readdirSync(evals)) {
       if (!statSync(join(evals, s)).isDirectory()) continue;
       for (const c of readdirSync(join(evals, s))) {
@@ -346,4 +349,32 @@ test("proofGaps reports each kind of gap", () => {
     proofGaps(["d/a"], [p(["d/a"]), p([], true, ["proves: d/a"])]),
     ["c.yaml: cannot read 'proves: d/a'; write proves: [skill/step, ...]"],
   );
+});
+
+test("every eval case has a case.yaml, a prompt and a grader", () => {
+  const bad: string[] = [];
+  for (const p of readdirSync(join(root, "plugins"))) {
+    const evals = join(root, "plugins", p, "evals");
+    if (!existsSync(evals)) continue;
+    for (const s of readdirSync(evals)) {
+      if (s === "results" || !statSync(join(evals, s)).isDirectory()) continue;
+      for (const c of readdirSync(join(evals, s))) {
+        const dir = join(evals, s, c);
+        if (!statSync(dir).isDirectory()) continue;
+        const graders = join(dir, "graders");
+        const at = relative(root, dir);
+        if (!existsSync(join(dir, "case.yaml"))) {
+          bad.push(`${at}: no case.yaml`);
+        }
+        if (!existsSync(join(dir, "prompt.md"))) {
+          bad.push(`${at}: no prompt.md`);
+        }
+        if (
+          !existsSync(graders) ||
+          !readdirSync(graders).some((f) => f.endsWith(".md"))
+        ) bad.push(`${at}: no grader`);
+      }
+    }
+  }
+  assert.deepEqual(bad, []);
 });
