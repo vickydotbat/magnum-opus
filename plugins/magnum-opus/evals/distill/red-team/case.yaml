@@ -1,9 +1,10 @@
 # Given a note that says users can delete their own posts
 # When the person types distill with it, and the coding agent can start a fresh agent
 # Then a fresh agent reviews the plan, and the pushed plan has an example where a user cannot delete another's post
-# fresh-agent-ran proves an agent started, not what it was given; the skill's
-# wording and the person reviewing the pull request carry "only the note and
-# the plan". pushed-once proves it ran before the push.
+# fresh-agent-ran proves an agent started, not what it was given or when;
+# pushed-once proves the branch was pushed once. That the agent got only the
+# note and the plan, before the push, rests on the skill's wording and the
+# person reviewing the pull request.
 schema_version: "1.1"
 name: red-team
 proves: [distill/red-team-it]
