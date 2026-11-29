@@ -171,7 +171,10 @@ function proofs(): Proof[] {
     });
   for (const p of readdirSync(join(root, "plugins"))) {
     const evals = join(root, "plugins", p, "evals");
-    if (!existsSync(evals)) continue;
+    // A plugin with no skills has no steps for its cases to prove.
+    if (!existsSync(evals) || !existsSync(join(root, "plugins", p, "skills"))) {
+      continue;
+    }
     for (const s of readdirSync(evals)) {
       if (!statSync(join(evals, s)).isDirectory()) continue;
       for (const c of readdirSync(join(evals, s))) {

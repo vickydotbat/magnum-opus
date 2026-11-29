@@ -1,4 +1,6 @@
-// Runs the magnum-opus eval suite: scripts/eval [claude plugin eval options].
+// Runs a plugin's eval suite:
+// scripts/eval [--plugin <name>] [claude plugin eval options].
+// The plugin is magnum-opus unless --plugin names another under plugins/.
 // claude plugin eval builds its run folder under TMPDIR, and on Linux it also
 // denies writes to /tmp, /var/tmp, /dev/shm and /run/shm, so a run under one of
 // them can write nowhere. The sandbox also needs a short path for its sockets.
@@ -6,6 +8,7 @@
 import { spawn } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   lstatSync,
   mkdtempSync,
   readdirSync,
@@ -62,8 +65,19 @@ if (!base) {
   );
   process.exit(2);
 }
-const tmp = mkdtempSync(join(base, "mo-eval."));
 const args = process.argv.slice(2);
+let plugin = "magnum-opus";
+const at = args.indexOf("--plugin");
+if (at !== -1) {
+  plugin = args[at + 1] ?? "";
+  args.splice(at, 2);
+}
+const target = join(root, "plugins", plugin);
+if (!/^[a-z0-9-]+$/.test(plugin) || !existsSync(join(target, "evals"))) {
+  console.error(`scripts/eval: no plugin with evals is named '${plugin}'.`);
+  process.exit(2);
+}
+const tmp = mkdtempSync(join(base, "mo-eval."));
 const keep = args.includes("--keep-temp");
 if (keep) console.error(`Keeping the run folders in ${tmp}`);
 
@@ -79,7 +93,7 @@ function cleanup(): void {
 
 const child = spawn(
   "claude",
-  ["plugin", "eval", join(root, "plugins", "magnum-opus"), ...args],
+  ["plugin", "eval", target, ...args],
   { stdio: "inherit", env: { ...process.env, TMPDIR: tmp } },
 );
 for (const sig of ["SIGHUP", "SIGINT", "SIGTERM"] as const) {
