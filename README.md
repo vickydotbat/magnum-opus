@@ -6,7 +6,7 @@
 
 One flow for building software with a coding agent, from the first idea to a green pull request. You read about fifteen lines. The agent does the rest.
 
-**Only the first step runs so far.** `distill` turns a note into a plan. The rest of the flow is still being built. To try it, type this in Claude Code:
+**The first two steps run so far.** `distill` turns a note into a plan, and `transmute`, the build step, builds it one slice at a time. Review and finish are still being built. To try it, type this in Claude Code:
 
 ```text
 /plugin install magnum-opus --marketplace vickydotbat/magnum-opus
@@ -54,7 +54,7 @@ You don't need a tracker for any of this. Git already had the drawer.
 | `assay`     | Review | Sends reviewers to break the branch before anyone else does.                                                                         |
 | `seal`      | Finish | Writes a short pull request body and opens the pull request. It squashes the branch first only when the forge can't squash on merge. |
 
-Only `distill` exists so far. The other three come next.
+`distill` and `transmute` exist so far. The other two come next.
 
 ## Hermetic, the second plugin
 

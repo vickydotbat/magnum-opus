@@ -41,6 +41,10 @@ One title form per kind:
 - `Plan: <purpose>`, the branch's first commit, with no file changes. Its body lists the slices and the flags.
 - `Slice <n> of <total>: <what a user can watch work>`, one per slice, with its tests.
 - `Pivot: <what changed in the plan>`, with a decision record when a flag changed.
+- `Fix: <what broke>`, for a bug fixed outside a slice.
+
+A plan branch is one whose first commit past the default branch is a `Plan:` commit, so the plan step commits it first. On a plan branch, the commit-msg hook that the build step installs refuses any other title, except the ones git writes itself (merges, fixups, reverts).
+  Proven by: scripts/commit-title.test.ts
 
 Push after each commit. Never squash by hand on a forge that squash-merges, as this repo's does: the squash commit's message is the pull request's title and body. Only on a forge that can't squash on merge does `seal`, the finish step, squash the branch first and push it with `git push --force-with-lease=<branch>:<remote sha>`.
 
