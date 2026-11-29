@@ -10,7 +10,11 @@ try {
   const event = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
     cwd?: string;
   };
-  sweep(event.cwd ?? process.cwd(), { fetch: true });
+  // The hook has 30 s; the sweep stops by 25 s.
+  sweep(event.cwd ?? process.cwd(), {
+    fetch: true,
+    deadline: Date.now() + 25000,
+  });
 } catch {
   // fail open: a broken sweep never blocks the session
 }

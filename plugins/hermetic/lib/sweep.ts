@@ -15,11 +15,15 @@ import process from "node:process";
 
 export const FOLDER = ".worktrees";
 
+// The time the running sweep stops by; each git call ends by then, and a call
+// cut short counts as a no, so a late worktree stays.
+let until = Infinity;
+
 function git(cwd: string, args: string[], timeout = 5000) {
   const r = spawnSync("git", ["--no-optional-locks", ...args], {
     cwd,
     encoding: "utf8",
-    timeout,
+    timeout: Math.max(1, Math.min(timeout, until - Date.now())),
     stdio: ["ignore", "pipe", "pipe"],
     env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
   });
@@ -90,6 +94,20 @@ function idle(path: string): boolean {
   return last > 0 && Date.now() - last > IDLE_MS;
 }
 
+// Its commits are in the base, or it changed a file since it left the base.
+// So a squash-merged branch counts, and a plan of empty commits never does.
+function changed(top: string, baseRef: string, tip: string): boolean {
+  if (git(top, ["merge-base", "--is-ancestor", tip, baseRef]).ok) return true;
+  const fork = git(top, ["merge-base", baseRef, tip]);
+  if (!fork.ok) return false;
+  const diff = spawnSync(
+    "git",
+    ["--no-optional-locks", "diff", "--quiet", fork.out, tip],
+    { cwd: top, timeout: Math.max(1, until - Date.now()), stdio: "ignore" },
+  );
+  return diff.status === 1;
+}
+
 function landed(top: string, baseRef: string, tip: string): boolean {
   const merged = git(top, ["merge-tree", "--write-tree", baseRef, tip]);
   if (!merged.ok) return false;
@@ -109,7 +127,19 @@ const inside = (dir: string, path: string) =>
 
 export type Swept = { removed: string[] };
 
-export function sweep(cwd: string, opts: { fetch: boolean }): Swept {
+export function sweep(
+  cwd: string,
+  opts: { fetch: boolean; deadline: number },
+): Swept {
+  until = opts.deadline;
+  try {
+    return sweepUntil(cwd, opts.fetch);
+  } finally {
+    until = Infinity;
+  }
+}
+
+function sweepUntil(cwd: string, fetch: boolean): Swept {
   const removed: string[] = [];
   const trees = list(cwd);
   const main = trees[0];
@@ -118,15 +148,17 @@ export function sweep(cwd: string, opts: { fetch: boolean }): Swept {
   const folder = join(top, FOLDER);
   const ours = trees.slice(1).filter((t) => t.path.startsWith(folder + sep));
   if (!ours.length) return { removed };
-  if (opts.fetch && git(top, ["remote"]).out.split("\n").includes("origin")) {
+  if (fetch && git(top, ["remote"]).out.split("\n").includes("origin")) {
     git(top, ["fetch", "--prune", "--quiet", "origin"], 15000); // offline: judge by the refs there are
   }
   const baseRef = base(top);
   if (!baseRef) return { removed };
   const here = real(cwd);
   for (const t of ours) {
+    if (Date.now() >= until) break;
     if (t.locked || !t.branch || inside(here, real(t.path))) continue;
     if (!ownCommit(top, t.branch) || !idle(t.path)) continue;
+    if (!changed(top, baseRef, t.head)) continue;
     if (!landed(top, baseRef, t.head)) continue;
     const status = git(t.path, [
       "status",
@@ -135,7 +167,20 @@ export function sweep(cwd: string, opts: { fetch: boolean }): Swept {
       "--ignored",
     ]);
     if (!status.ok || status.out !== "") continue;
-    if (!git(top, ["worktree", "remove", t.path]).ok) continue;
+    // status hides a file marked assume-unchanged (a lowercase tag) or
+    // skip-worktree (S), and an edit in it would go with the folder.
+    const flags = git(t.path, ["ls-files", "-v"]);
+    if (!flags.ok || /^([a-z]|S) /m.test(flags.out)) continue;
+    if (until - Date.now() < 1000) break;
+    const gone = spawnSync("git", ["worktree", "remove", t.path], {
+      cwd: top,
+      timeout: Math.min(10000, until - Date.now()),
+      stdio: "ignore",
+    });
+    if (gone.status !== 0) {
+      git(top, ["worktree", "prune"]); // a removal cut short leaves no stale entry
+      continue;
+    }
     removed.push(t.path);
     // A nested branch name, such as feat/x, leaves feat/ behind.
     for (let d = dirname(t.path); d.startsWith(folder + sep); d = dirname(d)) {

@@ -16,6 +16,7 @@ import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { sweep } from "../plugins/hermetic/lib/sweep.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const plugin = join(root, "plugins", "hermetic");
@@ -335,3 +336,50 @@ test("a merged worktree someone worked in within the hour stays", () => {
   sessionStart(r.dir);
   assert.ok(!listed(r, wt), "an hour and a half later, it goes");
 });
+
+test("a parked plan, whose commits change no file, keeps its worktree", () => {
+  const r = repo();
+  const wt = join(r.dir, ".worktrees", "plan");
+  ok(r.dir, "worktree", "add", "-q", "-b", "plan", wt, "origin/main");
+  ok(wt, "commit", "-q", "--allow-empty", "-m", "Plan: something");
+  ok(wt, "push", "-q", "-u", "origin", "plan");
+  age(wt);
+  sessionStart(r.dir);
+  assert.ok(listed(r, wt));
+});
+
+test("past its deadline, the sweep removes nothing more", () => {
+  const r = repo();
+  const wt = worktree(r, "fix");
+  squashMerge(r, "fix");
+  ok(r.dir, "fetch", "-q", "--prune", "origin");
+  const before = process.env.GIT_CONFIG_GLOBAL;
+  process.env.GIT_CONFIG_GLOBAL = emptyConfig;
+  try {
+    assert.deepEqual(
+      sweep(r.dir, { fetch: false, deadline: Date.now() - 1 }).removed,
+      [],
+    );
+    assert.ok(listed(r, wt));
+    assert.deepEqual(
+      sweep(r.dir, { fetch: false, deadline: Date.now() + 20000 }).removed,
+      [wt],
+    );
+  } finally {
+    if (before === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = before;
+  }
+});
+
+for (const flag of ["--assume-unchanged", "--skip-worktree"]) {
+  test(`a merged worktree with an edit hidden by ${flag} stays`, () => {
+    const r = repo();
+    const wt = worktree(r, "fix");
+    squashMerge(r, "fix");
+    ok(wt, "update-index", flag, "fix.txt");
+    writeFileSync(join(wt, "fix.txt"), "unsaved\n");
+    age(wt);
+    sessionStart(r.dir);
+    assert.ok(listed(r, wt));
+  });
+}

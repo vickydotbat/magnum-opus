@@ -552,7 +552,7 @@ function rewrite(
     };
   }
   exclude(top);
-  sweep(top, { fetch: false }); // worktrees whose work has landed go first
+  sweep(top, { fetch: false, deadline: Date.now() + 2000 }); // worktrees whose work has landed go first
   const add = ["git", "-C", top, "worktree", "add", "--quiet"];
   if (ask.kind === "new") {
     if (ask.track) add.push(ask.track);
