@@ -6,7 +6,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -119,7 +118,7 @@ test("a slice numbered past its total, or a form with no words, is refused", () 
   }
 });
 
-test("git's own titles pass: merges, fixups, squashes, amends and reverts", () => {
+test("git's own titles pass: merges, fixups, squashes, amends, reverts and reapplies", () => {
   const w = planRepo();
   for (
     const t of [
@@ -128,6 +127,8 @@ test("git's own titles pass: merges, fixups, squashes, amends and reverts", () =
       "squash! Plan: something a user sees",
       "amend! Plan: something a user sees",
       'Revert "Fix: empty input crashes the parser"',
+      'Reapply "Fix: empty input crashes the parser"',
+      "Squashed commit of the following:",
     ]
   ) {
     assert.equal(commit(w, t).status, 0, t);
@@ -226,20 +227,65 @@ test("a hooksPath only the shell sets, as a sandbox does, still gets the hook, a
 
 test("a hooks folder this shell cannot write leaves the check off, with the command to put it in", () => {
   const w = repo();
+  // A file where the folder goes stops every writer, root included, as a
+  // read-only mount does; a chmod would not stop root.
   const hooks = join(w, ".git", "hooks");
-  chmodSync(hooks, 0o555);
-  try {
-    const r = install(w);
-    assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stdout, /off/);
-    assert.match(
-      r.stdout,
-      /commit-title\.ts' 'install'|commit-title\.ts' install/,
-    );
-    assert.equal(existsSync(join(hooks, "commit-msg")), false);
-  } finally {
-    chmodSync(hooks, 0o755);
-  }
+  rmSync(hooks, { recursive: true, force: true });
+  writeFileSync(hooks, "");
+  const r = install(w);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /off/);
+  assert.match(
+    r.stdout,
+    /commit-title\.ts' 'install'|commit-title\.ts' install/,
+  );
+  assert.equal(readFileSync(hooks, "utf8"), "");
+});
+
+test("a hooksPath the shell sets does not hide one the repo sets: nothing is written", () => {
+  const w = repo();
+  git(w, "config", "core.hooksPath", "elsewhere");
+  const r = spawnSync(runTs, [script, "install"], {
+    cwd: w,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "core.hooksPath",
+      GIT_CONFIG_VALUE_0: "/dev/null",
+    },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /off/);
+  assert.equal(existsSync(join(w, ".git", "hooks", "commit-msg")), false);
+});
+
+test("a merged-in branch with older commits does not hide the Plan commit", () => {
+  const w = planRepo();
+  git(w, "switch", "-q", "-c", "side", "trunk");
+  const old = spawnSync(
+    "git",
+    ["commit", "-q", "--allow-empty", "-m", "old side work"],
+    {
+      cwd: w,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_AUTHOR_NAME: "t",
+        GIT_AUTHOR_EMAIL: "t@example.invalid",
+        GIT_COMMITTER_NAME: "t",
+        GIT_COMMITTER_EMAIL: "t@example.invalid",
+        GIT_AUTHOR_DATE: "2001-01-01T00:00:00Z",
+        GIT_COMMITTER_DATE: "2001-01-01T00:00:00Z",
+      },
+    },
+  );
+  assert.equal(old.status, 0, old.stderr);
+  git(w, "switch", "-q", "a-plan");
+  git(w, "merge", "-q", "--no-edit", "--no-ff", "side");
+  assert.notEqual(commit(w, "fixed stuff").status, 0);
 });
 
 test("with no default branch to compare against, install says the check is off and how to turn it on", () => {

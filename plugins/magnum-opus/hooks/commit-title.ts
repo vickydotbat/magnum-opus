@@ -6,7 +6,6 @@
 // install writes the hook only where it is free: no commit-msg hook of the
 // repo's own, and no core.hooksPath in the repo's or the person's config. It
 // changes no git config.
-import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -18,6 +17,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { gitIn } from "../lib/memory.ts";
 
 export const marker = "# magnum-opus commit-title hook";
 
@@ -29,7 +29,8 @@ export const forms = [
 ];
 
 // git writes these titles itself, so they pass on any branch.
-const gitOwn = /^(Merge |(fixup|squash|amend)! |Revert ")/;
+const gitOwn =
+  /^(Merge |(fixup|squash|amend)! |Revert "|Reapply "|Squashed commit of the following:)/;
 
 // The title is the first line that is neither blank nor a comment.
 export function titleOf(message: string): string {
@@ -47,16 +48,20 @@ export function titleOk(title: string): boolean {
   return m !== null && Number(m[1]) <= Number(m[2]);
 }
 
+const run = gitIn(process.cwd());
 const git = (...a: string[]) => {
-  const r = spawnSync("git", a, { encoding: "utf8" });
-  return r.status === 0 ? r.stdout.trim() : null;
+  const r = run(...a);
+  return r.status === 0 ? r.out.trim() : null;
 };
 
-// The first commit past the default branch, read from the remote's HEAD.
+// The branch's own first commit past the default branch, read from the
+// remote's HEAD. First parents only, so a merged-in branch's older commits
+// never stand in for it.
 export function onPlanBranch(): boolean {
   const base = git("symbolic-ref", "--short", "refs/remotes/origin/HEAD");
   if (!base) return false;
-  const first = git("rev-list", "--reverse", base + "..HEAD")?.split("\n")[0];
+  const first = git("rev-list", "--first-parent", "--reverse", base + "..HEAD")
+    ?.split("\n")[0];
   if (!first) return false;
   return git("log", "-1", "--format=%s", first)?.startsWith("Plan: ") ?? false;
 }
@@ -92,9 +97,15 @@ exit 0
 function install(): number {
   // A hooksPath from git's command line, as a sandboxed shell sets, belongs to
   // that shell, not the repo: the hook still goes in, for every other shell.
-  const scoped = git("config", "--show-scope", "--get", "core.hooksPath");
-  const shellOnly = scoped?.startsWith("command\t") ?? false;
-  if (scoped && !shellOnly) {
+  // Every value is read, since the command line's would hide the repo's own.
+  // Exit 1 means none is set; any other failure is read as hooks of its own.
+  const r = run("config", "--show-scope", "--get-all", "core.hooksPath");
+  const scopes = r.status === 0
+    ? r.out.trim().split("\n").map((l) => l.split("\t")[0])
+    : [];
+  const shellOnly = scopes.length > 0 &&
+    scopes.every((s) => s === "command");
+  if ((r.status !== 0 && r.status !== 1) || (scopes.length && !shellOnly)) {
     console.log(
       "commit-title: the title check is off, since core.hooksPath gives this repo its own hooks.",
     );
