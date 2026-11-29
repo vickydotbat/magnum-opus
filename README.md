@@ -64,10 +64,10 @@ A second plugin, `hermetic`, keeps each agent's work apart, so agents working in
 /plugin install hermetic --marketplace vickydotbat/magnum-opus
 ```
 
-- **A branch is a worktree.** When an agent starts or switches a branch in the main checkout, hermetic makes a worktree under `.worktrees/<name>` instead, moves the agent into it, and tells it so. The main checkout stays on the branch you left it on; only you switch it.
-- **Worktrees clean up after themselves.** When a session starts, hermetic removes each worktree whose branch has landed in the default branch, a squash merge included. It keeps the branch, and keeps any worktree that holds uncommitted, untracked or ignored files, has no commit of its own, is locked, or was worked in within the last hour.
+- **A branch is a worktree.** When an agent starts or switches a branch in the main checkout, hermetic makes a worktree under `.worktrees/<name>` instead, moves the agent into it, and tells it so. It adds `.worktrees/` to the repo's local exclude file, so the folder never shows in `git status`. The main checkout stays on the branch you left it on; only you switch it.
+- **Worktrees clean up after themselves.** When a session starts, hermetic removes each worktree whose branch has landed in the default branch, a squash merge included. It keeps the branch, and keeps any worktree that holds uncommitted, untracked or ignored files, has no commit that changes a file, is locked, or was worked in within the last hour. It sweeps again, without fetching, each time it makes a new worktree.
 
-This part needs no Nix. Later, hermetic will run each piece of work in a sealed box that holds only what the project declares and lets nothing private out. That part will need Nix, and it will be how this repo proves a change works everywhere.
+It does not work yet with Claude Code's sandbox on, which keeps the agent from writing to `.git/worktrees/`. This part needs no Nix. Later, hermetic will run each piece of work in a sealed box that holds only what the project declares and lets nothing private out. That part will need Nix, and it will be how this repo proves a change works everywhere.
 
 ## What you won't find
 

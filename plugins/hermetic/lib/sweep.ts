@@ -174,13 +174,10 @@ function sweepUntil(cwd: string, fetch: boolean): Swept {
     if (until - Date.now() < 1000) break;
     const gone = spawnSync("git", ["worktree", "remove", t.path], {
       cwd: top,
-      timeout: Math.min(10000, until - Date.now()),
+      timeout: Math.max(1, Math.min(10000, until - Date.now())),
       stdio: "ignore",
     });
-    if (gone.status !== 0) {
-      git(top, ["worktree", "prune"]); // a removal cut short leaves no stale entry
-      continue;
-    }
+    if (gone.status !== 0) continue;
     removed.push(t.path);
     // A nested branch name, such as feat/x, leaves feat/ behind.
     for (let d = dirname(t.path); d.startsWith(folder + sep); d = dirname(d)) {

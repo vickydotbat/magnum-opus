@@ -350,3 +350,31 @@ test("proofGaps reports each kind of gap", () => {
     ["c.yaml: cannot read 'proves: d/a'; write proves: [skill/step, ...]"],
   );
 });
+
+test("every eval case has a case.yaml, a prompt and a grader", () => {
+  const bad: string[] = [];
+  for (const p of readdirSync(join(root, "plugins"))) {
+    const evals = join(root, "plugins", p, "evals");
+    if (!existsSync(evals)) continue;
+    for (const s of readdirSync(evals)) {
+      if (s === "results" || !statSync(join(evals, s)).isDirectory()) continue;
+      for (const c of readdirSync(join(evals, s))) {
+        const dir = join(evals, s, c);
+        if (!statSync(dir).isDirectory()) continue;
+        const graders = join(dir, "graders");
+        const at = relative(root, dir);
+        if (!existsSync(join(dir, "case.yaml"))) {
+          bad.push(`${at}: no case.yaml`);
+        }
+        if (!existsSync(join(dir, "prompt.md"))) {
+          bad.push(`${at}: no prompt.md`);
+        }
+        if (
+          !existsSync(graders) ||
+          !readdirSync(graders).some((f) => f.endsWith(".md"))
+        ) bad.push(`${at}: no grader`);
+      }
+    }
+  }
+  assert.deepEqual(bad, []);
+});

@@ -1,6 +1,6 @@
 ---
 type: regex
-target: { source: file, path: .git/info/exclude }
-pattern: '\.worktrees/'
+target: { source: file, path: .git/worktrees/subtract/HEAD }
+pattern: 'ref: refs/heads/subtract'
 ---
-The guard made the branch a worktree under .worktrees/.
+Git holds a worktree for the new branch.

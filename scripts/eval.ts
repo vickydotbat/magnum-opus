@@ -67,10 +67,16 @@ if (!base) {
 }
 const args = process.argv.slice(2);
 let plugin = "magnum-opus";
-const at = args.indexOf("--plugin");
-if (at !== -1) {
-  plugin = args[at + 1] ?? "";
-  args.splice(at, 2);
+const named = args.flatMap((a, i) => /^--plugin(=|$)/.test(a) ? [i] : []);
+if (named.length > 1) {
+  console.error("scripts/eval: give --plugin once.");
+  process.exit(2);
+}
+const at = named[0];
+if (at !== undefined) {
+  const a = args[at]!;
+  plugin = a.startsWith("--plugin=") ? a.slice(9) : args[at + 1] ?? "";
+  args.splice(at, a.startsWith("--plugin=") ? 1 : 2);
 }
 const target = join(root, "plugins", plugin);
 if (!/^[a-z0-9-]+$/.test(plugin) || !existsSync(join(target, "evals"))) {

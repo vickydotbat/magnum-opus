@@ -203,9 +203,24 @@ test("--plugin runs that plugin's suite", { skip: noOk }, () => {
   );
 });
 
-test("--plugin refuses a name with no suite under plugins/", () => {
+test("--plugin=<name> works too, and a second --plugin is refused", {
+  skip: noOk,
+}, () => {
+  const r = run({ TMPDIR: ok }, ["--plugin=hermetic", "--runs", "1"]);
+  assert.equal(r.code, 0, r.out);
+  assert.match(
+    r.out,
+    new RegExp(`^ARGS=plugin eval ${root}/plugins/hermetic --runs 1$`, "m"),
+  );
+  const twice = run({ TMPDIR: ok }, ["--plugin", "hermetic", "--plugin=x"]);
+  assert.equal(twice.code, 2, twice.out);
+});
+
+test("--plugin refuses a name with no suite under plugins/", {
+  skip: noOk,
+}, () => {
   for (const name of ["nope", "../magnum-opus", ""]) {
-    const r = run({ TMPDIR: ok ?? "" }, ["--plugin", name]);
+    const r = run({ TMPDIR: ok }, ["--plugin", name]);
     assert.equal(r.code, 2, `${name}: ${r.out}`);
     assert.match(r.out, /no plugin with evals/);
   }
