@@ -1,6 +1,6 @@
 # magnum-opus
 
-<p align="center"><img src="assets/logo.svg" width="160" alt="A gear in four colours: black, white, gold and red"></p>
+<p align="center"><img src="plugins/magnum-opus/assets/logo.svg" width="160" alt="A gear in four colours: black, white, gold and red"></p>
 
 > The Great Work. Turn lead to gold, and burn away the rest.
 
@@ -10,6 +10,12 @@ One flow for building software with a coding agent, from the first idea to a gre
 
 ```text
 /plugin install magnum-opus --marketplace vickydotbat/magnum-opus
+```
+
+Or in Antigravity:
+
+```text
+agy plugin install https://github.com/vickydotbat/magnum-opus/tree/main/plugins/magnum-opus
 ```
 
 The flow it replaces is [vicky-skills](https://github.com/vickydotbat/vicky-skills), version 1, which still covers the steps after the plan.
