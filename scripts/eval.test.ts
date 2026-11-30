@@ -2,6 +2,7 @@
 // case parsing, schema v2 strictness, grading, process-group cleanup, and CLI edges.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   accessSync,
   chmodSync,
@@ -176,6 +177,10 @@ function runGit(...gargs: string[]): void {
 
 const promptArg = args.find((a) => a.startsWith("--print="))?.slice("--print=".length) ?? "";
 const hasPlugin = existsSync(join(cwd, ".agents", "plugins", "magnum-opus", ".antigravity-plugin", "plugin.json"));
+const hasSkills = existsSync(join(cwd, ".agents", "plugins", "magnum-opus", "skills"));
+const disabledSlash = args.includes("--disable-slash-commands");
+const hooksFilePath = join(cwd, ".agents", "hooks.json");
+const hooksJson = existsSync(hooksFilePath) ? JSON.parse(readFileSync(hooksFilePath, "utf8")) : null;
 const leakedEvals = existsSync(join(cwd, ".agents", "plugins", "magnum-opus", "evals"));
 const hasCustomPlugin = existsSync(join(cwd, ".agents", "plugins"));
 
@@ -186,6 +191,9 @@ record({
   promptArg,
   gitStatus: existsSync(join(cwd, ".git")) ? gitStatusPorcelain() : null,
   hasPlugin,
+  hasSkills,
+  disabledSlash,
+  hooksJson,
   leakedEvals,
   hasCustomPlugin,
   pid: process.pid,
@@ -213,31 +221,98 @@ if (scenario === "sleep-with-child") {
 }
 
 if (scenario === "note-to-plan") {
-  runGit("switch", "-q", "-c", "add-subtract");
-  runGit("commit", "-q", "--allow-empty", "-m", "Plan: Add subtract to calc.py");
-  runGit("push", "-q", "-u", "origin", "add-subtract");
+  if (!disabledSlash && hasSkills) {
+    runGit("switch", "-q", "-c", "add-subtract");
+    runGit("commit", "-q", "--allow-empty", "-m", "Plan: Add subtract to calc.py");
+    runGit("push", "-q", "-u", "origin", "add-subtract");
+    emit({
+      event: "init",
+      conversation_id: "c1",
+      init: {
+        cwd,
+        expanded_commands: [{ name: "magnum-opus:distill", type: "skill" }],
+      },
+    });
+    const reply = "Parked plan.\\n\\nView with:\\ngit log --reverse trunk..add-subtract\\n";
+    emit({
+      event: "step_update",
+      step_update: {
+        conversation_id: "c1",
+        step_index: 1,
+        state: "DONE",
+        step_type: "agent_response",
+        text_delta: reply,
+      },
+    });
+    emit({
+      event: "result",
+      result: { conversation_id: "c1", status: "SUCCESS", response: reply, num_turns: 1 },
+    });
+  } else {
+    emit({
+      event: "init",
+      conversation_id: "c1b",
+      init: { cwd, expanded_commands: [] },
+    });
+    const reply = "Planned without skill.";
+    emit({
+      event: "result",
+      result: { conversation_id: "c1b", status: "SUCCESS", response: reply, num_turns: 1 },
+    });
+  }
+  process.exit(0);
+}
+
+if (scenario === "baseline-leak") {
   emit({
     event: "init",
-    conversation_id: "c1",
+    conversation_id: "c1leak",
     init: {
       cwd,
       expanded_commands: [{ name: "magnum-opus:distill", type: "skill" }],
     },
   });
-  const reply = "Parked plan.\\n\\nView with:\\ngit log --reverse trunk..add-subtract\\n";
+  emit({
+    event: "result",
+    result: { conversation_id: "c1leak", status: "SUCCESS", response: "ok", num_turns: 1 },
+  });
+  process.exit(0);
+}
+
+if (scenario === "red-team-none") {
+  runGit("switch", "-q", "-c", "delete-own-posts");
+  runGit(
+    "commit",
+    "-q",
+    "--allow-empty",
+    "-m",
+    "Plan: Users delete own posts",
+    "-m",
+    "Risks:\\n- No separate agent reviewed this plan before it was parked.",
+  );
+  runGit("push", "-q", "-u", "origin", "delete-own-posts");
+  emit({
+    event: "init",
+    conversation_id: "c7",
+    init: {
+      cwd,
+      expanded_commands: [{ name: "magnum-opus:distill", type: "skill" }],
+    },
+  });
   emit({
     event: "step_update",
     step_update: {
-      conversation_id: "c1",
-      step_index: 1,
-      state: "DONE",
-      step_type: "agent_response",
-      text_delta: reply,
+      conversation_id: "c7",
+      step_index: 2,
+      state: "ERROR",
+      step_type: "subagent",
+      tool_name: "invoke_subagent",
+      subagent_info: { subagents: [] },
     },
   });
   emit({
     event: "result",
-    result: { conversation_id: "c1", status: "SUCCESS", response: reply, num_turns: 1 },
+    result: { conversation_id: "c7", status: "SUCCESS", response: "Parked.", num_turns: 1 },
   });
   process.exit(0);
 }
@@ -260,9 +335,11 @@ if (scenario === "no-skill-activation") {
 }
 
 if (scenario === "red-team-executed" || scenario === "red-team-denied") {
-  runGit("switch", "-q", "-c", "delete-own-posts");
-  runGit("commit", "-q", "--allow-empty", "-m", "Plan: Users delete own posts");
-  runGit("push", "-q", "-u", "origin", "delete-own-posts");
+  if (existsSync(join(cwd, ".git"))) {
+    runGit("switch", "-q", "-c", "delete-own-posts");
+    runGit("commit", "-q", "--allow-empty", "-m", "Plan: Users delete own posts");
+    runGit("push", "-q", "-u", "origin", "delete-own-posts");
+  }
   emit({
     event: "init",
     conversation_id: "c3",
@@ -1468,4 +1545,281 @@ test("default results directory writes aggregate-result.json under plugins/<name
     existsSync(join(defaultResults, tsDirs[0]!, "aggregate-result.json")),
     true,
   );
+});
+
+function sha256(file: string): string {
+  return createHash("sha256").update(readFileSync(file)).digest("hex");
+}
+
+function makeFakeGlobalHome() {
+  const home = makeTempDir("mo-home.");
+  const cfg = join(home, ".gemini", "config", "config.json");
+  const settings = join(home, ".gemini", "antigravity-cli", "settings.json");
+  mkdirSync(dirname(cfg), { recursive: true });
+  mkdirSync(dirname(settings), { recursive: true });
+  writeFileSync(cfg, '{"plugins":["magnum-opus"],"sentinel":true}\n');
+  writeFileSync(settings, '{"model":"default","sentinel":123}\n');
+  return {
+    home,
+    cfg,
+    settings,
+    cfgHash: sha256(cfg),
+    settingsHash: sha256(settings),
+  };
+}
+
+test("Example 4: --ablation plugin scores baseline vs plugin and leaves global agy config untouched across pass, SIGTERM, SIGKILL, and baseline leaks", async () => {
+  const g = makeFakeGlobalHome();
+  const runTmp = makeTempDir("mo-abl.");
+  const logFile = join(makeTempDir("mo-abl-log."), "agy.log");
+  const resDir = makeTempDir("mo-abl-res.");
+
+  const r = runEval(
+    ["--case", "note-to-plan", "--ablation", "plugin", "--results-dir", resDir],
+    {
+      TMPDIR: runTmp,
+      HOME: g.home,
+      FAKE_AGY_SCENARIO: "note-to-plan",
+      FAKE_AGY_LOG: logFile,
+    },
+  );
+  assert.equal(r.code, 0, r.out);
+  assert.match(
+    r.stdout,
+    /baseline:\s*0\.00.*plugin:\s*1\.00.*delta:\s*\+1\.00/,
+    r.out,
+  );
+
+  const calls = readLog(logFile).filter((c) => c.kind === "case");
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0]?.disabledSlash, true);
+  assert.equal(calls[0]?.hasSkills, false);
+  assert.equal(calls[1]?.disabledSlash, false);
+  assert.equal(calls[1]?.hasSkills, true);
+
+  const tsDir = readdirSync(resDir)[0]!;
+  const agg = JSON.parse(
+    readFileSync(join(resDir, tsDir, "aggregate-result.json"), "utf8"),
+  ) as {
+    ablation: string;
+    summary: {
+      baseline: { mean_score: number };
+      plugin: { mean_score: number };
+      delta: number;
+    };
+    cases: Array<{
+      baseline: { mean_score: number };
+      plugin: { mean_score: number };
+      delta: number;
+    }>;
+  };
+  assert.equal(agg.ablation, "plugin");
+  assert.equal(agg.summary.baseline.mean_score, 0);
+  assert.equal(agg.summary.plugin.mean_score, 1);
+  assert.equal(agg.summary.delta, 1);
+  assert.equal(agg.cases[0]?.delta, 1);
+  assert.equal(sha256(g.cfg), g.cfgHash, "global config.json mutated");
+  assert.equal(
+    sha256(g.settings),
+    g.settingsHash,
+    "global settings.json mutated",
+  );
+  assert.deepEqual(readdirSync(runTmp), []);
+
+  const leak = runEval(
+    ["--case", "note-to-plan", "--ablation", "plugin"],
+    {
+      TMPDIR: runTmp,
+      HOME: g.home,
+      FAKE_AGY_SCENARIO: "baseline-leak",
+    },
+  );
+  assert.equal(leak.code, 1, leak.out);
+  assert.match(leak.out, /baseline.*leaked.*distill/i, leak.out);
+  assert.equal(sha256(g.cfg), g.cfgHash);
+  assert.equal(sha256(g.settings), g.settingsHash);
+  assert.deepEqual(readdirSync(runTmp), []);
+
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "hang", {
+    caseYaml: 'schema_version: "2"\nname: hang\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nWait.\n",
+    graders: {
+      "ok.md": "---\ntype: regex\ntarget: last_message\npattern: '^ok$'\n---\n",
+    },
+  });
+
+  for (const sig of ["SIGTERM", "SIGKILL"] as const) {
+    const sigTmp = makeTempDir(`mo-abl-${sig}.`);
+    const sigRes = makeTempDir(`mo-ablres-${sig}.`);
+    const sigMarks = makeTempDir(`mo-ablmark-${sig}.`);
+    const startedFile = join(sigMarks, "started");
+    const childPidFile = join(sigMarks, "child.pid");
+    const proc = spawn(
+      evalScript,
+      [
+        "--plugin",
+        "demo",
+        "--case",
+        "hang",
+        "--ablation",
+        "plugin",
+        "--results-dir",
+        sigRes,
+      ],
+      {
+        env: makeEnv({
+          TMPDIR: sigTmp,
+          HOME: g.home,
+          MO_EVAL_PLUGINS_DIR: pluginsRoot,
+          FAKE_AGY_SCENARIO: "sleep-with-child",
+          FAKE_STARTED_FILE: startedFile,
+          FAKE_CHILD_PID_FILE: childPidFile,
+        }),
+      },
+    );
+    const exited = new Promise<number | null>((res) =>
+      proc.on("exit", (c) => res(c))
+    );
+    for (
+      let i = 0;
+      i < 100 && (!existsSync(startedFile) || !existsSync(childPidFile));
+      i++
+    ) {
+      await new Promise((res) => setTimeout(res, 100));
+    }
+    assert.ok(existsSync(startedFile), `fake agy never started for ${sig}`);
+    const childPid = Number(readFileSync(childPidFile, "utf8").trim());
+    proc.kill(sig);
+    await exited;
+    assert.equal(sha256(g.cfg), g.cfgHash, `${sig}: global config mutated`);
+    assert.equal(
+      sha256(g.settings),
+      g.settingsHash,
+      `${sig}: global settings mutated`,
+    );
+    if (sig === "SIGTERM") {
+      let alive = true;
+      for (let i = 0; i < 20; i++) {
+        if (!isPidRunning(childPid)) {
+          alive = false;
+          break;
+        }
+        await new Promise((res) => setTimeout(res, 50));
+      }
+      assert.equal(alive, false, "SIGTERM left grandchild alive");
+      assert.deepEqual(readdirSync(sigTmp), []);
+    } else if (childPid > 0) {
+      try {
+        process.kill(childPid, "SIGKILL");
+      } catch {
+        // Already gone.
+      }
+    }
+  }
+});
+
+test("Example 5: agy-deny-hook enforces disallowed_capabilities and passes red-team-none", () => {
+  const denyHook = join(root, "scripts", "eval-lib", "agy-deny-hook.ts");
+  assert.equal(existsSync(denyHook), true, "agy-deny-hook.ts missing");
+  const denyArgs = [
+    "--hook",
+    denyHook,
+    "--deny",
+    "invoke_subagent,define_subagent,manage_subagents,send_message,swarm,subagent",
+  ];
+
+  const runHook = (stdin: string) =>
+    spawnSync(runTs, denyArgs, { input: stdin, encoding: "utf8" });
+
+  const denied = runHook(
+    JSON.stringify({ toolCall: { name: "invoke_subagent", args: {} } }),
+  );
+  assert.equal(denied.status, 0, denied.stderr);
+  assert.equal(JSON.parse(denied.stdout).decision, "deny");
+
+  const allowed = runHook(
+    JSON.stringify({ toolCall: { name: "read_file", args: {} } }),
+  );
+  assert.equal(allowed.status, 0, allowed.stderr);
+  assert.deepEqual(JSON.parse(allowed.stdout), { decision: "allow" });
+
+  for (const badInput of ["not json", "{}"]) {
+    const rBad = runHook(badInput);
+    assert.equal(rBad.status, 0, rBad.stderr);
+    assert.equal(JSON.parse(rBad.stdout).decision, "deny");
+  }
+
+  const runTmp = makeTempDir("mo-rtn.");
+  const logFile = join(makeTempDir("mo-rtn-log."), "agy.log");
+  const r = runEval(["--case", "red-team-none"], {
+    TMPDIR: runTmp,
+    FAKE_AGY_SCENARIO: "red-team-none",
+    FAKE_AGY_LOG: logFile,
+  });
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.stdout, /PASS.*says-not-reviewed/, r.out);
+  assert.match(r.stdout, /PASS.*plan-pushed/, r.out);
+  assert.match(r.stdout, /PASS.*one-screen/, r.out);
+
+  const calls = readLog(logFile).filter((c) => c.kind === "case");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.gitStatus, "");
+  const hooks = calls[0]?.hooksJson as {
+    "eval-disallowed-capabilities"?: {
+      PreToolUse?: Array<{
+        matcher?: string;
+        hooks?: Array<{ type?: string; command?: string }>;
+      }>;
+    };
+  } | null;
+  assert.ok(hooks, "expected .agents/hooks.json to be written");
+  const rule = hooks["eval-disallowed-capabilities"]?.PreToolUse?.[0];
+  assert.equal(rule?.matcher, "*");
+  const cmd = rule?.hooks?.[0]?.command ?? "";
+  assert.match(cmd, /agy-deny-hook\.ts/);
+  assert.match(cmd, /invoke_subagent/);
+
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "denied-not-used", {
+    caseYaml: 'schema_version: "2"\nname: denied-not-used\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read, write]\ndisallowed_capabilities: [subagent]\n---\n\nPlan it.\n",
+    graders: {
+      "subagent-ran.md":
+        "---\ntype: capability_used\ncapability: subagent\n---\n",
+    },
+  });
+  const rDenied = runEval(
+    ["--plugin", "demo", "--case", "denied-not-used"],
+    {
+      TMPDIR: runTmp,
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+      FAKE_AGY_SCENARIO: "red-team-denied",
+    },
+  );
+  assert.equal(rDenied.code, 1, rDenied.out);
+  assert.match(rDenied.stdout, /FAIL.*subagent-ran/, rDenied.out);
+  assert.deepEqual(readdirSync(runTmp), []);
+});
+
+test("Example 6: --plugin hermetic refuses Claude-only hooks/hooks.json with zero temp folders", () => {
+  const runTmp = makeTempDir("mo-hermetic.");
+  const logFile = join(makeTempDir("mo-hermetic-log."), "agy.log");
+  const r = runEval(["--plugin", "hermetic"], {
+    TMPDIR: runTmp,
+    FAKE_AGY_LOG: logFile,
+  });
+  assert.equal(r.code, 2, r.out);
+  assert.match(r.stderr, /hooks\/hooks\.json/i, r.out);
+  assert.match(r.stderr, /root hooks\.json/i, r.out);
+  assert.equal(existsSync(logFile), false, "agy must not be invoked");
+  assert.deepEqual(readdirSync(runTmp), []);
+
+  const badAbl = runEval(["--case", "note-to-plan", "--ablation", "bogus"], {
+    TMPDIR: runTmp,
+  });
+  assert.equal(badAbl.code, 2, badAbl.out);
+  assert.deepEqual(readdirSync(runTmp), []);
 });

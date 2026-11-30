@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import type { HarnessAdapter } from "./adapter.ts";
+import type { HarnessAdapter, PluginMode } from "./adapter.ts";
 import { agyAdapter } from "./agy-adapter.ts";
 import { discoverCases, type EvalCase, loadCase } from "./case.ts";
 import { gradeCaseRun, type GraderResult } from "./graders.ts";
@@ -29,6 +29,7 @@ export type CliOptions = {
   judgeModel?: string;
   judgeCmd?: string;
   judgeConcurrency: number;
+  ablation: "plugin" | "none";
   resultsDir?: string;
   keepTemp: boolean;
   help: boolean;
@@ -62,6 +63,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
   let judgeModel: string | undefined;
   let judgeCmd: string | undefined;
   let judgeConcurrency = 3;
+  let ablation: "plugin" | "none" = "none";
   let resultsDir: string | undefined;
   let keepTemp = false;
   let help = false;
@@ -132,6 +134,15 @@ export function parseCliArgs(argv: string[]): CliOptions {
       }
       judgeConcurrency = n;
       i = res.nextIdx;
+    } else if (arg === "--ablation" || arg.startsWith("--ablation=")) {
+      const res = takeArgValue(argv, i, "--ablation");
+      if (res.value !== "plugin" && res.value !== "none") {
+        throw new Error(
+          `--ablation must be plugin or none, got '${res.value}'`,
+        );
+      }
+      ablation = res.value;
+      i = res.nextIdx;
     } else if (arg === "--results-dir" || arg.startsWith("--results-dir=")) {
       const res = takeArgValue(argv, i, "--results-dir");
       resultsDir = res.value;
@@ -152,6 +163,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     judgeModel,
     judgeCmd,
     judgeConcurrency,
+    ablation,
     resultsDir,
     keepTemp,
     help,
@@ -201,7 +213,7 @@ function getAdapter(name: string): HarnessAdapter {
 
 function printUsage(): void {
   console.log(
-    "usage: scripts/eval [--plugin <name>] [--case <name>] [--tag <tag>] [--harness agy] [--model <slug>] [--runs <n>] [--judge harness|cmd] [--judge-model <slug>] [--judge-cmd <cmd>] [--judge-concurrency <n>] [--results-dir <dir>] [--keep-temp]",
+    "usage: scripts/eval [--plugin <name>] [--case <name>] [--tag <tag>] [--harness agy] [--model <slug>] [--runs <n>] [--judge harness|cmd] [--judge-model <slug>] [--judge-cmd <cmd>] [--judge-concurrency <n>] [--ablation plugin|none] [--results-dir <dir>] [--keep-temp]",
   );
 }
 
@@ -211,6 +223,7 @@ type RunReport = {
   score: number;
   durationMs: number;
   failure?: string;
+  infraFailure?: boolean;
   graders: GraderResult[];
 };
 
@@ -233,6 +246,7 @@ async function runSingleCase(
   runIndex: number,
   pluginDir: string,
   pluginName: string,
+  pluginMode: PluginMode,
   adapter: HarnessAdapter,
   judge: JudgeAdapter,
   semaphore: Semaphore,
@@ -269,6 +283,7 @@ async function runSingleCase(
           score: 0,
           durationMs: Date.now() - startMs,
           failure: msg,
+          infraFailure: true,
           graders: [],
         };
       }
@@ -279,7 +294,7 @@ async function runSingleCase(
       pluginDir,
       pluginName,
       evalCase,
-      pluginMode: "working-tree",
+      pluginMode,
       model: options.model,
       tracker,
     });
@@ -289,7 +304,7 @@ async function runSingleCase(
       pluginDir,
       pluginName,
       evalCase,
-      pluginMode: "working-tree",
+      pluginMode,
       model: options.model,
       tracker,
     });
@@ -301,6 +316,7 @@ async function runSingleCase(
         score: 0,
         durationMs: Date.now() - startMs,
         failure: `timed out after ${evalCase.timeoutSeconds}s`,
+        infraFailure: true,
         graders: [],
       };
     }
@@ -315,7 +331,23 @@ async function runSingleCase(
       tracker,
     );
 
-    if (
+    if (pluginMode === "disabled") {
+      if (
+        evalCase.skill &&
+        adapter.wasSkillActivated(result, pluginName, evalCase.skill)
+      ) {
+        return {
+          run: runIndex,
+          passed: false,
+          score: 0,
+          durationMs: Date.now() - startMs,
+          failure:
+            `baseline leaked skill '${evalCase.skill}' — global plugin was not disabled`,
+          infraFailure: true,
+          graders,
+        };
+      }
+    } else if (
       evalCase.skill &&
       !adapter.wasSkillActivated(result, pluginName, evalCase.skill)
     ) {
@@ -339,6 +371,7 @@ async function runSingleCase(
         score: 0,
         durationMs: Date.now() - startMs,
         failure: `${adapter.name} failed: ${detail}`,
+        infraFailure: true,
         graders,
       };
     }
@@ -355,6 +388,42 @@ async function runSingleCase(
   } finally {
     tracker.releaseTempDir(workdir);
   }
+}
+
+function summarizeArm(runs: RunReport[]) {
+  const passedCount = runs.filter((r) => r.passed).length;
+  const passRate = runs.length > 0 ? passedCount / runs.length : 0;
+  const meanScore = runs.length > 0
+    ? runs.reduce((s, r) => s + r.score, 0) / runs.length
+    : 0;
+  return {
+    passedCount,
+    passed: runs.length > 0 && passedCount === runs.length,
+    pass_rate: passRate,
+    mean_score: meanScore,
+    runs: runs.map((r) => ({
+      run: r.run,
+      passed: r.passed,
+      score: r.score,
+      duration_ms: r.durationMs,
+      ...(r.failure ? { failure: r.failure } : {}),
+      graders: r.graders,
+    })),
+  };
+}
+
+function printRunDetails(report: RunReport): void {
+  if (report.failure) {
+    console.log(`  FAIL run - ${report.failure}`);
+  }
+  for (const g of report.graders) {
+    const tag = g.skipped ? "SKIP" : g.passed ? "PASS" : "FAIL";
+    console.log(`  ${tag} ${g.name} (${g.type}) - ${g.reason}`);
+  }
+}
+
+function formatDelta(delta: number): string {
+  return `${delta >= 0 ? "+" : ""}${delta.toFixed(2)}`;
 }
 
 function makeTimestampDir(baseDir: string, timestamp: string): string {
@@ -404,6 +473,13 @@ export async function runCli(argv: string[]): Promise<number> {
     return 2;
   }
 
+  try {
+    adapter.checkPluginCompatibility?.(pluginDir, options.plugin);
+  } catch (e) {
+    console.error(`scripts/eval: ${(e as Error).message}`);
+    return 2;
+  }
+
   const evalsDir = join(pluginDir, "evals");
   let allCases: EvalCase[];
   try {
@@ -438,51 +514,86 @@ export async function runCli(argv: string[]): Promise<number> {
   tracker.installSignals();
   const semaphore = new Semaphore(options.judgeConcurrency);
 
-  const caseSummaries = [];
-  let allPassed = true;
-  for (const evalCase of matched) {
-    const runs: RunReport[] = [];
+  const runArm = async (
+    evalCase: EvalCase,
+    label: string,
+    mode: PluginMode,
+  ): Promise<RunReport[]> => {
+    const reports: RunReport[] = [];
     for (let r = 1; r <= options.runs; r++) {
-      console.log(`[${evalCase.name}] run ${r}/${options.runs}`);
+      console.log(`[${evalCase.name}] ${label}run ${r}/${options.runs}`);
       const report = await runSingleCase(
         evalCase,
         r,
         pluginDir,
         options.plugin,
+        mode,
         adapter,
         judge,
         semaphore,
         options,
         tracker,
       );
-      if (report.failure) {
-        console.log(`  FAIL run - ${report.failure}`);
-      }
-      for (const g of report.graders) {
-        const tag = g.skipped ? "SKIP" : g.passed ? "PASS" : "FAIL";
-        console.log(`  ${tag} ${g.name} (${g.type}) - ${g.reason}`);
-      }
-      if (!report.passed) allPassed = false;
-      runs.push(report);
+      printRunDetails(report);
+      reports.push(report);
     }
-    const passedCount = runs.filter((r) => r.passed).length;
-    const passRate = passedCount / runs.length;
-    const meanScore = runs.reduce((s, r) => s + r.score, 0) / runs.length;
-    caseSummaries.push({
-      name: evalCase.name,
-      group: evalCase.group,
-      passed: passedCount === runs.length,
-      pass_rate: passRate,
-      mean_score: meanScore,
-      runs: runs.map((r) => ({
-        run: r.run,
-        passed: r.passed,
-        score: r.score,
-        duration_ms: r.durationMs,
-        ...(r.failure ? { failure: r.failure } : {}),
-        graders: r.graders,
-      })),
-    });
+    return reports;
+  };
+
+  const caseSummaries = [];
+  let allPassed = true;
+  for (const evalCase of matched) {
+    if (options.ablation === "plugin") {
+      const baseReports = await runArm(evalCase, "baseline ", "disabled");
+      const plugReports = await runArm(evalCase, "plugin ", "working-tree");
+      if (baseReports.some((r) => r.infraFailure)) allPassed = false;
+      const baseArm = summarizeArm(baseReports);
+      const plugArm = summarizeArm(plugReports);
+      if (!plugArm.passed) allPassed = false;
+      const delta = plugArm.mean_score - baseArm.mean_score;
+      console.log(
+        `[${evalCase.name}] baseline: ${
+          baseArm.mean_score.toFixed(2)
+        } (${baseArm.passedCount}/${options.runs}) | plugin: ${
+          plugArm.mean_score.toFixed(2)
+        } (${plugArm.passedCount}/${options.runs}) | delta: ${
+          formatDelta(delta)
+        }`,
+      );
+      caseSummaries.push({
+        name: evalCase.name,
+        group: evalCase.group,
+        passed: plugArm.passed,
+        pass_rate: plugArm.pass_rate,
+        mean_score: plugArm.mean_score,
+        delta,
+        baseline: {
+          passed: baseArm.passed,
+          pass_rate: baseArm.pass_rate,
+          mean_score: baseArm.mean_score,
+          runs: baseArm.runs,
+        },
+        plugin: {
+          passed: plugArm.passed,
+          pass_rate: plugArm.pass_rate,
+          mean_score: plugArm.mean_score,
+          runs: plugArm.runs,
+        },
+        runs: plugArm.runs,
+      });
+    } else {
+      const reports = await runArm(evalCase, "", "working-tree");
+      const arm = summarizeArm(reports);
+      if (!arm.passed) allPassed = false;
+      caseSummaries.push({
+        name: evalCase.name,
+        group: evalCase.group,
+        passed: arm.passed,
+        pass_rate: arm.pass_rate,
+        mean_score: arm.mean_score,
+        runs: arm.runs,
+      });
+    }
   }
 
   const timestamp = new Date().toISOString();
@@ -493,6 +604,38 @@ export async function runCli(argv: string[]): Promise<number> {
   const outFile = join(outDir, "aggregate-result.json");
   const totalCases = caseSummaries.length;
   const passedCases = caseSummaries.filter((c) => c.passed).length;
+  const pluginMean = totalCases > 0
+    ? caseSummaries.reduce((s, c) => s + c.mean_score, 0) / totalCases
+    : 0;
+  let ablationSummary: Record<string, unknown> = {};
+  if (options.ablation === "plugin") {
+    const baseCases = caseSummaries.map((c) =>
+      (c as { baseline: { passed: boolean; mean_score: number } }).baseline
+    );
+    const basePassed = baseCases.filter((b) => b.passed).length;
+    const baseMean = totalCases > 0
+      ? baseCases.reduce((s, b) => s + b.mean_score, 0) / totalCases
+      : 0;
+    const suiteDelta = pluginMean - baseMean;
+    console.log(
+      `Ablation: baseline: ${baseMean.toFixed(2)} | plugin: ${
+        pluginMean.toFixed(2)
+      } | delta: ${formatDelta(suiteDelta)}`,
+    );
+    ablationSummary = {
+      baseline: {
+        passed_cases: basePassed,
+        pass_rate: totalCases > 0 ? basePassed / totalCases : 0,
+        mean_score: baseMean,
+      },
+      plugin: {
+        passed_cases: passedCases,
+        pass_rate: totalCases > 0 ? passedCases / totalCases : 0,
+        mean_score: pluginMean,
+      },
+      delta: suiteDelta,
+    };
+  }
   const aggregate = {
     schema_version: "2",
     timestamp,
@@ -506,14 +649,13 @@ export async function runCli(argv: string[]): Promise<number> {
       command: judge.command ?? null,
       concurrency: options.judgeConcurrency,
     },
-    ablation: "none",
+    ablation: options.ablation,
     summary: {
       total_cases: totalCases,
       passed_cases: passedCases,
       pass_rate: totalCases > 0 ? passedCases / totalCases : 0,
-      mean_score: totalCases > 0
-        ? caseSummaries.reduce((s, c) => s + c.mean_score, 0) / totalCases
-        : 0,
+      mean_score: pluginMean,
+      ...ablationSummary,
     },
     cases: caseSummaries,
   };

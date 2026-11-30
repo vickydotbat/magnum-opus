@@ -10,8 +10,9 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
 import type {
   AgentRunResult,
   ExecutedTool,
@@ -24,6 +25,10 @@ import type {
 import type { Capability, EvalCase } from "./case.ts";
 import { parseJudgeVerdict } from "./judge.ts";
 import { spawnManaged } from "./process.ts";
+
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const runTsPath = join(repoRoot, "plugins", "magnum-opus", "lib", "run-ts");
+const denyHookPath = join(repoRoot, "scripts", "eval-lib", "agy-deny-hook.ts");
 
 const JUDGE_JSON_SCHEMA = JSON.stringify({
   type: "object",
@@ -314,6 +319,17 @@ export const agyAdapter: HarnessAdapter = {
   name: "agy",
   defaultJudgeModel: "gemini-3.8-flash-low",
 
+  checkPluginCompatibility(pluginDir: string, pluginName: string): void {
+    if (
+      existsSync(join(pluginDir, "hooks", "hooks.json")) &&
+      !existsSync(join(pluginDir, "hooks.json"))
+    ) {
+      throw new Error(
+        `plugin '${pluginName}' ships Claude-only hooks/hooks.json without an Antigravity root hooks.json; refusing to run on agy`,
+      );
+    }
+  },
+
   prepareWorkspace(opts: HarnessRunOptions): void {
     addGitExclude(opts.workdir, ".agents/");
     const stagedDir = join(opts.workdir, ".agents", "plugins", opts.pluginName);
@@ -325,6 +341,37 @@ export const agyAdapter: HarnessAdapter = {
       writeFileSync(
         join(manifestDir, "plugin.json"),
         JSON.stringify({ name: opts.pluginName }) + "\n",
+      );
+    }
+
+    if (opts.evalCase.disallowedCapabilities.length > 0) {
+      const denied = new Set<string>();
+      for (const cap of opts.evalCase.disallowedCapabilities) {
+        for (const tool of CAPABILITY_TOOLS[cap]) denied.add(tool);
+        if (cap === "subagent") denied.add("subagent");
+      }
+      const denyList = [...denied].sort().join(",");
+      const agentsDir = join(opts.workdir, ".agents");
+      mkdirSync(agentsDir, { recursive: true });
+      const hooksCfg = {
+        "eval-disallowed-capabilities": {
+          PreToolUse: [
+            {
+              matcher: "*",
+              hooks: [
+                {
+                  type: "command",
+                  command:
+                    `"${runTsPath}" --hook "${denyHookPath}" --deny ${denyList}`,
+                },
+              ],
+            },
+          ],
+        },
+      };
+      writeFileSync(
+        join(agentsDir, "hooks.json"),
+        JSON.stringify(hooksCfg, null, 2) + "\n",
       );
     }
   },
