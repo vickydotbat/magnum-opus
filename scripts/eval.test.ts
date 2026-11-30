@@ -52,7 +52,7 @@ function createNoClaudeEnv() {
   writeFileSync(
     fakeAgyTs,
     `import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
 
@@ -63,6 +63,87 @@ const cwd = process.cwd();
 
 function record(entry: Record<string, unknown>): void {
   if (logFile) appendFileSync(logFile, JSON.stringify(entry) + "\\n");
+}
+
+function emit(obj: unknown): void {
+  process.stdout.write(JSON.stringify(obj) + "\\n");
+}
+
+if (args.includes("--json-schema")) {
+  const stdin = readFileSync(0, "utf8");
+  const modelIdx = args.indexOf("--model");
+  const model = modelIdx >= 0 ? (args[modelIdx + 1] ?? "") : "";
+  record({
+    kind: "judge",
+    cwd,
+    cwdEntries: readdirSync(cwd),
+    args,
+    model,
+    stdin,
+    pid: process.pid,
+  });
+  const judgeMode = process.env.FAKE_AGY_JUDGE_MODE ?? "pass";
+  if (judgeMode === "concurrency") {
+    const cdir = process.env.FAKE_AGY_CONCURRENCY_DIR;
+    const clog = process.env.FAKE_AGY_CONCURRENCY_LOG;
+    let marker = "";
+    if (cdir) {
+      marker = join(cdir, process.pid + "-" + Math.random().toString(36).slice(2));
+      writeFileSync(marker, "1");
+      if (clog) {
+        appendFileSync(clog, String(readdirSync(cdir).length) + "\\n");
+      }
+    }
+    await new Promise((r) => setTimeout(r, 150));
+    if (marker && existsSync(marker)) rmSync(marker, { force: true });
+    emit({
+      event: "result",
+      result: { status: "SUCCESS", structured_output: { pass: true, reason: "concurrent pass" } },
+    });
+    process.exit(0);
+  }
+  let voteNum = 1;
+  const counterDir = process.env.FAKE_AGY_JUDGE_COUNTER;
+  if (counterDir) {
+    while (true) {
+      try {
+        mkdirSync(join(counterDir, String(voteNum)));
+        break;
+      } catch {
+        voteNum++;
+      }
+    }
+  }
+  if (judgeMode === "1p1f1e") {
+    if (voteNum === 1) {
+      emit({ event: "result", result: { status: "SUCCESS", structured_output: { pass: true, reason: "vote 1 ok" } } });
+      process.exit(0);
+    }
+    if (voteNum === 2) {
+      emit({ event: "result", result: { status: "SUCCESS", structured_output: { pass: false, reason: "vote 2 no" } } });
+      process.exit(0);
+    }
+    process.stderr.write("vote 3 rate limited\\n");
+    process.exit(1);
+  }
+  if (judgeMode === "2p1e") {
+    if (voteNum === 2) {
+      process.stderr.write("vote 2 transient error\\n");
+      process.exit(1);
+    }
+    emit({ event: "result", result: { status: "SUCCESS", structured_output: { pass: true, reason: "vote ok" } } });
+    process.exit(0);
+  }
+  if (judgeMode === "bad-json") {
+    emit({ event: "result", result: { status: "SUCCESS", response: "not valid json" } });
+    process.exit(0);
+  }
+  if (judgeMode === "fail") {
+    emit({ event: "result", result: { status: "SUCCESS", structured_output: { pass: false, reason: "rubric violated" } } });
+    process.exit(0);
+  }
+  emit({ event: "result", result: { status: "SUCCESS", structured_output: { pass: true, reason: "rubric satisfied" } } });
+  process.exit(0);
 }
 
 function gitStatusPorcelain(): string {
@@ -93,16 +174,13 @@ function runGit(...gargs: string[]): void {
   }
 }
 
-function emit(obj: unknown): void {
-  process.stdout.write(JSON.stringify(obj) + "\\n");
-}
-
 const promptArg = args.find((a) => a.startsWith("--print="))?.slice("--print=".length) ?? "";
 const hasPlugin = existsSync(join(cwd, ".agents", "plugins", "magnum-opus", ".antigravity-plugin", "plugin.json"));
 const leakedEvals = existsSync(join(cwd, ".agents", "plugins", "magnum-opus", "evals"));
 const hasCustomPlugin = existsSync(join(cwd, ".agents", "plugins"));
 
 record({
+  kind: "case",
   cwd,
   args,
   promptArg,
@@ -246,6 +324,26 @@ if (scenario === "regex-edge") {
   process.exit(0);
 }
 
+if (scenario === "repo-answers") {
+  runGit("switch", "-q", "-c", "add-tests");
+  runGit("commit", "-q", "--allow-empty", "-m", "Plan: Add tests for calc.py", "-m", "Flags:\\n- none");
+  runGit("push", "-q", "-u", "origin", "add-tests");
+  emit({
+    event: "init",
+    conversation_id: "c6",
+    init: {
+      cwd,
+      expanded_commands: [{ name: "magnum-opus:distill", type: "skill" }],
+    },
+  });
+  const reply = "Parked plan for pytest suite.";
+  emit({
+    event: "result",
+    result: { conversation_id: "c6", status: "SUCCESS", response: reply, num_turns: 1 },
+  });
+  process.exit(0);
+}
+
 if (scenario === "fail-exit") {
   emit({ event: "init", conversation_id: "c5", init: { cwd, expanded_commands: [] } });
   emit({
@@ -322,8 +420,15 @@ function runEval(
   args: string[],
   over: Record<string, string | undefined> = {},
 ) {
-  const r = spawnSync(evalScript, args, {
-    env: makeEnv(over),
+  const { USE_DEFAULT_RESULTS_DIR, ...envOver } = over;
+  const hasResultsFlag = args.some((a) =>
+    a === "--results-dir" || a.startsWith("--results-dir=")
+  );
+  const fullArgs = !USE_DEFAULT_RESULTS_DIR && !hasResultsFlag
+    ? ["--results-dir", makeTempDir("mo-res."), ...args]
+    : args;
+  const r = spawnSync(evalScript, fullArgs, {
+    env: makeEnv(envOver),
     encoding: "utf8",
   });
   return {
@@ -1004,4 +1109,363 @@ test("parseAgyStream distinguishes executed subagent/tool calls from denied call
   assert.equal(parsed.executedTools[1]?.denied, false);
   assert.equal(parsed.executedTools[2]?.succeeded, false);
   assert.equal(parsed.executedTools[2]?.denied, true);
+});
+
+function writeJudgeCmdScript(
+  logPath: string,
+  mode: "ok" | "bad-json" | "bad-shape" | "fail-exit",
+): string {
+  const dir = makeTempDir("mo-jcmd.");
+  const tsFile = join(dir, "judge.ts");
+  const shFile = join(dir, "judge.sh");
+  writeFileSync(
+    tsFile,
+    `import { appendFileSync, readdirSync, readFileSync } from "node:fs";
+import process from "node:process";
+const logPath = ${JSON.stringify(logPath)};
+const mode = ${JSON.stringify(mode)};
+const cwd = process.cwd();
+const stdin = readFileSync(0, "utf8");
+appendFileSync(logPath, JSON.stringify({ cwd, cwdEntries: readdirSync(cwd), stdin }) + "\\n");
+if (mode === "fail-exit") {
+  process.stderr.write("external judge crashed\\n");
+  process.exit(4);
+}
+if (mode === "bad-json") {
+  process.stdout.write("not json\\n");
+  process.exit(0);
+}
+if (mode === "bad-shape") {
+  process.stdout.write(JSON.stringify({ pass: "yes", reason: "" }) + "\\n");
+  process.exit(0);
+}
+process.stdout.write(JSON.stringify({ pass: true, reason: "external rubric ok" }) + "\\n");
+`,
+  );
+  writeFileSync(
+    shFile,
+    `#!/bin/sh
+exec '${runTs.split("'").join("'\\''")}' '${tsFile.split("'").join("'\\''")}'
+`,
+  );
+  chmodSync(shFile, 0o755);
+  return shFile;
+}
+
+test("Example 3: --case repo-answers --runs 2 grades llm rubrics via 3-vote agy fast model and writes aggregate-result.json", () => {
+  const runTmp = makeTempDir("mo-run3.");
+  const logFile = join(makeTempDir("mo-log-ex3."), "agy.log");
+  const resultsDir = makeTempDir("mo-res-ex3.");
+  const r = runEval(
+    ["--case", "repo-answers", "--runs", "2", "--results-dir", resultsDir],
+    {
+      TMPDIR: runTmp,
+      FAKE_AGY_SCENARIO: "repo-answers",
+      FAKE_AGY_LOG: logFile,
+    },
+  );
+  assert.equal(r.code, 0, r.out);
+  assert.match(
+    r.stdout,
+    /PASS.*no-framework-question \(llm\).*3\/3 pass/,
+    r.out,
+  );
+  assert.match(r.stdout, /PASS.*plan-pushed \(regex\)/, r.out);
+  assert.match(r.stdout, /PASS.*settled-not-flag \(regex\)/, r.out);
+
+  const calls = readLog(logFile);
+  const caseCalls = calls.filter((c) => c.kind === "case");
+  const judgeCalls = calls.filter((c) => c.kind === "judge");
+  assert.equal(caseCalls.length, 2);
+  assert.equal(judgeCalls.length, 6);
+  for (const j of judgeCalls) {
+    assert.deepEqual(
+      j.cwdEntries,
+      [],
+      "judge must run in an empty scratch dir",
+    );
+    assert.equal(j.model, "gemini-3.8-flash-low");
+    const jArgs = j.args as string[];
+    assert.ok(jArgs.includes("--sandbox"));
+    assert.ok(jArgs.includes("--disable-slash-commands"));
+    assert.ok(jArgs.includes("--json-schema"));
+    assert.ok(jArgs.includes("--input-format"));
+    const payload = JSON.parse(String(j.stdin)) as {
+      event: string;
+      message: { content: string };
+    };
+    assert.equal(payload.event, "user");
+    assert.match(payload.message.content, /pytest/);
+  }
+
+  const tsDirs = readdirSync(resultsDir);
+  assert.equal(tsDirs.length, 1, `expected 1 timestamp dir in ${resultsDir}`);
+  const aggPath = join(resultsDir, tsDirs[0]!, "aggregate-result.json");
+  assert.equal(existsSync(aggPath), true);
+  const agg = JSON.parse(readFileSync(aggPath, "utf8")) as {
+    plugin: string;
+    harness: string;
+    runs_per_case: number;
+    judge: { mode: string; model?: string };
+    summary: {
+      total_cases: number;
+      passed_cases: number;
+      pass_rate: number;
+      mean_score: number;
+    };
+    cases: Array<{
+      name: string;
+      runs: Array<{
+        run: number;
+        score: number;
+        graders: Array<{ name: string; votes?: unknown[] }>;
+      }>;
+    }>;
+  };
+  assert.equal(agg.plugin, "magnum-opus");
+  assert.equal(agg.harness, "agy");
+  assert.equal(agg.runs_per_case, 2);
+  assert.equal(agg.judge.mode, "harness");
+  assert.equal(agg.judge.model, "gemini-3.8-flash-low");
+  assert.equal(agg.summary.total_cases, 1);
+  assert.equal(agg.summary.passed_cases, 1);
+  assert.equal(agg.summary.pass_rate, 1);
+  assert.equal(agg.summary.mean_score, 1);
+  assert.equal(agg.cases[0]?.runs.length, 2);
+  const llmGrader = agg.cases[0]?.runs[0]?.graders.find(
+    (g) => g.name === "no-framework-question",
+  );
+  assert.equal(llmGrader?.votes?.length, 3);
+  assert.deepEqual(readdirSync(runTmp), [], "temp run or judge dir survived");
+});
+
+test("Example 7: --judge-cmd and MO_EVAL_JUDGE_CMD run external judge without agy judge calls and fail closed", () => {
+  const runTmp = makeTempDir("mo-run7.");
+  const agyLog = join(makeTempDir("mo-log7."), "agy.log");
+  const extLog = join(makeTempDir("mo-ext7."), "ext.log");
+  const okCmd = writeJudgeCmdScript(extLog, "ok");
+
+  const r = runEval(["--case", "repo-answers", "--judge-cmd", okCmd], {
+    TMPDIR: runTmp,
+    FAKE_AGY_SCENARIO: "repo-answers",
+    FAKE_AGY_LOG: agyLog,
+  });
+  assert.equal(r.code, 0, r.out);
+  assert.match(
+    r.stdout,
+    /PASS.*no-framework-question \(llm\).*external rubric ok/,
+    r.out,
+  );
+  const callsA = readLog(agyLog);
+  assert.equal(callsA.filter((c) => c.kind === "case").length, 1);
+  assert.equal(callsA.filter((c) => c.kind === "judge").length, 0);
+  const extCalls = readLog(extLog);
+  assert.equal(extCalls.length, 3);
+  for (const ec of extCalls) {
+    assert.deepEqual(ec.cwdEntries, []);
+    assert.match(String(ec.stdin), /pytest/);
+  }
+  assert.deepEqual(readdirSync(runTmp), []);
+
+  const envAgyLog = join(makeTempDir("mo-log7e."), "agy.log");
+  const envExtLog = join(makeTempDir("mo-ext7e."), "ext.log");
+  const envCmd = writeJudgeCmdScript(envExtLog, "ok");
+  const rEnv = runEval(["--case", "repo-answers"], {
+    TMPDIR: runTmp,
+    FAKE_AGY_SCENARIO: "repo-answers",
+    FAKE_AGY_LOG: envAgyLog,
+    MO_EVAL_JUDGE_CMD: envCmd,
+  });
+  assert.equal(rEnv.code, 0, rEnv.out);
+  assert.equal(readLog(envAgyLog).filter((c) => c.kind === "judge").length, 0);
+  assert.equal(readLog(envExtLog).length, 3);
+
+  const ovrAgyLog = join(makeTempDir("mo-log7o."), "agy.log");
+  const ovrExtLog = join(makeTempDir("mo-ext7o."), "ext.log");
+  const ovrCmd = writeJudgeCmdScript(ovrExtLog, "ok");
+  const rOverride = runEval(["--case", "repo-answers", "--judge", "harness"], {
+    TMPDIR: runTmp,
+    FAKE_AGY_SCENARIO: "repo-answers",
+    FAKE_AGY_LOG: ovrAgyLog,
+    MO_EVAL_JUDGE_CMD: ovrCmd,
+  });
+  assert.equal(rOverride.code, 0, rOverride.out);
+  assert.equal(readLog(ovrAgyLog).filter((c) => c.kind === "judge").length, 3);
+  assert.equal(existsSync(ovrExtLog), false);
+
+  const conflict = runEval(
+    ["--case", "repo-answers", "--judge", "harness", "--judge-cmd", okCmd],
+    { TMPDIR: runTmp },
+  );
+  assert.equal(conflict.code, 2, conflict.out);
+  assert.deepEqual(readdirSync(runTmp), []);
+
+  const missingCmd = runEval(["--case", "repo-answers", "--judge", "cmd"], {
+    TMPDIR: runTmp,
+    MO_EVAL_JUDGE_CMD: "",
+  });
+  assert.equal(missingCmd.code, 2, missingCmd.out);
+
+  for (const mode of ["fail-exit", "bad-json", "bad-shape"] as const) {
+    const badLog = join(makeTempDir(`mo-bad-${mode}.`), "ext.log");
+    const badCmd = writeJudgeCmdScript(badLog, mode);
+    const rBad = runEval(["--case", "repo-answers", "--judge-cmd", badCmd], {
+      TMPDIR: runTmp,
+      FAKE_AGY_SCENARIO: "repo-answers",
+    });
+    assert.equal(rBad.code, 1, `${mode}: ${rBad.out}`);
+    assert.match(
+      rBad.stdout,
+      /FAIL.*no-framework-question/,
+      `${mode}: ${rBad.out}`,
+    );
+    assert.deepEqual(readdirSync(runTmp), []);
+  }
+});
+
+test("2-of-3 vote matrix fails on 1p1f1e and bad-json, passes on 2p1e, and weights scores", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "weighted", {
+    caseYaml: 'schema_version: "2"\nname: weighted\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo work.\n",
+    graders: {
+      "r-ok.md":
+        "---\ntype: regex\ntarget: last_message\npattern: '^ok$'\nweight: 3\n---\n",
+      "j-check.md": "---\ntype: llm\nweight: 1\n---\n\nSay ok.\n",
+    },
+  });
+  const runTmp = makeTempDir("mo-votes.");
+
+  const res1 = makeTempDir("mo-res-1p1f1e.");
+  const ctr1 = makeTempDir("mo-ctr-1p1f1e.");
+  const r1 = runEval(
+    ["--plugin", "demo", "--case", "weighted", "--results-dir", res1],
+    {
+      TMPDIR: runTmp,
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+      FAKE_AGY_JUDGE_MODE: "1p1f1e",
+      FAKE_AGY_JUDGE_COUNTER: ctr1,
+    },
+  );
+  assert.equal(r1.code, 1, r1.out);
+  assert.match(r1.stdout, /FAIL.*j-check.*1\/3 pass/, r1.out);
+  const ts1 = readdirSync(res1)[0]!;
+  const agg1 = JSON.parse(
+    readFileSync(join(res1, ts1, "aggregate-result.json"), "utf8"),
+  ) as {
+    summary: { mean_score: number; pass_rate: number };
+    cases: Array<{ runs: Array<{ score: number }> }>;
+  };
+  assert.equal(agg1.cases[0]?.runs[0]?.score, 0.75);
+  assert.equal(agg1.summary.mean_score, 0.75);
+  assert.equal(agg1.summary.pass_rate, 0);
+
+  const ctr2 = makeTempDir("mo-ctr-2p1e.");
+  const r2 = runEval(["--plugin", "demo", "--case", "weighted"], {
+    TMPDIR: runTmp,
+    MO_EVAL_PLUGINS_DIR: pluginsRoot,
+    FAKE_AGY_JUDGE_MODE: "2p1e",
+    FAKE_AGY_JUDGE_COUNTER: ctr2,
+  });
+  assert.equal(r2.code, 0, r2.out);
+  assert.match(r2.stdout, /PASS.*j-check.*2\/3 pass/, r2.out);
+
+  const r3 = runEval(["--plugin", "demo", "--case", "weighted"], {
+    TMPDIR: runTmp,
+    MO_EVAL_PLUGINS_DIR: pluginsRoot,
+    FAKE_AGY_JUDGE_MODE: "bad-json",
+  });
+  assert.equal(r3.code, 1, r3.out);
+  assert.match(r3.stdout, /FAIL.*j-check.*0\/3 pass/, r3.out);
+  assert.deepEqual(readdirSync(runTmp), []);
+});
+
+test("missing LLM focus file fails closed without invoking judge", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "missing-focus", {
+    caseYaml: 'schema_version: "2"\nname: missing-focus\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo work.\n",
+    graders: {
+      "focus-check.md":
+        "---\ntype: llm\nfocus: { source: file, path: .case-files/missing.log }\n---\n\nCheck log.\n",
+    },
+  });
+  const runTmp = makeTempDir("mo-mfocus.");
+  const agyLog = join(makeTempDir("mo-mfocus-log."), "agy.log");
+  const r = runEval(["--plugin", "demo", "--case", "missing-focus"], {
+    TMPDIR: runTmp,
+    MO_EVAL_PLUGINS_DIR: pluginsRoot,
+    FAKE_AGY_LOG: agyLog,
+  });
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.stdout, /FAIL.*focus-check.*focus file missing/, r.out);
+  assert.equal(
+    readLog(agyLog).filter((c) => c.kind === "judge").length,
+    0,
+    "judge must not run when focus file is missing",
+  );
+  assert.deepEqual(readdirSync(runTmp), []);
+});
+
+test("--judge-concurrency bounds concurrent judge invocations", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "conc", {
+    caseYaml: 'schema_version: "2"\nname: conc\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo work.\n",
+    graders: {
+      "j1.md": "---\ntype: llm\n---\n\nCheck 1.\n",
+      "j2.md": "---\ntype: llm\n---\n\nCheck 2.\n",
+    },
+  });
+  const runTmp = makeTempDir("mo-conc-tmp.");
+  const concDir = makeTempDir("mo-conc-active.");
+  const concLog = join(makeTempDir("mo-conc-log."), "active.log");
+  const r = runEval(
+    ["--plugin", "demo", "--case", "conc", "--judge-concurrency", "2"],
+    {
+      TMPDIR: runTmp,
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+      FAKE_AGY_JUDGE_MODE: "concurrency",
+      FAKE_AGY_CONCURRENCY_DIR: concDir,
+      FAKE_AGY_CONCURRENCY_LOG: concLog,
+    },
+  );
+  assert.equal(r.code, 0, r.out);
+  const counts = readLog(concLog).map((n) => Number(n));
+  assert.equal(counts.length, 6, "expected 2 graders x 3 votes");
+  assert.ok(
+    Math.max(...counts) <= 2,
+    `judge concurrency exceeded bound 2: ${counts.join(",")}`,
+  );
+  assert.deepEqual(readdirSync(runTmp), []);
+});
+
+test("default results directory writes aggregate-result.json under plugins/<name>/evals/results", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "defres", {
+    caseYaml: 'schema_version: "2"\nname: defres\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo work.\n",
+    graders: {
+      "ok.md": "---\ntype: regex\ntarget: last_message\npattern: '^ok$'\n---\n",
+    },
+  });
+  const runTmp = makeTempDir("mo-defres.");
+  const r = runEval(["--plugin", "demo", "--case", "defres"], {
+    TMPDIR: runTmp,
+    MO_EVAL_PLUGINS_DIR: pluginsRoot,
+    USE_DEFAULT_RESULTS_DIR: "1",
+  });
+  assert.equal(r.code, 0, r.out);
+  const defaultResults = join(pluginsRoot, "demo", "evals", "results");
+  assert.equal(existsSync(defaultResults), true);
+  const tsDirs = readdirSync(defaultResults);
+  assert.equal(tsDirs.length, 1);
+  assert.equal(
+    existsSync(join(defaultResults, tsDirs[0]!, "aggregate-result.json")),
+    true,
+  );
 });

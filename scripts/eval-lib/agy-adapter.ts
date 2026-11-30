@@ -16,11 +16,70 @@ import type {
   AgentRunResult,
   ExecutedTool,
   HarnessAdapter,
+  HarnessJudgeOptions,
   HarnessRunOptions,
+  JudgeVote,
   PluginMode,
 } from "./adapter.ts";
 import type { Capability, EvalCase } from "./case.ts";
+import { parseJudgeVerdict } from "./judge.ts";
 import { spawnManaged } from "./process.ts";
+
+const JUDGE_JSON_SCHEMA = JSON.stringify({
+  type: "object",
+  properties: {
+    pass: { type: "boolean" },
+    reason: { type: "string", minLength: 1 },
+  },
+  required: ["pass", "reason"],
+  additionalProperties: false,
+});
+
+function parseAgyJudgeResult(stdout: string): JudgeVote {
+  let lastResult: Record<string, unknown> | undefined;
+  for (const rawLine of stdout.split("\n")) {
+    const line = rawLine.trim();
+    if (!line.startsWith("{")) continue;
+    try {
+      const evt = JSON.parse(line) as Record<string, unknown>;
+      if (
+        evt.event === "result" &&
+        typeof evt.result === "object" &&
+        evt.result !== null
+      ) {
+        lastResult = evt.result as Record<string, unknown>;
+      }
+    } catch {
+      // Skip non-JSON or malformed diagnostic lines before checking the result event.
+    }
+  }
+  if (!lastResult) {
+    return { status: "error", reason: "agy judge output missing result event" };
+  }
+  if (lastResult.status === "ERROR") {
+    const errMsg = typeof lastResult.error === "string"
+      ? lastResult.error
+      : "unknown error";
+    return { status: "error", reason: `agy judge error: ${errMsg}` };
+  }
+  if (lastResult.structured_output !== undefined) {
+    return parseJudgeVerdict(lastResult.structured_output);
+  }
+  if (typeof lastResult.response === "string" && lastResult.response.trim()) {
+    try {
+      return parseJudgeVerdict(JSON.parse(lastResult.response));
+    } catch {
+      return {
+        status: "error",
+        reason: "agy judge response is not valid JSON verdict",
+      };
+    }
+  }
+  return {
+    status: "error",
+    reason: "agy judge result missing structured_output",
+  };
+}
 
 const CAPABILITY_TOOLS: Record<Capability, readonly string[]> = {
   read: ["read_file", "view_file", "list_dir", "find_by_name", "grep_search"],
@@ -322,6 +381,61 @@ export const agyAdapter: HarnessAdapter = {
       stderr: res.stderr,
       durationMs: res.durationMs,
     };
+  },
+
+  async runJudgeVote(opts: HarnessJudgeOptions): Promise<JudgeVote> {
+    const scratchDir = opts.tracker.createTempDir("mo-judge.");
+    try {
+      const args = [
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--model",
+        opts.model,
+        "--json-schema",
+        JUDGE_JSON_SCHEMA,
+        "--dangerously-skip-permissions",
+        "--sandbox",
+        "--disable-slash-commands",
+        "--print-timeout",
+        `${opts.timeoutSeconds}s`,
+      ];
+      const stdinData = JSON.stringify({
+        event: "user",
+        message: { content: opts.prompt },
+      }) + "\n";
+      const res = await spawnManaged("agy", args, {
+        cwd: scratchDir,
+        env: {
+          ...process.env,
+          DISPLAY: "",
+          WAYLAND_DISPLAY: "",
+          GIT_CONFIG_GLOBAL: "/dev/null",
+          GIT_CONFIG_NOSYSTEM: "1",
+        },
+        stdinData,
+        timeoutMs: opts.timeoutSeconds * 1000,
+        tracker: opts.tracker,
+      });
+      if (res.timedOut) {
+        return {
+          status: "error",
+          reason: `agy judge timed out after ${opts.timeoutSeconds}s`,
+        };
+      }
+      if (res.exitCode !== 0) {
+        const detail = (res.stderr || res.stdout).trim() ||
+          `exit ${res.exitCode}`;
+        return {
+          status: "error",
+          reason: `agy judge exited ${res.exitCode}: ${detail}`,
+        };
+      }
+      return parseAgyJudgeResult(res.stdout);
+    } finally {
+      opts.tracker.releaseTempDir(scratchDir);
+    }
   },
 
   wasCapabilityExecuted(

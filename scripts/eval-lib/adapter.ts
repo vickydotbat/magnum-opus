@@ -35,12 +35,25 @@ export type HarnessRunOptions = {
   tracker: ProcessTracker;
 };
 
+export type HarnessJudgeOptions = {
+  prompt: string;
+  model: string;
+  timeoutSeconds: number;
+  tracker: ProcessTracker;
+};
+
+export type JudgeVote = {
+  status: "pass" | "fail" | "error";
+  reason: string;
+};
+
 export type HarnessAdapter = {
   readonly name: string;
   readonly defaultJudgeModel: string;
   checkPluginCompatibility?(pluginDir: string, pluginName: string): void;
   prepareWorkspace(opts: HarnessRunOptions): void;
   runCase(opts: HarnessRunOptions): Promise<AgentRunResult>;
+  runJudgeVote(opts: HarnessJudgeOptions): Promise<JudgeVote>;
   wasCapabilityExecuted(
     result: AgentRunResult,
     capability: Capability,

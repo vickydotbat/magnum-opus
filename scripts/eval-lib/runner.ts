@@ -1,6 +1,6 @@
 // Portable plugin eval runner orchestrating scaffold setup, harness execution,
 // skill-activation checks, grading, and temp cleanup.
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -8,6 +8,12 @@ import type { HarnessAdapter } from "./adapter.ts";
 import { agyAdapter } from "./agy-adapter.ts";
 import { discoverCases, type EvalCase, loadCase } from "./case.ts";
 import { gradeCaseRun, type GraderResult } from "./graders.ts";
+import {
+  createCommandJudgeAdapter,
+  createHarnessJudgeAdapter,
+  type JudgeAdapter,
+  Semaphore,
+} from "./judge.ts";
 import { ProcessTracker, spawnManaged } from "./process.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -19,6 +25,11 @@ export type CliOptions = {
   harness: string;
   model?: string;
   runs: number;
+  judge?: "harness" | "cmd";
+  judgeModel?: string;
+  judgeCmd?: string;
+  judgeConcurrency: number;
+  resultsDir?: string;
   keepTemp: boolean;
   help: boolean;
 };
@@ -47,6 +58,11 @@ export function parseCliArgs(argv: string[]): CliOptions {
   let harness = "agy";
   let model: string | undefined;
   let runs = 1;
+  let judge: "harness" | "cmd" | undefined;
+  let judgeModel: string | undefined;
+  let judgeCmd: string | undefined;
+  let judgeConcurrency = 3;
+  let resultsDir: string | undefined;
   let keepTemp = false;
   let help = false;
 
@@ -89,6 +105,37 @@ export function parseCliArgs(argv: string[]): CliOptions {
       }
       runs = n;
       i = res.nextIdx;
+    } else if (arg === "--judge" || arg.startsWith("--judge=")) {
+      const res = takeArgValue(argv, i, "--judge");
+      if (res.value !== "harness" && res.value !== "cmd") {
+        throw new Error(`--judge must be harness or cmd, got '${res.value}'`);
+      }
+      judge = res.value;
+      i = res.nextIdx;
+    } else if (arg === "--judge-model" || arg.startsWith("--judge-model=")) {
+      const res = takeArgValue(argv, i, "--judge-model");
+      judgeModel = res.value;
+      i = res.nextIdx;
+    } else if (arg === "--judge-cmd" || arg.startsWith("--judge-cmd=")) {
+      const res = takeArgValue(argv, i, "--judge-cmd");
+      judgeCmd = res.value;
+      i = res.nextIdx;
+    } else if (
+      arg === "--judge-concurrency" || arg.startsWith("--judge-concurrency=")
+    ) {
+      const res = takeArgValue(argv, i, "--judge-concurrency");
+      const n = Number(res.value);
+      if (!Number.isInteger(n) || n <= 0) {
+        throw new Error(
+          `--judge-concurrency must be a positive integer, got '${res.value}'`,
+        );
+      }
+      judgeConcurrency = n;
+      i = res.nextIdx;
+    } else if (arg === "--results-dir" || arg.startsWith("--results-dir=")) {
+      const res = takeArgValue(argv, i, "--results-dir");
+      resultsDir = res.value;
+      i = res.nextIdx;
     } else {
       throw new Error(`unknown option '${arg}'`);
     }
@@ -101,9 +148,50 @@ export function parseCliArgs(argv: string[]): CliOptions {
     harness,
     model,
     runs,
+    judge,
+    judgeModel,
+    judgeCmd,
+    judgeConcurrency,
+    resultsDir,
     keepTemp,
     help,
   };
+}
+
+function resolveJudge(
+  options: CliOptions,
+  adapter: HarnessAdapter,
+): JudgeAdapter {
+  if (options.judge === "harness" && options.judgeCmd !== undefined) {
+    throw new Error("cannot combine --judge harness with --judge-cmd");
+  }
+  if (options.judge === "harness") {
+    return createHarnessJudgeAdapter(
+      adapter,
+      options.judgeModel ?? adapter.defaultJudgeModel,
+    );
+  }
+  if (options.judgeCmd !== undefined) {
+    if (options.judgeCmd.trim() === "") {
+      throw new Error("--judge-cmd must not be empty");
+    }
+    return createCommandJudgeAdapter(options.judgeCmd);
+  }
+  if (options.judge === "cmd") {
+    const envCmd = process.env.MO_EVAL_JUDGE_CMD ?? "";
+    if (envCmd.trim() === "") {
+      throw new Error("--judge cmd requires MO_EVAL_JUDGE_CMD to be set");
+    }
+    return createCommandJudgeAdapter(envCmd);
+  }
+  const envCmd = process.env.MO_EVAL_JUDGE_CMD ?? "";
+  if (envCmd.trim() !== "") {
+    return createCommandJudgeAdapter(envCmd);
+  }
+  return createHarnessJudgeAdapter(
+    adapter,
+    options.judgeModel ?? adapter.defaultJudgeModel,
+  );
 }
 
 function getAdapter(name: string): HarnessAdapter {
@@ -113,24 +201,45 @@ function getAdapter(name: string): HarnessAdapter {
 
 function printUsage(): void {
   console.log(
-    "usage: scripts/eval [--plugin <name>] [--case <name>] [--tag <tag>] [--harness agy] [--model <slug>] [--runs <n>] [--keep-temp]",
+    "usage: scripts/eval [--plugin <name>] [--case <name>] [--tag <tag>] [--harness agy] [--model <slug>] [--runs <n>] [--judge harness|cmd] [--judge-model <slug>] [--judge-cmd <cmd>] [--judge-concurrency <n>] [--results-dir <dir>] [--keep-temp]",
   );
 }
 
 type RunReport = {
+  run: number;
   passed: boolean;
+  score: number;
+  durationMs: number;
   failure?: string;
   graders: GraderResult[];
 };
 
+function computeRunScore(
+  failure: string | undefined,
+  graders: GraderResult[],
+): number {
+  if (failure) return 0;
+  const total = graders.reduce((sum, g) => sum + g.weight, 0);
+  if (total === 0) return graders.every((g) => g.passed) ? 1 : 0;
+  const earned = graders.reduce(
+    (sum, g) => sum + (g.passed ? g.weight : 0),
+    0,
+  );
+  return earned / total;
+}
+
 async function runSingleCase(
   evalCase: EvalCase,
+  runIndex: number,
   pluginDir: string,
   pluginName: string,
   adapter: HarnessAdapter,
+  judge: JudgeAdapter,
+  semaphore: Semaphore,
   options: CliOptions,
   tracker: ProcessTracker,
 ): Promise<RunReport> {
+  const startMs = Date.now();
   const workdir = tracker.createTempDir("mo-eval.");
   if (options.keepTemp) {
     console.error(`Keeping the run folder in ${workdir}`);
@@ -154,7 +263,14 @@ async function runSingleCase(
           : `scaffold failed (${sc.exitCode}): ${
             (sc.stderr || sc.stdout).trim()
           }`;
-        return { passed: false, failure: msg, graders: [] };
+        return {
+          run: runIndex,
+          passed: false,
+          score: 0,
+          durationMs: Date.now() - startMs,
+          failure: msg,
+          graders: [],
+        };
       }
     }
 
@@ -180,20 +296,34 @@ async function runSingleCase(
 
     if (result.timedOut) {
       return {
+        run: runIndex,
         passed: false,
+        score: 0,
+        durationMs: Date.now() - startMs,
         failure: `timed out after ${evalCase.timeoutSeconds}s`,
         graders: [],
       };
     }
 
-    const graders = gradeCaseRun(evalCase, workdir, adapter, result);
+    const graders = await gradeCaseRun(
+      evalCase,
+      workdir,
+      adapter,
+      result,
+      judge,
+      semaphore,
+      tracker,
+    );
 
     if (
       evalCase.skill &&
       !adapter.wasSkillActivated(result, pluginName, evalCase.skill)
     ) {
       return {
+        run: runIndex,
         passed: false,
+        score: 0,
+        durationMs: Date.now() - startMs,
         failure:
           `skill '${evalCase.skill}' was not activated by ${adapter.name}`,
         graders,
@@ -204,17 +334,38 @@ async function runSingleCase(
       const detail = result.error ??
         (result.stderr.trim() || `exit ${result.exitCode}`);
       return {
+        run: runIndex,
         passed: false,
+        score: 0,
+        durationMs: Date.now() - startMs,
         failure: `${adapter.name} failed: ${detail}`,
         graders,
       };
     }
 
     const passed = graders.every((g) => g.passed);
-    return { passed, graders };
+    const score = computeRunScore(undefined, graders);
+    return {
+      run: runIndex,
+      passed,
+      score,
+      durationMs: Date.now() - startMs,
+      graders,
+    };
   } finally {
     tracker.releaseTempDir(workdir);
   }
+}
+
+function makeTimestampDir(baseDir: string, timestamp: string): string {
+  const safeBase = timestamp.replace(/[:.]/g, "-");
+  let candidate = join(baseDir, safeBase);
+  let suffix = 1;
+  while (existsSync(candidate)) {
+    candidate = join(baseDir, `${safeBase}-${suffix++}`);
+  }
+  mkdirSync(candidate, { recursive: true });
+  return candidate;
 }
 
 export async function runCli(argv: string[]): Promise<number> {
@@ -232,8 +383,10 @@ export async function runCli(argv: string[]): Promise<number> {
   }
 
   let adapter: HarnessAdapter;
+  let judge: JudgeAdapter;
   try {
     adapter = getAdapter(options.harness);
+    judge = resolveJudge(options, adapter);
   } catch (e) {
     console.error(`scripts/eval: ${(e as Error).message}`);
     return 2;
@@ -283,16 +436,22 @@ export async function runCli(argv: string[]): Promise<number> {
 
   const tracker = new ProcessTracker(options.keepTemp);
   tracker.installSignals();
+  const semaphore = new Semaphore(options.judgeConcurrency);
 
+  const caseSummaries = [];
   let allPassed = true;
   for (const evalCase of matched) {
+    const runs: RunReport[] = [];
     for (let r = 1; r <= options.runs; r++) {
       console.log(`[${evalCase.name}] run ${r}/${options.runs}`);
       const report = await runSingleCase(
         evalCase,
+        r,
         pluginDir,
         options.plugin,
         adapter,
+        judge,
+        semaphore,
         options,
         tracker,
       );
@@ -304,8 +463,62 @@ export async function runCli(argv: string[]): Promise<number> {
         console.log(`  ${tag} ${g.name} (${g.type}) - ${g.reason}`);
       }
       if (!report.passed) allPassed = false;
+      runs.push(report);
     }
+    const passedCount = runs.filter((r) => r.passed).length;
+    const passRate = passedCount / runs.length;
+    const meanScore = runs.reduce((s, r) => s + r.score, 0) / runs.length;
+    caseSummaries.push({
+      name: evalCase.name,
+      group: evalCase.group,
+      passed: passedCount === runs.length,
+      pass_rate: passRate,
+      mean_score: meanScore,
+      runs: runs.map((r) => ({
+        run: r.run,
+        passed: r.passed,
+        score: r.score,
+        duration_ms: r.durationMs,
+        ...(r.failure ? { failure: r.failure } : {}),
+        graders: r.graders,
+      })),
+    });
   }
+
+  const timestamp = new Date().toISOString();
+  const resultsBase = options.resultsDir
+    ? resolve(options.resultsDir)
+    : join(pluginDir, "evals", "results");
+  const outDir = makeTimestampDir(resultsBase, timestamp);
+  const outFile = join(outDir, "aggregate-result.json");
+  const totalCases = caseSummaries.length;
+  const passedCases = caseSummaries.filter((c) => c.passed).length;
+  const aggregate = {
+    schema_version: "2",
+    timestamp,
+    plugin: options.plugin,
+    harness: adapter.name,
+    model: options.model ?? null,
+    runs_per_case: options.runs,
+    judge: {
+      mode: judge.mode,
+      model: judge.model ?? null,
+      command: judge.command ?? null,
+      concurrency: options.judgeConcurrency,
+    },
+    ablation: "none",
+    summary: {
+      total_cases: totalCases,
+      passed_cases: passedCases,
+      pass_rate: totalCases > 0 ? passedCases / totalCases : 0,
+      mean_score: totalCases > 0
+        ? caseSummaries.reduce((s, c) => s + c.mean_score, 0) / totalCases
+        : 0,
+    },
+    cases: caseSummaries,
+  };
+  writeFileSync(outFile, JSON.stringify(aggregate, null, 2) + "\n");
+  console.log(`Results: ${outFile}`);
 
   return allPassed ? 0 : 1;
 }
