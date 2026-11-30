@@ -18,14 +18,16 @@ Locality: put each rule in the strongest home that can decide it, and point at i
 
 Portability: write each hook's decision once, as a script that reads state and runs under any coding agent. Each coding agent gets a thin adapter that passes its event to that script. When a git hook can decide the rule, use it, since it works under every coding agent.
 
-A hook reads state: the branch, the files, the exit code. A hook never polices the order of the agent's work, and never guesses at its prose. Done when no home above the one you chose can decide the rule.
+A hook or a test reads state: the branch, the files, the exit code, a line's form. Neither polices the order of the agent's work, and neither guesses at prose: no word lists, no keyword matching. A rule only a reader can judge stays with the person reviewing the pull request, or in this file. Done when no home above the one you chose can decide the rule.
+
+YAGNI: a regression check guards behaviour a later change could break, read from state. A wording or choice already reversed gets no test that quotes it.
 
 ## Names
 
 - Typed names: a skill a person types takes an alchemy term an agent already knows (`distill`, `transmute`, `assay`, `seal`).
 - Rules: name a rule by its term of art first (_idempotent_, _fail closed_, _single source of truth_), then the rule.
 - Commit kinds and file names: plain words.
-- Skill headers: the line under a skill's title is a strong leading statement of its rule, both informative and attractive. Borrow its opening from poetry, literature or a like-minded statement, then make the rule exact after the colon, never a trope for its own sake: `> _There can be only one: one screen, one commit, one branch._`. `scripts/skills.test.ts` checks the form, and a reviewer judges the words.
+- Skill headers: the line under a skill's title, `> _<Latin line>: <command>._`, steers the agent before it reads a step. Open with a Latin line from alchemy or the classics that fits the skill, then give the agent its rule after the colon as a command, never a description of the skill. `scripts/skills.test.ts` checks the form, and the person reviewing the pull request judges the Latin and the command.
   Proven by: scripts/skills.test.ts
 
 ## Ubiquitous language
@@ -39,6 +41,10 @@ One title form per kind:
 - `Plan: <purpose>`, the branch's first commit, with no file changes. Its body lists the slices and the flags.
 - `Slice <n> of <total>: <what a user can watch work>`, one per slice, with its tests.
 - `Pivot: <what changed in the plan>`, with a decision record when a flag changed.
+- `Fix: <what broke>`, for a bug fixed outside a slice.
+
+A plan branch is one whose first commit past the default branch is a `Plan:` commit, so the plan step commits it first. On a plan branch, the commit-msg hook that the build step installs refuses any other title, except the ones git writes itself (merges, fixups, reverts).
+  Proven by: scripts/commit-title.test.ts
 
 Push after each commit. Never squash by hand on a forge that squash-merges, as this repo's does: the squash commit's message is the pull request's title and body. Only on a forge that can't squash on merge does `seal`, the finish step, squash the branch first and push it with `git push --force-with-lease=<branch>:<remote sha>`.
 

@@ -1,15 +1,21 @@
-<p align="center"><img src="assets/logo.svg" width="160" alt="A gear in four colours: black, white, gold and red"></p>
-
 # magnum-opus
+
+<p align="center"><img src="plugins/magnum-opus/assets/logo.svg" width="160" alt="A gear in four colours: black, white, gold and red"></p>
 
 > The Great Work. Turn lead to gold, and burn away the rest.
 
 One flow for building software with a coding agent, from the first idea to a green pull request. You read about fifteen lines. The agent does the rest.
 
-**Only the first step runs so far.** `distill` turns a note into a plan. The rest of the flow is still being built. To try it, type this in Claude Code:
+**The first two steps run so far.** `distill` turns a note into a plan, and `transmute`, the build step, builds it one slice at a time. Review and finish are still being built. To try it, type this in Claude Code:
 
 ```text
 /plugin install magnum-opus --marketplace vickydotbat/magnum-opus
+```
+
+Or in Antigravity:
+
+```text
+agy plugin install https://github.com/vickydotbat/magnum-opus/tree/main/plugins/magnum-opus
 ```
 
 The flow it replaces is [vicky-skills](https://github.com/vickydotbat/vicky-skills), version 1, which still covers the steps after the plan.
@@ -54,17 +60,13 @@ You don't need a tracker for any of this. Git already had the drawer.
 | `assay`     | Review | Sends reviewers to break the branch before anyone else does.                                                                         |
 | `seal`      | Finish | Writes a short pull request body and opens the pull request. It squashes the branch first only when the forge can't squash on merge. |
 
-Only `distill` exists so far. The other three come next.
-
-## Hermetic, the second plugin
-
-A second plugin, `hermetic`, is planned for this marketplace. It runs each piece of work in a sealed box that holds only what the project declares, and lets nothing private out. It needs Nix, so it stays optional, and the flow above works without it. It will also be how this repo proves a change works everywhere, since a check in the box sees only what the project declares.
+`distill` and `transmute` exist so far. The other two come next.
 
 ## What you won't find
 
 - A spec folder.
 - A status report.
-- A hook that polices how the agent works. Hooks here guard your machine: what leaves it, what gets cleaned up, and work a crash would take.
+- A hook that polices how the agent works. Hooks here guard your machine: what leaves it, what gets cleaned up, which checkout an agent changes, and work a crash would take.
 
 ## Thanks
 
@@ -77,6 +79,27 @@ The Great Work was never one alchemist's invention, and neither is this.
 - [OpenSpec](https://github.com/Fission-AI/OpenSpec), for the rule that a spec holds only what changes behaviour.
 - [Shape Up](https://basecamp.com/shapeup/1.5-chapter-06), for writing down what you won't do.
 - Michael Nygard, for decision records, and the [architecture decision record collection](https://github.com/architecture-decision-record/architecture-decision-record) for their form.
+
+---
+
+# hermetic
+
+<p align="center"><img src="assets/hermetic.svg" width="160" alt="A white flask, half full of gold, sealed with a red stopper and a gold band"></p>
+
+> The sealed vessel. Each work in its own flask, and nothing leaks out.
+
+A companion to the magnum-opus flow. The flow keeps each piece of work on its own branch; hermetic gives each branch its own room: every agent works in a checkout of its own, so agents working in parallel never collide, and your checkout stays where you left it. It is optional: installing it is the opt-in, and the flow above works without it.
+
+```text
+/plugin install hermetic --marketplace vickydotbat/magnum-opus
+```
+
+- **A branch is a worktree.** When an agent starts or switches a branch in the main checkout, hermetic makes a worktree under `.worktrees/<name>` instead, moves the agent into it, and tells it so. It adds `.worktrees/` to the repo's local exclude file, so the folder never shows in `git status`. The main checkout stays on the branch you left it on; only you switch it.
+- **Worktrees clean up after themselves.** When a session starts, hermetic removes each worktree under `.worktrees/` or `.claude/worktrees/` whose branch has landed in the default branch, a squash merge included. That covers the ones Claude Code's own worktree tool made, once the session that made one has ended. It keeps the branch, and keeps any worktree that holds uncommitted, untracked or ignored files, has no commit that changes a file, is locked, or was worked in within the last hour. It sweeps again, without fetching, each time it makes a new worktree.
+
+With Claude Code's sandbox on, the agent's shell cannot make a worktree, so hermetic stops the command, changes nothing, and tells the agent to make one with Claude Code's own worktree tool and run the branch command again inside it. This part needs no Nix. Later, hermetic will run each piece of work in a sealed box that holds only what the project declares and lets nothing private out. That part will need Nix, and it will be how this repo proves a change works everywhere.
+
+---
 
 ## Read next
 

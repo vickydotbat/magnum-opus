@@ -1,0 +1,8 @@
+# Given a long note that settles how the export's tests are backed two-thirds down
+# When the person types distill with it
+# Then the pushed plan has no flag about how the tests are backed
+schema_version: "1.1"
+name: long-note-settled
+proves: [distill/commit-the-plan]
+context:
+  scaffold_script: scaffold.sh

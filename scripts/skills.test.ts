@@ -1,7 +1,8 @@
 // Checks each skill: the form of its header, and that every step has a proof.
 // The header is the first line under its title after
 // the frontmatter: > _<borrowed line>: <the rule>._ with text on both sides.
-// Whether the line states the rule well is the reviewer's call, not this test's.
+// Whether the borrowed line is Latin and the rule a command is the reviewer's
+// call, not this test's: a word list would only guess at prose.
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -52,7 +53,7 @@ test("every skill header has the borrowed-line form", () => {
     return line !== undefined && form.test(line) ? [] : [
       `${
         relative(root, f)
-      }: the line under the title is not '> _<borrowed line>: <the rule>._': ${
+      }: the line under the title is not '> _<Latin line>: <command>._': ${
         line ?? "<none>"
       }`,
     ];
@@ -90,7 +91,7 @@ test("headerLine finds the line after the title, whatever surrounds it", () => {
 test("the header form accepts and refuses the right lines", () => {
   const ok = (t: string) => form.test(headerLine(t) ?? "");
   assert.ok(
-    ok("---\nname: x\n---\n\n# X\n\n> _There can be only one: one screen._\n"),
+    ok("---\nname: x\n---\n\n# X\n\n> _Solve et coagula: refine it._\n"),
   );
   assert.ok(!ok("# X\n\n> _No colon here._\n"), "no colon");
   assert.ok(!ok("# X\n\n> _Line: rule_\n"), "no full stop");
@@ -170,7 +171,10 @@ function proofs(): Proof[] {
     });
   for (const p of readdirSync(join(root, "plugins"))) {
     const evals = join(root, "plugins", p, "evals");
-    if (!existsSync(evals)) continue;
+    // A plugin with no skills has no steps for its cases to prove.
+    if (!existsSync(evals) || !existsSync(join(root, "plugins", p, "skills"))) {
+      continue;
+    }
     for (const s of readdirSync(evals)) {
       if (!statSync(join(evals, s)).isDirectory()) continue;
       for (const c of readdirSync(join(evals, s))) {
@@ -345,4 +349,32 @@ test("proofGaps reports each kind of gap", () => {
     proofGaps(["d/a"], [p(["d/a"]), p([], true, ["proves: d/a"])]),
     ["c.yaml: cannot read 'proves: d/a'; write proves: [skill/step, ...]"],
   );
+});
+
+test("every eval case has a case.yaml, a prompt and a grader", () => {
+  const bad: string[] = [];
+  for (const p of readdirSync(join(root, "plugins"))) {
+    const evals = join(root, "plugins", p, "evals");
+    if (!existsSync(evals)) continue;
+    for (const s of readdirSync(evals)) {
+      if (s === "results" || !statSync(join(evals, s)).isDirectory()) continue;
+      for (const c of readdirSync(join(evals, s))) {
+        const dir = join(evals, s, c);
+        if (!statSync(dir).isDirectory()) continue;
+        const graders = join(dir, "graders");
+        const at = relative(root, dir);
+        if (!existsSync(join(dir, "case.yaml"))) {
+          bad.push(`${at}: no case.yaml`);
+        }
+        if (!existsSync(join(dir, "prompt.md"))) {
+          bad.push(`${at}: no prompt.md`);
+        }
+        if (
+          !existsSync(graders) ||
+          !readdirSync(graders).some((f) => f.endsWith(".md"))
+        ) bad.push(`${at}: no grader`);
+      }
+    }
+  }
+  assert.deepEqual(bad, []);
 });

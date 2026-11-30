@@ -1,0 +1,10 @@
+# Given a parked plan for subtract that leaves open what a value that is not
+# an integer does, in a repo where add refuses one inside its own branch
+# When the person types transmute with the plan's branch
+# Then the pushed slice adds a test for subtract with such a value, and its
+# body names that case
+schema_version: "1.1"
+name: found-case
+proves: [transmute/green]
+context:
+  scaffold_script: scaffold.sh
