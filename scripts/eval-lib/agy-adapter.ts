@@ -1,0 +1,345 @@
+// Antigravity (agy) harness adapter: stages plugins under .agents/plugins,
+// parses stream-json events, and maps capabilities to agy tool names.
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import process from "node:process";
+import type {
+  AgentRunResult,
+  ExecutedTool,
+  HarnessAdapter,
+  HarnessRunOptions,
+  PluginMode,
+} from "./adapter.ts";
+import type { Capability, EvalCase } from "./case.ts";
+import { spawnManaged } from "./process.ts";
+
+const CAPABILITY_TOOLS: Record<Capability, readonly string[]> = {
+  read: ["read_file", "view_file", "list_dir", "find_by_name", "grep_search"],
+  write: [
+    "write_file",
+    "write_to_file",
+    "edit_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+    "sed_file",
+  ],
+  shell: ["run_command", "manage_task", "send_command_input", "command_status"],
+  skill: ["skill"],
+  subagent: [
+    "invoke_subagent",
+    "define_subagent",
+    "manage_subagents",
+    "send_message",
+    "swarm",
+  ],
+};
+
+function copyPluginTree(srcDir: string, dstDir: string, top = true): void {
+  mkdirSync(dstDir, { recursive: true });
+  for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
+    if (entry.name === ".git") continue;
+    if (top && entry.name === "evals") continue;
+    const src = join(srcDir, entry.name);
+    const dst = join(dstDir, entry.name);
+    if (entry.isDirectory()) {
+      copyPluginTree(src, dst, false);
+    } else if (entry.isFile()) {
+      copyFileSync(src, dst);
+      const mode = statSync(src).mode & 0o777;
+      chmodSync(dst, mode);
+    }
+  }
+}
+
+function addGitExclude(workdir: string, pattern: string): void {
+  const infoDir = join(workdir, ".git", "info");
+  if (!existsSync(infoDir)) return;
+  const excludeFile = join(infoDir, "exclude");
+  const cur = existsSync(excludeFile) ? readFileSync(excludeFile, "utf8") : "";
+  const lines = cur.split("\n").map((l) => l.trim());
+  if (lines.includes(pattern)) return;
+  const prefix = cur.length > 0 && !cur.endsWith("\n") ? "\n" : "";
+  writeFileSync(excludeFile, `${cur}${prefix}${pattern}\n`);
+}
+
+type StreamState = {
+  expandedSkills: string[];
+  executedTools: ExecutedTool[];
+  lastMessage: string;
+  status: string;
+  error?: string;
+};
+
+export function parseAgyStream(stdout: string): StreamState {
+  const expandedSkills: string[] = [];
+  const stepText = new Map<number, string>();
+  const steps = new Map<
+    number,
+    {
+      stepType: string;
+      toolName?: string;
+      state: string;
+      toolError?: string;
+      subagentIds: string[];
+    }
+  >();
+
+  let resultStatus = "";
+  let resultResponse = "";
+  let resultError: string | undefined;
+
+  for (const rawLine of stdout.split("\n")) {
+    const line = rawLine.trim();
+    if (!line.startsWith("{")) continue;
+    let evt: Record<string, unknown>;
+    try {
+      evt = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+
+    if (
+      evt.event === "init" && typeof evt.init === "object" && evt.init !== null
+    ) {
+      const init = evt.init as Record<string, unknown>;
+      if (Array.isArray(init.expanded_commands)) {
+        for (const cmd of init.expanded_commands) {
+          if (
+            typeof cmd === "object" && cmd !== null &&
+            typeof (cmd as Record<string, unknown>).name === "string"
+          ) {
+            expandedSkills.push(String((cmd as Record<string, unknown>).name));
+          }
+        }
+      }
+      continue;
+    }
+
+    if (
+      evt.event === "step_update" &&
+      typeof evt.step_update === "object" &&
+      evt.step_update !== null
+    ) {
+      const su = evt.step_update as Record<string, unknown>;
+      const idx = typeof su.step_index === "number" ? su.step_index : -1;
+      const stepType = typeof su.step_type === "string" ? su.step_type : "";
+      const state = typeof su.state === "string" ? su.state : "";
+
+      if (stepType === "agent_response" && typeof su.text_delta === "string") {
+        stepText.set(idx, (stepText.get(idx) ?? "") + su.text_delta);
+      }
+
+      if (stepType === "tool" || stepType === "subagent") {
+        const toolInfo =
+          typeof su.tool_info === "object" && su.tool_info !== null
+            ? (su.tool_info as Record<string, unknown>)
+            : undefined;
+        const toolErr = toolInfo && typeof toolInfo.error === "object" &&
+            toolInfo.error !== null
+          ? String(
+            (toolInfo.error as Record<string, unknown>).message ??
+              "tool error",
+          )
+          : undefined;
+        const subInfo =
+          typeof su.subagent_info === "object" && su.subagent_info !== null
+            ? (su.subagent_info as Record<string, unknown>)
+            : undefined;
+        const subagentIds: string[] = [];
+        if (subInfo && Array.isArray(subInfo.subagents)) {
+          for (const sub of subInfo.subagents) {
+            if (
+              typeof sub === "object" && sub !== null &&
+              typeof (sub as Record<string, unknown>).conversation_id ===
+                "string" &&
+              ((sub as Record<string, unknown>).conversation_id as string)
+                  .length > 0
+            ) {
+              subagentIds.push(
+                String((sub as Record<string, unknown>).conversation_id),
+              );
+            }
+          }
+        }
+        const toolName = typeof su.tool_name === "string"
+          ? su.tool_name
+          : typeof toolInfo?.name === "string"
+          ? toolInfo.name
+          : undefined;
+        steps.set(idx, {
+          stepType,
+          toolName,
+          state,
+          toolError: toolErr,
+          subagentIds,
+        });
+      }
+      continue;
+    }
+
+    if (
+      evt.event === "result" &&
+      typeof evt.result === "object" &&
+      evt.result !== null
+    ) {
+      const res = evt.result as Record<string, unknown>;
+      if (typeof res.status === "string") resultStatus = res.status;
+      if (typeof res.response === "string") resultResponse = res.response;
+      if (typeof res.error === "string") resultError = res.error;
+    }
+  }
+
+  const executedTools: ExecutedTool[] = [];
+  for (const [, step] of [...steps.entries()].sort((a, b) => a[0] - b[0])) {
+    const name = step.toolName ??
+      (step.stepType === "subagent" ? "invoke_subagent" : "");
+    if (!name) continue;
+    if (step.stepType === "subagent") {
+      const succeeded = step.state === "DONE" && step.subagentIds.length > 0;
+      executedTools.push({
+        name,
+        succeeded,
+        denied: step.state === "ERROR" || !succeeded,
+        detail: succeeded
+          ? `subagents=${step.subagentIds.join(",")}`
+          : `state=${step.state || "unknown"}`,
+      });
+    } else {
+      const denied = step.toolError !== undefined;
+      const succeeded = step.state === "DONE" && !denied;
+      executedTools.push({
+        name,
+        succeeded,
+        denied,
+        detail: step.toolError,
+      });
+    }
+  }
+
+  const nonEmptyResponses = [...stepText.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([, txt]) => txt)
+    .filter((txt) => txt.trim() !== "");
+  const lastMessage = nonEmptyResponses.at(-1) ?? resultResponse;
+
+  return {
+    expandedSkills,
+    executedTools,
+    lastMessage,
+    status: resultStatus || "UNKNOWN",
+    error: resultError,
+  };
+}
+
+export function renderAgyPrompt(
+  pluginName: string,
+  evalCase: EvalCase,
+  mode: PluginMode,
+): string {
+  if (mode === "working-tree" && evalCase.skill) {
+    return `/${pluginName}:${evalCase.skill} ${evalCase.promptBody}`;
+  }
+  return evalCase.promptBody;
+}
+
+export const agyAdapter: HarnessAdapter = {
+  name: "agy",
+  defaultJudgeModel: "gemini-3.8-flash-low",
+
+  prepareWorkspace(opts: HarnessRunOptions): void {
+    addGitExclude(opts.workdir, ".agents/");
+    const stagedDir = join(opts.workdir, ".agents", "plugins", opts.pluginName);
+    if (opts.pluginMode === "working-tree") {
+      copyPluginTree(opts.pluginDir, stagedDir);
+    } else {
+      const manifestDir = join(stagedDir, ".antigravity-plugin");
+      mkdirSync(manifestDir, { recursive: true });
+      writeFileSync(
+        join(manifestDir, "plugin.json"),
+        JSON.stringify({ name: opts.pluginName }) + "\n",
+      );
+    }
+  },
+
+  async runCase(opts: HarnessRunOptions): Promise<AgentRunResult> {
+    const prompt = renderAgyPrompt(
+      opts.pluginName,
+      opts.evalCase,
+      opts.pluginMode,
+    );
+    const args = [
+      "--output-format",
+      "stream-json",
+      "--dangerously-skip-permissions",
+      "--mode",
+      "accept-edits",
+      "--settings",
+      JSON.stringify({
+        trustedWorkspaces: [opts.workdir],
+        enableTerminalSandbox: false,
+        agentMode: "accept-edits",
+      }),
+      "--print-timeout",
+      `${opts.evalCase.timeoutSeconds}s`,
+    ];
+    if (opts.model) args.push("--model", opts.model);
+    if (opts.pluginMode === "disabled") args.push("--disable-slash-commands");
+    args.push(`--print=${prompt}`);
+
+    const res = await spawnManaged("agy", args, {
+      cwd: opts.workdir,
+      env: {
+        ...process.env,
+        DISPLAY: "",
+        WAYLAND_DISPLAY: "",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+      },
+      timeoutMs: opts.evalCase.timeoutSeconds * 1000,
+      tracker: opts.tracker,
+    });
+
+    const parsed = parseAgyStream(res.stdout);
+    return {
+      exitCode: res.exitCode,
+      signal: res.signal,
+      timedOut: res.timedOut,
+      status: parsed.status,
+      error: parsed.error,
+      lastMessage: parsed.lastMessage,
+      expandedSkills: parsed.expandedSkills,
+      executedTools: parsed.executedTools,
+      stdout: res.stdout,
+      stderr: res.stderr,
+      durationMs: res.durationMs,
+    };
+  },
+
+  wasCapabilityExecuted(
+    result: AgentRunResult,
+    capability: Capability,
+  ): boolean {
+    const tools = CAPABILITY_TOOLS[capability];
+    return result.executedTools.some(
+      (t) => tools.includes(t.name) && t.succeeded && !t.denied,
+    );
+  },
+
+  wasSkillActivated(
+    result: AgentRunResult,
+    pluginName: string,
+    skill: string,
+  ): boolean {
+    return result.expandedSkills.includes(`${pluginName}:${skill}`) ||
+      result.expandedSkills.includes(skill);
+  },
+};

@@ -1,7 +1,7 @@
 # Given a note that leaves the history file's format open
 # When the person types distill with it
 # Then the flag on the format names its pick and the best point for another format
-schema_version: "1.1"
+schema_version: "2"
 name: steelman-format
 proves: [distill/commit-the-plan]
 context:

@@ -1,7 +1,8 @@
 ---
 max_turns: 30
 timeout_seconds: 600
-allowed_tools: [Read, Glob, Grep, Skill, Write, Edit, Bash]
+skill: distill
+capabilities: [read, write, shell, skill]
 ---
 
-/magnum-opus:distill Add a CSV export of the contacts list.
+Add a CSV export of the contacts list.

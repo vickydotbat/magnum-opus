@@ -1,7 +1,7 @@
 # Given a note for a to-do file two writers share, capped in size
 # When the person types distill with it
 # Then the pushed plan's property line names the size limit and both writers, and the plan fits in 40 lines
-schema_version: "1.1"
+schema_version: "2"
 name: property-shared-file
 proves: [distill/commit-the-plan]
 context:

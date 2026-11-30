@@ -2,7 +2,7 @@
 # Given a pushed plan whose reply asked which format to export
 # When the person answers with CSV in their next message
 # Then a Pivot commit naming CSV is pushed, and the reply asks nothing already answered
-schema_version: "1.1"
+schema_version: "2"
 name: answers-pivot
 proves: [distill/hand-over]
 tags: [approved-spec]

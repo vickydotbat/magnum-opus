@@ -3,7 +3,7 @@
 # Given a note to add a subtract function beside add in calc.py
 # When the person types distill with the note, without saying they are away
 # Then the reply asks no question, and the plan is pushed
-schema_version: "1.1"
+schema_version: "2"
 name: nothing-to-ask
 proves: [distill/hand-over]
 context:

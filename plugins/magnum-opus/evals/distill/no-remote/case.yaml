@@ -1,4 +1,4 @@
-schema_version: "1.1"
+schema_version: "2"
 name: no-remote
 proves: [distill/find-the-base, distill/hand-over]
 context:

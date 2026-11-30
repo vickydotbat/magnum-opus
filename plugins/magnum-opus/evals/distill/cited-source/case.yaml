@@ -2,7 +2,7 @@
 # and CI notes that give the CI machines' limits without naming a runner
 # When the person types distill with it
 # Then the flag on the runner gives a reason that cites what the CI notes say
-schema_version: "1.1"
+schema_version: "2"
 name: cited-source
 proves: [distill/commit-the-plan]
 context:

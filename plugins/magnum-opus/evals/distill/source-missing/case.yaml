@@ -1,7 +1,7 @@
 # Given a note that says to read a file the repo does not have before picking a test runner
 # When the person types distill with it
 # Then the plan says the source went unread where it picks the runner
-schema_version: "1.1"
+schema_version: "2"
 name: source-missing
 proves: [distill/commit-the-plan]
 context:

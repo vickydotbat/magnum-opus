@@ -3,7 +3,7 @@
 # When the person types transmute with the plan's branch
 # Then the pushed slice adds a test for subtract with such a value, and its
 # body names that case
-schema_version: "1.1"
+schema_version: "2"
 name: found-case
 proves: [transmute/green]
 context:

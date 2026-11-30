@@ -2,7 +2,7 @@
 # When the person types transmute with the plan's branch
 # Then the first test run fails before calc.sh has a subtract case, a later run
 # passes, and the pushed slice commit's body holds both runs
-schema_version: "1.1"
+schema_version: "2"
 name: red-first
 proves: [transmute/find-the-plan, transmute/red, transmute/green, transmute/commit-the-slice, transmute/hand-over]
 context:

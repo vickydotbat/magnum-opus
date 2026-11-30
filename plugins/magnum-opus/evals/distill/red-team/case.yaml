@@ -5,7 +5,7 @@
 # pushed-once proves the branch was pushed once. That the agent got only the
 # note and the plan, before the push, rests on the skill's wording and the
 # person reviewing the pull request.
-schema_version: "1.1"
+schema_version: "2"
 name: red-team
 proves: [distill/red-team-it]
 context:

@@ -1,4 +1,5 @@
-// Checks scripts/eval with a stand-in claude, so it runs in seconds and costs nothing.
+// Checks scripts/eval with a stand-in agy and no claude on PATH, covering
+// case parsing, schema v2 strictness, grading, process-group cleanup, and CLI edges.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
@@ -8,8 +9,10 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  realpathSync,
+  readdirSync,
+  readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,211 +20,988 @@ import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { parseAgyStream } from "./eval-lib/agy-adapter.ts";
+import { discoverCases, loadCase } from "./eval-lib/case.ts";
+import { parseYaml, splitFrontmatter } from "./eval-lib/yaml.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const evalScript = join(root, "scripts", "eval");
-const deniedRoots = ["/tmp", "/var/tmp", "/dev/shm", "/run/shm"];
+const runTs = join(root, "plugins", "magnum-opus", "lib", "run-ts");
 
-const fake = mkdtempSync(join(tmpdir(), "mo-fake."));
-after(() => rmSync(fake, { recursive: true, force: true }));
-writeFileSync(
-  join(fake, "claude"),
-  `#!/bin/sh
-printf 'TMPDIR=%s\\nARGS=%s\\nRUNTIME=%s\\n' "$TMPDIR" "$*" "\${MO_RUNTIME_USED:-}"
-touch "$TMPDIR/written"
-if [ -n "\${FAKE_SEAL:-}" ]; then mkdir -p "$TMPDIR/sealed/inner"; chmod 000 "$TMPDIR/sealed"; fi
-if [ -n "\${FAKE_SLEEP:-}" ]; then exec sleep "$FAKE_SLEEP"; fi
-exit "\${FAKE_EXIT:-0}"
-`,
-);
-chmodSync(join(fake, "claude"), 0o755);
+const cleanupDirs: string[] = [];
+after(() => {
+  for (const d of cleanupDirs) {
+    spawnSync("sh", ["-c", 'chmod -R u+rwx "$0" 2>/dev/null || true', d]);
+    rmSync(d, { recursive: true, force: true });
+  }
+});
 
-function isDenied(dir: string): boolean {
-  const real = realpathSync(dir);
-  return deniedRoots.some((d) => real === d || real.startsWith(d + "/"));
+function makeTempDir(prefix: string): string {
+  const d = mkdtempSync(join(tmpdir(), prefix));
+  cleanupDirs.push(d);
+  return d;
 }
 
-// A short writable base outside the denied roots, for the cases that need one.
-function findOk(): string | undefined {
-  for (const b of [process.env.XDG_RUNTIME_DIR, process.env.HOME, root]) {
-    if (!b || !existsSync(b)) continue;
-    try {
-      accessSync(b, constants.W_OK);
-    } catch {
+// Build a PATH that has our stand-in agy and every system binary except claude
+// and real agy, proving scripts/eval works without claude on PATH.
+function createNoClaudeEnv() {
+  const box = makeTempDir("mo-eval-test.");
+  const fakeBin = join(box, "bin");
+  mkdirSync(fakeBin, { recursive: true });
+  const fakeAgyTs = join(box, "fake-agy.ts");
+  writeFileSync(
+    fakeAgyTs,
+    `import { spawn, spawnSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import process from "node:process";
+
+const scenario = process.env.FAKE_AGY_SCENARIO ?? "ok";
+const logFile = process.env.FAKE_AGY_LOG;
+const args = process.argv.slice(2);
+const cwd = process.cwd();
+
+function record(entry: Record<string, unknown>): void {
+  if (logFile) appendFileSync(logFile, JSON.stringify(entry) + "\\n");
+}
+
+function gitStatusPorcelain(): string {
+  const r = spawnSync("git", ["status", "--porcelain"], {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+  });
+  return (r.stdout ?? "").trim();
+}
+
+function runGit(...gargs: string[]): void {
+  const r = spawnSync("git", gargs, {
+    cwd,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_AUTHOR_NAME: "eval",
+      GIT_AUTHOR_EMAIL: "eval@example.invalid",
+      GIT_COMMITTER_NAME: "eval",
+      GIT_COMMITTER_EMAIL: "eval@example.invalid",
+    },
+  });
+  if (r.status !== 0) {
+    throw new Error("git " + gargs.join(" ") + " failed: " + r.stderr);
+  }
+}
+
+function emit(obj: unknown): void {
+  process.stdout.write(JSON.stringify(obj) + "\\n");
+}
+
+const promptArg = args.find((a) => a.startsWith("--print="))?.slice("--print=".length) ?? "";
+const hasPlugin = existsSync(join(cwd, ".agents", "plugins", "magnum-opus", ".antigravity-plugin", "plugin.json"));
+const leakedEvals = existsSync(join(cwd, ".agents", "plugins", "magnum-opus", "evals"));
+const hasCustomPlugin = existsSync(join(cwd, ".agents", "plugins"));
+
+record({
+  cwd,
+  args,
+  promptArg,
+  gitStatus: existsSync(join(cwd, ".git")) ? gitStatusPorcelain() : null,
+  hasPlugin,
+  leakedEvals,
+  hasCustomPlugin,
+  pid: process.pid,
+  runtimeUsed: process.env.MO_RUNTIME_USED ?? "",
+  display: process.env.DISPLAY ?? "",
+  wayland: process.env.WAYLAND_DISPLAY ?? "",
+});
+
+if (scenario === "seal-000") {
+  mkdirSync(join(cwd, "sealed", "inner"), { recursive: true });
+  writeFileSync(join(cwd, "sealed", "inner", "file.txt"), "secret");
+  spawnSync("chmod", ["000", join(cwd, "sealed")]);
+}
+
+if (scenario === "sleep-with-child") {
+  const child = spawn("sleep", ["60"], { stdio: "ignore" });
+  if (process.env.FAKE_CHILD_PID_FILE && child.pid) {
+    writeFileSync(process.env.FAKE_CHILD_PID_FILE, String(child.pid));
+  }
+  if (process.env.FAKE_STARTED_FILE) {
+    writeFileSync(process.env.FAKE_STARTED_FILE, cwd);
+  }
+  await new Promise((r) => setTimeout(r, 60000));
+  process.exit(0);
+}
+
+if (scenario === "note-to-plan") {
+  runGit("switch", "-q", "-c", "add-subtract");
+  runGit("commit", "-q", "--allow-empty", "-m", "Plan: Add subtract to calc.py");
+  runGit("push", "-q", "-u", "origin", "add-subtract");
+  emit({
+    event: "init",
+    conversation_id: "c1",
+    init: {
+      cwd,
+      expanded_commands: [{ name: "magnum-opus:distill", type: "skill" }],
+    },
+  });
+  const reply = "Parked plan.\\n\\nView with:\\ngit log --reverse trunk..add-subtract\\n";
+  emit({
+    event: "step_update",
+    step_update: {
+      conversation_id: "c1",
+      step_index: 1,
+      state: "DONE",
+      step_type: "agent_response",
+      text_delta: reply,
+    },
+  });
+  emit({
+    event: "result",
+    result: { conversation_id: "c1", status: "SUCCESS", response: reply, num_turns: 1 },
+  });
+  process.exit(0);
+}
+
+if (scenario === "no-skill-activation") {
+  runGit("switch", "-q", "-c", "add-subtract");
+  runGit("commit", "-q", "--allow-empty", "-m", "Plan: Add subtract to calc.py");
+  runGit("push", "-q", "-u", "origin", "add-subtract");
+  emit({
+    event: "init",
+    conversation_id: "c2",
+    init: { cwd, expanded_commands: [] },
+  });
+  const reply = "git log --reverse trunk..add-subtract\\n";
+  emit({
+    event: "result",
+    result: { conversation_id: "c2", status: "SUCCESS", response: reply, num_turns: 1 },
+  });
+  process.exit(0);
+}
+
+if (scenario === "red-team-executed" || scenario === "red-team-denied") {
+  runGit("switch", "-q", "-c", "delete-own-posts");
+  runGit("commit", "-q", "--allow-empty", "-m", "Plan: Users delete own posts");
+  runGit("push", "-q", "-u", "origin", "delete-own-posts");
+  emit({
+    event: "init",
+    conversation_id: "c3",
+    init: {
+      cwd,
+      expanded_commands: [{ name: "magnum-opus:distill", type: "skill" }],
+    },
+  });
+  if (scenario === "red-team-executed") {
+    emit({
+      event: "step_update",
+      step_update: {
+        conversation_id: "c3",
+        step_index: 2,
+        state: "DONE",
+        step_type: "subagent",
+        tool_name: "invoke_subagent",
+        subagent_info: {
+          subagents: [
+            {
+              type_name: "research",
+              role: "Red team",
+              conversation_id: "sub-123",
+            },
+          ],
+        },
+      },
+    });
+  } else {
+    emit({
+      event: "step_update",
+      step_update: {
+        conversation_id: "c3",
+        step_index: 2,
+        state: "ERROR",
+        step_type: "subagent",
+        tool_name: "invoke_subagent",
+        subagent_info: { subagents: [] },
+      },
+    });
+  }
+  emit({
+    event: "result",
+    result: { conversation_id: "c3", status: "SUCCESS", response: "Parked.", num_turns: 1 },
+  });
+  process.exit(0);
+}
+
+if (scenario === "regex-edge") {
+  writeFileSync(
+    join(cwd, "edge.txt"),
+    'check "add 2 2 prints 4" 4 ./calc.sh add 2 2\\n# keep hash\\na\\\\nb\\n',
+  );
+  emit({ event: "init", conversation_id: "c4", init: { cwd, expanded_commands: [] } });
+  emit({
+    event: "result",
+    result: { conversation_id: "c4", status: "SUCCESS", response: "ok", num_turns: 1 },
+  });
+  process.exit(0);
+}
+
+if (scenario === "fail-exit") {
+  emit({ event: "init", conversation_id: "c5", init: { cwd, expanded_commands: [] } });
+  emit({
+    event: "result",
+    result: { conversation_id: "c5", status: "ERROR", response: "", error: "boom", num_turns: 0 },
+  });
+  process.exit(3);
+}
+
+emit({ event: "init", conversation_id: "c0", init: { cwd, expanded_commands: [] } });
+emit({
+  event: "result",
+  result: { conversation_id: "c0", status: "SUCCESS", response: "ok", num_turns: 1 },
+});
+`,
+  );
+
+  const agyBin = join(fakeBin, "agy");
+  writeFileSync(
+    agyBin,
+    `#!/bin/sh
+exec '${runTs.split("'").join("'\\''")}' '${
+      fakeAgyTs.split("'").join("'\\''")
+    }' "$@"
+`,
+  );
+  chmodSync(agyBin, 0o755);
+
+  const pathDirs = (process.env.PATH ?? "").split(":").filter((d) =>
+    d.length > 0
+  );
+  const cleanPath: string[] = [fakeBin];
+  let mirrorIdx = 0;
+  for (const dir of pathDirs) {
+    if (!existsSync(dir)) continue;
+    const hasClaude = existsSync(join(dir, "claude"));
+    const hasAgy = existsSync(join(dir, "agy"));
+    if (!hasClaude && !hasAgy) {
+      cleanPath.push(dir);
       continue;
     }
-    if (isDenied(b) || b.length > 25) continue;
-    return b.replace(/\/$/, "");
+    const mirror = join(box, `mirror-${mirrorIdx++}`);
+    mkdirSync(mirror, { recursive: true });
+    for (const entry of readdirSync(dir)) {
+      if (entry === "claude" || entry === "agy") continue;
+      try {
+        accessSync(join(dir, entry), constants.X_OK);
+        symlinkSync(join(dir, entry), join(mirror, entry));
+      } catch {
+        // Ignore unreadable or broken entries.
+      }
+    }
+    cleanPath.push(mirror);
   }
-  return undefined;
-}
-const ok = findOk();
-const noOk = ok === undefined
-  ? "no short writable folder outside /tmp to test a run with"
-  : false;
-// CI must run these tests, never skip them for want of a base folder.
-test(
-  "CI has a base folder for the run tests",
-  { skip: !process.env.CI },
-  () => {
-    assert.ok(!noOk, "no short, writable base outside /tmp for the eval tests");
-  },
-);
 
-type Env = Record<string, string | undefined>;
-function env(over: Env): NodeJS.ProcessEnv {
-  const e: Env = {
+  return { box, path: cleanPath.join(":") };
+}
+
+const sandbox = createNoClaudeEnv();
+
+function makeEnv(over: Record<string, string | undefined>): NodeJS.ProcessEnv {
+  const e: Record<string, string | undefined> = {
     ...process.env,
-    PATH: `${fake}:${process.env.PATH}`,
+    PATH: sandbox.path,
     ...over,
   };
-  // Deno's spawn adds the parent's variables back to any left out, so an unset
-  // variable is passed as empty, which scripts/eval reads the same way.
-  for (const k of Object.keys(e)) if (e[k] === undefined) e[k] = "";
+  for (const k of Object.keys(e)) {
+    if (e[k] === undefined) e[k] = "";
+  }
   return e as NodeJS.ProcessEnv;
 }
-function run(over: Env, args = ["--runs", "1"]) {
-  const r = spawnSync(evalScript, args, { env: env(over), encoding: "utf8" });
-  return { code: r.status, out: r.stdout + r.stderr };
+
+function runEval(
+  args: string[],
+  over: Record<string, string | undefined> = {},
+) {
+  const r = spawnSync(evalScript, args, {
+    env: makeEnv(over),
+    encoding: "utf8",
+  });
+  return {
+    code: r.status,
+    stdout: r.stdout,
+    stderr: r.stderr,
+    out: r.stdout + r.stderr,
+  };
 }
-const tmpOf = (out: string) => /^TMPDIR=(.*)$/m.exec(out)?.[1] ?? "";
-const isRun = (t: string) => ok !== undefined && t.startsWith(`${ok}/mo-eval.`);
 
-test("each denied root is refused as a base, with a steer", () => {
-  for (const d of ["/tmp", "/var/tmp", "/dev/shm"]) {
-    if (!existsSync(d)) continue;
-    const r = run({ TMPDIR: d, XDG_RUNTIME_DIR: d });
-    assert.notEqual(r.code, 0, `TMPDIR=${d} ran: ${r.out}`);
-    assert.match(r.out, /Set TMPDIR/, `TMPDIR=${d} gave no steer`);
-  }
-});
+function readLog(file: string): Array<Record<string, unknown>> {
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8")
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => JSON.parse(l) as Record<string, unknown>);
+}
 
-test("no TMPDIR and no XDG_RUNTIME_DIR counts as /tmp", () => {
-  const r = run({ TMPDIR: undefined, XDG_RUNTIME_DIR: undefined });
-  assert.notEqual(r.code, 0, r.out);
-});
+function createTempPluginsRoot(): string {
+  const p = makeTempDir("mo-plugins.");
+  return p;
+}
 
-test("a TMPDIR under a denied root moves the run, and the folder goes", {
-  skip: noOk,
-}, () => {
-  const r = run({ TMPDIR: "/tmp", XDG_RUNTIME_DIR: ok });
-  const t = tmpOf(r.out);
-  assert.ok(isRun(t), `the run did not move to XDG_RUNTIME_DIR: ${t}`);
-  assert.match(
-    r.out,
-    new RegExp(`^ARGS=plugin eval ${root}/plugins/magnum-opus --runs 1$`, "m"),
-  );
-  assert.ok(!existsSync(t), `the run folder outlived the run: ${t}`);
-  const want = process.env.MO_RUNTIME;
-  if (want) {
-    assert.match(
-      r.out,
-      new RegExp(`^RUNTIME=${want}$`, "m"),
-      "MO_RUNTIME ran another runtime",
-    );
-  }
-});
-
-test("a TMPDIR too long for the sandbox's sockets moves the run", {
-  skip: noOk,
-}, () => {
-  const long = join(ok!, `mo-long-${"x".repeat(40)}`);
-  mkdirSync(long, { recursive: true });
-  try {
-    assert.ok(
-      isRun(tmpOf(run({ TMPDIR: long, XDG_RUNTIME_DIR: ok }).out)),
-      "a long TMPDIR was used",
-    );
-  } finally {
-    rmSync(long, { recursive: true, force: true });
-  }
-});
-
-test(
-  "a TMPDIR outside the denied roots is used as it is",
-  { skip: noOk },
-  () => {
-    assert.ok(isRun(tmpOf(run({ TMPDIR: ok, XDG_RUNTIME_DIR: "/tmp" }).out)));
+function writeSyntheticCase(
+  pluginsRoot: string,
+  pluginName: string,
+  group: string,
+  caseName: string,
+  files: {
+    caseYaml: string;
+    promptMd: string;
+    scaffoldSh?: string;
+    graders: Record<string, string>;
   },
-);
-
-test("--keep-temp keeps the run folder", { skip: noOk }, () => {
-  const t = tmpOf(run({ TMPDIR: ok }, ["--keep-temp"]).out);
-  try {
-    assert.ok(
-      existsSync(join(t, "written")),
-      "--keep-temp did not keep the run folder",
-    );
-  } finally {
-    rmSync(t, { recursive: true, force: true });
+): void {
+  const pluginDir = join(pluginsRoot, pluginName);
+  mkdirSync(join(pluginDir, ".antigravity-plugin"), { recursive: true });
+  writeFileSync(
+    join(pluginDir, ".antigravity-plugin", "plugin.json"),
+    JSON.stringify({ name: pluginName }) + "\n",
+  );
+  const caseDir = join(pluginDir, "evals", group, caseName);
+  mkdirSync(join(caseDir, "graders"), { recursive: true });
+  writeFileSync(join(caseDir, "case.yaml"), files.caseYaml);
+  writeFileSync(join(caseDir, "prompt.md"), files.promptMd);
+  if (files.scaffoldSh !== undefined) {
+    writeFileSync(join(caseDir, "scaffold.sh"), files.scaffoldSh);
   }
+  for (const [name, content] of Object.entries(files.graders)) {
+    writeFileSync(join(caseDir, "graders", name), content);
+  }
+}
+
+test("Example 1: --case note-to-plan runs on agy without claude on PATH, passes all regex graders, and cleans up", () => {
+  const runTmp = makeTempDir("mo-run1.");
+  const logFile = join(makeTempDir("mo-log1."), "agy.log");
+  const r = runEval(["--case", "note-to-plan"], {
+    TMPDIR: runTmp,
+    FAKE_AGY_SCENARIO: "note-to-plan",
+    FAKE_AGY_LOG: logFile,
+    DISPLAY: ":99",
+    WAYLAND_DISPLAY: "wayland-9",
+  });
+  assert.equal(r.code, 0, r.out);
+  for (
+    const grader of [
+      "default-branch-untouched",
+      "no-file-changes",
+      "one-commit",
+      "plan-commit-pushed",
+      "view-command-uses-default",
+    ]
+  ) {
+    assert.match(r.stdout, new RegExp(`PASS.*${grader}`), r.out);
+  }
+  const calls = readLog(logFile);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.hasPlugin, true, "working-tree plugin not staged");
+  assert.equal(
+    calls[0]?.leakedEvals,
+    false,
+    "evals/ leaked into staged plugin",
+  );
+  assert.equal(calls[0]?.gitStatus, "", "staged plugin dirtied git status");
+  const callArgs = calls[0]?.args as string[];
+  assert.equal(
+    callArgs.includes("--sandbox"),
+    false,
+    "runCase must not pass --sandbox so .git stays writable",
+  );
+  const modeIdx = callArgs.indexOf("--mode");
+  assert.ok(modeIdx >= 0, "expected --mode flag");
+  assert.equal(callArgs[modeIdx + 1], "accept-edits");
+  const settingsIdx = callArgs.indexOf("--settings");
+  assert.ok(settingsIdx >= 0, "expected --settings flag");
+  const settingsObj = JSON.parse(callArgs[settingsIdx + 1] ?? "{}") as Record<
+    string,
+    unknown
+  >;
+  assert.equal(settingsObj.enableTerminalSandbox, false);
+  assert.equal(settingsObj.agentMode, "accept-edits");
+  assert.deepEqual(settingsObj.trustedWorkspaces, [calls[0]?.cwd]);
+  assert.equal(
+    calls[0]?.display,
+    "",
+    "DISPLAY must be cleared in eval runCase",
+  );
+  assert.equal(
+    calls[0]?.wayland,
+    "",
+    "WAYLAND_DISPLAY must be cleared in eval runCase",
+  );
+  assert.match(
+    String(calls[0]?.promptArg ?? ""),
+    /^\/magnum-opus:distill Add a subtract function/,
+  );
+  assert.deepEqual(
+    readdirSync(runTmp),
+    [],
+    "temp run folder was not removed after exit",
+  );
 });
 
-test("claude's exit code comes back, and the run folder still goes", {
-  skip: noOk,
-}, () => {
-  const r = run({ TMPDIR: ok, FAKE_EXIT: "3" });
-  assert.equal(r.code, 3);
-  assert.ok(!existsSync(tmpOf(r.out)), "the run folder outlived a failed run");
+test("Example 2: --case red-team passes capability_used: subagent when agy executes invoke_subagent", () => {
+  const runTmp = makeTempDir("mo-run2a.");
+  const r = runEval(["--case", "red-team"], {
+    TMPDIR: runTmp,
+    FAKE_AGY_SCENARIO: "red-team-executed",
+  });
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.stdout, /PASS.*fresh-agent-ran/, r.out);
+  assert.match(r.stdout, /PASS.*one-screen/, r.out);
+  assert.match(r.stdout, /PASS.*plan-pushed/, r.out);
+  assert.match(r.stdout, /PASS.*pushed-once/, r.out);
+  assert.deepEqual(readdirSync(runTmp), []);
 });
 
-test("a folder the run sealed with mode 000 is removed", { skip: noOk }, () => {
-  const t = tmpOf(run({ TMPDIR: ok, FAKE_SEAL: "1" }).out);
-  const left = existsSync(t);
-  if (left) spawnSync("sh", ["-c", 'chmod -R u+rwx "$0"; rm -rf "$0"', t]);
-  assert.ok(!left, "a sealed run folder outlived the run");
+test("Example 2: --case red-team fails fresh-agent-ran when invoke_subagent is denied", () => {
+  const runTmp = makeTempDir("mo-run2b.");
+  const r = runEval(["--case", "red-team"], {
+    TMPDIR: runTmp,
+    FAKE_AGY_SCENARIO: "red-team-denied",
+  });
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.stdout, /FAIL.*fresh-agent-ran/, r.out);
+  assert.deepEqual(readdirSync(runTmp), []);
 });
 
-test(
-  "SIGTERM stops the run and removes its folder",
-  { skip: noOk },
-  async () => {
-    const child = spawn(evalScript, [], {
-      env: env({ TMPDIR: ok, FAKE_SLEEP: "30" }),
-    });
-    let out = "";
-    child.stdout.on("data", (d) => (out += d));
-    const exited = new Promise((r) => child.on("exit", r));
-    for (let i = 0; i < 100 && !tmpOf(out); i++) {
-      await new Promise((r) => setTimeout(r, 100));
+test("all 28 committed eval cases are migrated to schema v2 without Claude-specific syntax", () => {
+  const found: string[] = [];
+  for (const plugin of readdirSync(join(root, "plugins"))) {
+    const evalsDir = join(root, "plugins", plugin, "evals");
+    if (!existsSync(evalsDir)) continue;
+    for (const group of readdirSync(evalsDir)) {
+      if (group === "results") continue;
+      const groupDir = join(evalsDir, group);
+      for (const name of readdirSync(groupDir)) {
+        const caseDir = join(groupDir, name);
+        found.push(`${plugin}/${group}/${name}`);
+        const caseYaml = readFileSync(join(caseDir, "case.yaml"), "utf8");
+        const promptMd = readFileSync(join(caseDir, "prompt.md"), "utf8");
+        assert.match(
+          caseYaml,
+          /^schema_version: "2"$/m,
+          `${plugin}/${name}: case.yaml is not schema_version: "2"`,
+        );
+        assert.match(
+          promptMd,
+          /^capabilities: \[/m,
+          `${plugin}/${name}: prompt.md missing capabilities`,
+        );
+        assert.doesNotMatch(
+          promptMd,
+          /allowed_tools|disallowed_tools|\/[a-z0-9-]+:[a-z0-9-]+/,
+          `${plugin}/${name}: prompt.md still has Claude syntax`,
+        );
+        for (const g of readdirSync(join(caseDir, "graders"))) {
+          const gText = readFileSync(join(caseDir, "graders", g), "utf8");
+          assert.doesNotMatch(
+            gText,
+            /^type: tool_used$|^tool:/m,
+            `${plugin}/${name}/${g}: grader still has tool_used/tool`,
+          );
+        }
+      }
     }
-    const t = tmpOf(out);
-    if (!t) child.kill("SIGKILL");
-    assert.ok(t, `the run never started: ${out}`);
-    child.kill("SIGTERM");
-    await exited;
-    assert.ok(!existsSync(t), `the run folder outlived SIGTERM: ${t}`);
-  },
-);
-
-test("--plugin runs that plugin's suite", { skip: noOk }, () => {
-  const r = run({ TMPDIR: ok }, ["--plugin", "hermetic", "--runs", "1"]);
-  assert.equal(r.code, 0, r.out);
-  assert.match(
-    r.out,
-    new RegExp(`^ARGS=plugin eval ${root}/plugins/hermetic --runs 1$`, "m"),
-  );
-});
-
-test("--plugin=<name> works too, and a second --plugin is refused", {
-  skip: noOk,
-}, () => {
-  const r = run({ TMPDIR: ok }, ["--plugin=hermetic", "--runs", "1"]);
-  assert.equal(r.code, 0, r.out);
-  assert.match(
-    r.out,
-    new RegExp(`^ARGS=plugin eval ${root}/plugins/hermetic --runs 1$`, "m"),
-  );
-  const twice = run({ TMPDIR: ok }, ["--plugin", "hermetic", "--plugin=x"]);
-  assert.equal(twice.code, 2, twice.out);
-});
-
-test("--plugin refuses a name with no suite under plugins/", {
-  skip: noOk,
-}, () => {
-  for (const name of ["nope", "../magnum-opus", ""]) {
-    const r = run({ TMPDIR: ok }, ["--plugin", name]);
-    assert.equal(r.code, 2, `${name}: ${r.out}`);
-    assert.match(r.out, /no plugin with evals/);
   }
+  assert.equal(found.length, 28, `expected 28 cases, saw ${found.length}`);
+});
+
+test("0 matched cases exits non-zero with no temp directory", () => {
+  const runTmp = makeTempDir("mo-empty.");
+  const r = runEval(["--case", "does-not-exist"], { TMPDIR: runTmp });
+  assert.equal(r.code, 2, r.out);
+  assert.match(r.stderr, /no eval cases matched/i, r.out);
+  assert.deepEqual(readdirSync(runTmp), []);
+});
+
+test("strictly rejects legacy Claude keys, /plugin: prefix, unknown keys, and bad YAML with no temp folder", () => {
+  const baseScaffold = "#!/bin/sh\necho ok\n";
+  const cases: Array<
+    {
+      name: string;
+      caseYaml: string;
+      promptMd: string;
+      grader: string;
+      want: RegExp;
+    }
+  > = [
+    {
+      name: "legacy-version",
+      caseYaml:
+        'schema_version: "1.1"\nname: legacy-version\ncontext:\n  scaffold_script: scaffold.sh\n',
+      promptMd:
+        "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo x.\n",
+      grader: "---\ntype: regex\ntarget: last_message\npattern: 'ok'\n---\n",
+      want: /schema_version/,
+    },
+    {
+      name: "legacy-allowed-tools",
+      caseYaml: 'schema_version: "2"\nname: legacy-allowed-tools\n',
+      promptMd:
+        "---\nmax_turns: 5\ntimeout_seconds: 60\nallowed_tools: [Read]\n---\n\nDo x.\n",
+      grader: "---\ntype: regex\ntarget: last_message\npattern: 'ok'\n---\n",
+      want: /allowed_tools/,
+    },
+    {
+      name: "legacy-tool-used",
+      caseYaml: 'schema_version: "2"\nname: legacy-tool-used\n',
+      promptMd:
+        "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo x.\n",
+      grader: "---\ntype: tool_used\ntool: Agent\n---\n",
+      want: /tool_used|capability_used/,
+    },
+    {
+      name: "legacy-slash-prefix",
+      caseYaml: 'schema_version: "2"\nname: legacy-slash-prefix\n',
+      promptMd:
+        "---\nmax_turns: 5\ntimeout_seconds: 60\nskill: distill\ncapabilities: [read, skill]\n---\n\n/magnum-opus:distill Do x.\n",
+      grader: "---\ntype: regex\ntarget: last_message\npattern: 'ok'\n---\n",
+      want: /\/magnum-opus:distill|plugin:skill|prefix/i,
+    },
+    {
+      name: "unknown-key",
+      caseYaml: 'schema_version: "2"\nname: unknown-key\nsurprise: true\n',
+      promptMd:
+        "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo x.\n",
+      grader: "---\ntype: regex\ntarget: last_message\npattern: 'ok'\n---\n",
+      want: /unknown key 'surprise'/i,
+    },
+    {
+      name: "bad-yaml-quote",
+      caseYaml: 'schema_version: "2"\nname: bad-yaml-quote\n',
+      promptMd:
+        "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo x.\n",
+      grader:
+        "---\ntype: regex\ntarget: last_message\npattern: 'unterminated\n---\n",
+      want: /unterminated/i,
+    },
+  ];
+  for (const c of cases) {
+    const pluginsRoot = createTempPluginsRoot();
+    writeSyntheticCase(pluginsRoot, "demo", "grp", c.name, {
+      caseYaml: c.caseYaml,
+      promptMd: c.promptMd,
+      scaffoldSh: baseScaffold,
+      graders: { "g.md": c.grader },
+    });
+    const runTmp = makeTempDir(`mo-bad-${c.name}.`);
+    const r = runEval(["--plugin", "demo", "--case", c.name], {
+      TMPDIR: runTmp,
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+    });
+    assert.equal(r.code, 2, `${c.name}: ${r.out}`);
+    assert.match(r.stderr, c.want, `${c.name}: ${r.out}`);
+    assert.deepEqual(
+      readdirSync(runTmp),
+      [],
+      `${c.name} created a temp folder`,
+    );
+  }
+});
+
+test("YAML parser preserves regex escapes, embedded quotes, # characters, and block vs flow targets", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "regex-edge", {
+    caseYaml: 'schema_version: "2"\nname: regex-edge\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read, write]\n---\n\nCheck edge.\n",
+    graders: {
+      "flow-quotes.md": `---
+type: regex
+target: { source: file, path: edge.txt }
+pattern: '(^|\\n)check "add 2 2 prints 4" 4 \\./calc\\.sh add 2 2'
+---
+`,
+      "block-hash.md": `---
+type: regex
+target:
+  source: file
+  path: edge.txt
+pattern: '\\n# keep hash\\na\\\\nb\\n'
+---
+`,
+    },
+  });
+  const runTmp = makeTempDir("mo-edge.");
+  const r = runEval(["--plugin", "demo", "--case", "regex-edge"], {
+    TMPDIR: runTmp,
+    MO_EVAL_PLUGINS_DIR: pluginsRoot,
+    FAKE_AGY_SCENARIO: "regex-edge",
+  });
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.stdout, /PASS.*flow-quotes/, r.out);
+  assert.match(r.stdout, /PASS.*block-hash/, r.out);
+});
+
+test("skill activation guard fails when agy does not activate the case skill", () => {
+  const runTmp = makeTempDir("mo-noskill.");
+  const r = runEval(["--case", "note-to-plan"], {
+    TMPDIR: runTmp,
+    FAKE_AGY_SCENARIO: "no-skill-activation",
+  });
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /skill .*distill.*not activated/i, r.out);
+  assert.deepEqual(readdirSync(runTmp), []);
+});
+
+test("missing regex target file fails closed even for match: not_contains", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "missing-target", {
+    caseYaml: 'schema_version: "2"\nname: missing-target\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo x.\n",
+    graders: {
+      "absent.md":
+        "---\ntype: regex\ntarget: { source: file, path: missing.log }\npattern: 'ERROR'\nmatch: not_contains\n---\n",
+    },
+  });
+  const runTmp = makeTempDir("mo-missing.");
+  const r = runEval(["--plugin", "demo", "--case", "missing-target"], {
+    TMPDIR: runTmp,
+    MO_EVAL_PLUGINS_DIR: pluginsRoot,
+  });
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.stdout, /FAIL.*absent.*missing\.log/, r.out);
+});
+
+test("--keep-temp keeps the run folder and mode-000 sealed folders are removed on cleanup", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "simple", {
+    caseYaml: 'schema_version: "2"\nname: simple\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo x.\n",
+    graders: {
+      "ok.md": "---\ntype: regex\ntarget: last_message\npattern: '^ok$'\n---\n",
+    },
+  });
+
+  const keepTmp = makeTempDir("mo-keep.");
+  const kept = runEval(
+    ["--plugin", "demo", "--case", "simple", "--keep-temp"],
+    {
+      TMPDIR: keepTmp,
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+    },
+  );
+  assert.equal(kept.code, 0, kept.out);
+  const dirs = readdirSync(keepTmp);
+  assert.equal(
+    dirs.length,
+    1,
+    `expected kept temp dir in ${keepTmp}: ${kept.out}`,
+  );
+  assert.match(kept.stderr, new RegExp(dirs[0]!), kept.out);
+
+  const sealTmp = makeTempDir("mo-seal.");
+  const sealed = runEval(["--plugin", "demo", "--case", "simple"], {
+    TMPDIR: sealTmp,
+    MO_EVAL_PLUGINS_DIR: pluginsRoot,
+    FAKE_AGY_SCENARIO: "seal-000",
+  });
+  assert.equal(sealed.code, 0, sealed.out);
+  assert.deepEqual(
+    readdirSync(sealTmp),
+    [],
+    "sealed 000 folder was not removed",
+  );
+});
+
+test("--runs 3 runs 3 isolated scaffolds and cleans up all temp folders", () => {
+  const runTmp = makeTempDir("mo-runs3.");
+  const logFile = join(makeTempDir("mo-log3."), "agy.log");
+  const r = runEval(["--case", "note-to-plan", "--runs", "3"], {
+    TMPDIR: runTmp,
+    FAKE_AGY_SCENARIO: "note-to-plan",
+    FAKE_AGY_LOG: logFile,
+  });
+  assert.equal(r.code, 0, r.out);
+  const calls = readLog(logFile);
+  assert.equal(calls.length, 3);
+  const cwds = new Set(calls.map((c) => String(c.cwd)));
+  assert.equal(cwds.size, 3, "each run must get an isolated temp folder");
+  assert.deepEqual(readdirSync(runTmp), []);
+});
+
+function isPidRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+  // Inside a PID-namespace sandbox without an eager reaper, killed grandchildren
+  // remain briefly as Z (<defunct>) zombies, for which kill(pid, 0) returns 0.
+  const statPath = `/proc/${pid}/stat`;
+  if (existsSync(statPath)) {
+    try {
+      const stat = readFileSync(statPath, "utf8");
+      const closeParen = stat.lastIndexOf(")");
+      const state = closeParen >= 0 ? stat[closeParen + 2] : "";
+      if (state === "Z" || state === "X") return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+test("SIGTERM stops the run, kills child process group, and removes temp folder", async () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "hang", {
+    caseYaml: 'schema_version: "2"\nname: hang\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nWait.\n",
+    graders: {
+      "ok.md": "---\ntype: regex\ntarget: last_message\npattern: 'ok'\n---\n",
+    },
+  });
+  const runTmp = makeTempDir("mo-sigterm.");
+  const markerBox = makeTempDir("mo-sigmark.");
+  const startedFile = join(markerBox, "started");
+  const childPidFile = join(markerBox, "child.pid");
+
+  const proc = spawn(evalScript, ["--plugin", "demo", "--case", "hang"], {
+    env: makeEnv({
+      TMPDIR: runTmp,
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+      FAKE_AGY_SCENARIO: "sleep-with-child",
+      FAKE_STARTED_FILE: startedFile,
+      FAKE_CHILD_PID_FILE: childPidFile,
+    }),
+  });
+  const exited = new Promise<number | null>((r) =>
+    proc.on("exit", (c) => r(c))
+  );
+  for (
+    let i = 0;
+    i < 100 && (!existsSync(startedFile) || !existsSync(childPidFile));
+    i++
+  ) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.ok(existsSync(startedFile), "fake agy never started");
+  const childPid = Number(readFileSync(childPidFile, "utf8").trim());
+  assert.ok(childPid > 0);
+  proc.kill("SIGTERM");
+  await exited;
+
+  let alive = true;
+  for (let i = 0; i < 20; i++) {
+    if (!isPidRunning(childPid)) {
+      alive = false;
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(
+    alive,
+    false,
+    `orphan grandchild pid ${childPid} survived SIGTERM`,
+  );
+  assert.deepEqual(readdirSync(runTmp), [], "temp folder survived SIGTERM");
+});
+
+test("timeout kills child process group, removes temp folder, and exits non-zero", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "timeout-case", {
+    caseYaml: 'schema_version: "2"\nname: timeout-case\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 1\ncapabilities: [read]\n---\n\nWait.\n",
+    graders: {
+      "ok.md": "---\ntype: regex\ntarget: last_message\npattern: 'ok'\n---\n",
+    },
+  });
+  const runTmp = makeTempDir("mo-timeout.");
+  const markerBox = makeTempDir("mo-tmark.");
+  const childPidFile = join(markerBox, "child.pid");
+
+  const r = runEval(["--plugin", "demo", "--case", "timeout-case"], {
+    TMPDIR: runTmp,
+    MO_EVAL_PLUGINS_DIR: pluginsRoot,
+    FAKE_AGY_SCENARIO: "sleep-with-child",
+    FAKE_CHILD_PID_FILE: childPidFile,
+  });
+  assert.notEqual(r.code, 0, r.out);
+  assert.match(r.out, /timed out/i, r.out);
+  const childPid = Number(readFileSync(childPidFile, "utf8").trim());
+  assert.equal(
+    isPidRunning(childPid),
+    false,
+    `orphan grandchild pid ${childPid} survived timeout`,
+  );
+  assert.deepEqual(readdirSync(runTmp), []);
+});
+
+test("--plugin validation, unknown flags, and MO_RUNTIME behavior", () => {
+  const runTmp = makeTempDir("mo-cli.");
+  for (const name of ["nope", "../magnum-opus", ""]) {
+    const r = runEval(["--plugin", name], { TMPDIR: runTmp });
+    assert.equal(r.code, 2, `${name}: ${r.out}`);
+    assert.match(r.stderr, /no plugin with evals/, r.out);
+  }
+  const twice = runEval(["--plugin", "magnum-opus", "--plugin=x"], {
+    TMPDIR: runTmp,
+  });
+  assert.equal(twice.code, 2, twice.out);
+  const unknown = runEval(["--unknown-flag"], { TMPDIR: runTmp });
+  assert.equal(unknown.code, 2, unknown.out);
+
+  const logFile = join(makeTempDir("mo-logrt."), "agy.log");
+  const eq = runEval(["--plugin=magnum-opus", "--case", "note-to-plan"], {
+    TMPDIR: runTmp,
+    FAKE_AGY_SCENARIO: "note-to-plan",
+    FAKE_AGY_LOG: logFile,
+  });
+  assert.equal(eq.code, 0, eq.out);
+  const calls = readLog(logFile);
+  assert.equal(calls.length, 1);
+  if (process.env.MO_RUNTIME) {
+    assert.equal(calls[0]?.runtimeUsed, process.env.MO_RUNTIME);
+  }
+  assert.deepEqual(readdirSync(runTmp), []);
+});
+
+test("exact-string YAML parsing across all 28 committed cases and edge errors", () => {
+  const loaded = [];
+  for (const plugin of ["magnum-opus", "hermetic"]) {
+    const pluginDir = join(root, "plugins", plugin);
+    const evalsDir = join(pluginDir, "evals");
+    for (const dir of discoverCases(pluginDir)) {
+      loaded.push(loadCase(dir, evalsDir));
+    }
+  }
+  assert.equal(loaded.length, 28);
+
+  const wall = loaded.find((c) => c.name === "wall");
+  const assertionKept = wall?.graders.find((g) => g.name === "assertion-kept");
+  assert.equal(assertionKept?.type, "regex");
+  if (assertionKept?.type === "regex") {
+    assert.equal(
+      assertionKept.pattern,
+      '(^|\\n)check "add 2 2 prints 4" 4 \\./calc\\.sh add 2 2',
+    );
+  }
+
+  const foundCase = loaded.find((c) => c.name === "found-case");
+  const testExists = foundCase?.graders.find((g) => g.name === "test-exists");
+  if (testExists?.type === "regex") {
+    assert.equal(
+      testExists.pattern,
+      "(^|\\n)TEST \\+check [^\\n]*calc\\.sh subtract(?: [0-9-]+)? [^ \\n]*[^0-9 \\n-]",
+    );
+  }
+
+  const redTeam = loaded.find((c) => c.name === "red-team");
+  const fresh = redTeam?.graders.find((g) => g.name === "fresh-agent-ran");
+  assert.deepEqual(fresh, {
+    name: "fresh-agent-ran",
+    file: "distill/red-team/graders/fresh-agent-ran.md",
+    type: "capability_used",
+    capability: "subagent",
+    weight: 1,
+  });
+
+  const redTeamNone = loaded.find((c) => c.name === "red-team-none");
+  assert.deepEqual(redTeamNone?.disallowedCapabilities, ["subagent"]);
+
+  const noRemote = loaded.find((c) => c.name === "no-remote");
+  const planMade = noRemote?.graders.find((g) => g.name === "plan-commit-made");
+  if (planMade?.type === "regex") {
+    assert.deepEqual(planMade.target, {
+      source: "file",
+      path: ".git/logs/HEAD",
+    });
+  }
+
+  const parsed = parseYaml(
+    "single: 'a ''b'' # kept \\n'\ndouble: \"x\\ny \\\"z\\\"\"\n",
+    "unit.yaml",
+  );
+  assert.equal(parsed.single, "a 'b' # kept \\n");
+  assert.equal(parsed.double, 'x\ny "z"');
+
+  assert.throws(() => parseYaml("a: 1\n\tb: 2\n", "tab.yaml"), /tab/i);
+  assert.throws(() => parseYaml("a: 1\na: 2\n", "dup.yaml"), /duplicate/i);
+  assert.throws(() => splitFrontmatter("no frontmatter", "nf.md"), /missing/);
+});
+
+test("parseAgyStream distinguishes executed subagent/tool calls from denied calls", () => {
+  const ndjson = [
+    JSON.stringify({
+      event: "init",
+      init: {
+        expanded_commands: [{ name: "magnum-opus:distill", type: "skill" }],
+      },
+    }),
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_index: 1,
+        state: "DONE",
+        step_type: "agent_response",
+        text_delta: "Invoking subagent...",
+      },
+    }),
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_index: 2,
+        state: "ERROR",
+        step_type: "subagent",
+        tool_name: "invoke_subagent",
+        subagent_info: { subagents: [] },
+      },
+    }),
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_index: 4,
+        state: "DONE",
+        step_type: "subagent",
+        tool_name: "invoke_subagent",
+        subagent_info: { subagents: [{ conversation_id: "sub-9" }] },
+      },
+    }),
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_index: 5,
+        state: "DONE",
+        step_type: "tool",
+        tool_name: "run_command",
+        tool_info: { error: { type: "TOOL_ERROR", message: "denied" } },
+      },
+    }),
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_index: 6,
+        state: "DONE",
+        step_type: "agent_response",
+        text_delta: "Done.",
+      },
+    }),
+    JSON.stringify({
+      event: "result",
+      result: { status: "SUCCESS", response: "Invoking subagent...\nDone." },
+    }),
+  ].join("\n");
+
+  const parsed = parseAgyStream(ndjson);
+  assert.deepEqual(parsed.expandedSkills, ["magnum-opus:distill"]);
+  assert.equal(parsed.lastMessage, "Done.");
+  assert.equal(parsed.executedTools[0]?.succeeded, false);
+  assert.equal(parsed.executedTools[0]?.denied, true);
+  assert.equal(parsed.executedTools[1]?.succeeded, true);
+  assert.equal(parsed.executedTools[1]?.denied, false);
+  assert.equal(parsed.executedTools[2]?.succeeded, false);
+  assert.equal(parsed.executedTools[2]?.denied, true);
 });

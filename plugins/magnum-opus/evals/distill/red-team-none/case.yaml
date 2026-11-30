@@ -1,7 +1,7 @@
 # Given a note that says users can delete their own posts
 # When the person types distill with it, and the coding agent cannot start a fresh agent
 # Then the pushed plan's Risks says the red team did not run
-schema_version: "1.1"
+schema_version: "2"
 name: red-team-none
 proves: [distill/red-team-it]
 context:
