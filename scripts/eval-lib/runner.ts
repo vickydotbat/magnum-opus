@@ -321,15 +321,19 @@ async function runSingleCase(
       };
     }
 
-    const graders = await gradeCaseRun(
-      evalCase,
-      workdir,
-      adapter,
-      result,
-      judge,
-      semaphore,
-      tracker,
-    );
+    if (result.exitCode !== 0 || result.status === "ERROR") {
+      const detail = result.error ??
+        (result.stderr.trim() || `exit ${result.exitCode}`);
+      return {
+        run: runIndex,
+        passed: false,
+        score: 0,
+        durationMs: Date.now() - startMs,
+        failure: `${adapter.name} failed: ${detail}`,
+        infraFailure: true,
+        graders: [],
+      };
+    }
 
     if (pluginMode === "disabled") {
       if (
@@ -344,7 +348,7 @@ async function runSingleCase(
           failure:
             `baseline leaked skill '${evalCase.skill}' — global plugin was not disabled`,
           infraFailure: true,
-          graders,
+          graders: [],
         };
       }
     } else if (
@@ -358,23 +362,19 @@ async function runSingleCase(
         durationMs: Date.now() - startMs,
         failure:
           `skill '${evalCase.skill}' was not activated by ${adapter.name}`,
-        graders,
+        graders: [],
       };
     }
 
-    if (result.exitCode !== 0 || result.status === "ERROR") {
-      const detail = result.error ??
-        (result.stderr.trim() || `exit ${result.exitCode}`);
-      return {
-        run: runIndex,
-        passed: false,
-        score: 0,
-        durationMs: Date.now() - startMs,
-        failure: `${adapter.name} failed: ${detail}`,
-        infraFailure: true,
-        graders,
-      };
-    }
+    const graders = await gradeCaseRun(
+      evalCase,
+      workdir,
+      adapter,
+      result,
+      judge,
+      semaphore,
+      tracker,
+    );
 
     const passed = graders.every((g) => g.passed);
     const score = computeRunScore(undefined, graders);

@@ -176,6 +176,7 @@ export function spawnManaged(
       stderr += chunk;
     });
 
+    child.stdin?.on("error", () => {});
     if (opts.stdinData !== undefined) {
       child.stdin?.write(opts.stdinData);
     }

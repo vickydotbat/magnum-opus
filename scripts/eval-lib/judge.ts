@@ -106,19 +106,27 @@ export function createCommandJudgeAdapter(command: string): JudgeAdapter {
     async vote(req: JudgeRequest): Promise<JudgeVote> {
       const scratchDir = req.tracker.createTempDir("mo-judge.");
       try {
-        const res = await spawnManaged("sh", ["-c", command], {
-          cwd: scratchDir,
-          env: {
-            ...process.env,
-            DISPLAY: "",
-            WAYLAND_DISPLAY: "",
-            GIT_CONFIG_GLOBAL: "/dev/null",
-            GIT_CONFIG_NOSYSTEM: "1",
-          },
-          stdinData: req.prompt,
-          timeoutMs: req.timeoutSeconds * 1000,
-          tracker: req.tracker,
-        });
+        let res;
+        try {
+          res = await spawnManaged("sh", ["-c", command], {
+            cwd: scratchDir,
+            env: {
+              ...process.env,
+              DISPLAY: "",
+              WAYLAND_DISPLAY: "",
+              GIT_CONFIG_GLOBAL: "/dev/null",
+              GIT_CONFIG_NOSYSTEM: "1",
+            },
+            stdinData: req.prompt,
+            timeoutMs: req.timeoutSeconds * 1000,
+            tracker: req.tracker,
+          });
+        } catch (e) {
+          return {
+            status: "error",
+            reason: `judge command spawn failed: ${(e as Error).message}`,
+          };
+        }
         if (res.timedOut) {
           return {
             status: "error",

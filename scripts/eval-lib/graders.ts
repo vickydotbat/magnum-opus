@@ -1,5 +1,5 @@
 // Case graders: regex (fail-closed on missing files), capability_used, and llm.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
 import type { AgentRunResult, HarnessAdapter, JudgeVote } from "./adapter.ts";
 import type {
@@ -28,6 +28,16 @@ function resolveInsideWorkdir(workdir: string, relPath: string): string {
   const rel = relative(base, full);
   if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`)) {
     throw new Error(`target path escapes workdir: ${relPath}`);
+  }
+  if (existsSync(full)) {
+    const realBase = realpathSync(base);
+    const realFull = realpathSync(full);
+    const realRel = relative(realBase, realFull);
+    if (
+      realRel === "" || realRel === ".." || realRel.startsWith(`..${sep}`)
+    ) {
+      throw new Error(`target path escapes workdir via symlink: ${relPath}`);
+    }
   }
   return full;
 }

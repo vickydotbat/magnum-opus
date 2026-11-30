@@ -1146,10 +1146,18 @@ test("parseAgyStream distinguishes executed subagent/tool calls from denied call
       event: "step_update",
       step_update: {
         step_index: 4,
-        state: "DONE",
+        state: "RUNNING",
         step_type: "subagent",
         tool_name: "invoke_subagent",
         subagent_info: { subagents: [{ conversation_id: "sub-9" }] },
+      },
+    }),
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_index: 4,
+        state: "DONE",
+        step_type: "subagent",
       },
     }),
     JSON.stringify({
@@ -1821,5 +1829,96 @@ test("Example 6: --plugin hermetic refuses Claude-only hooks/hooks.json with zer
     TMPDIR: runTmp,
   });
   assert.equal(badAbl.code, 2, badAbl.out);
+  assert.deepEqual(readdirSync(runTmp), []);
+});
+
+test("review guards: crashed/unactivated runs skip LLM judge, fast-exit judge avoids EPIPE, and symlinks cannot escape workdir", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  const longRubric = "Check carefully. ".repeat(12_000);
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "llm-guard", {
+    caseYaml: 'schema_version: "2"\nname: llm-guard\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 60\nskill: demo\ncapabilities: [read]\n---\n\nCheck it.\n",
+    graders: {
+      "rubric.md": `---\ntype: llm\n---\n${longRubric}\n`,
+    },
+  });
+
+  const runTmp = makeTempDir("mo-guard.");
+  const resDir = makeTempDir("mo-guard-res.");
+  const judgeLog = join(makeTempDir("mo-guard-jlog."), "judge.log");
+
+  const crashed = runEval(
+    [
+      "--plugin",
+      "demo",
+      "--case",
+      "llm-guard",
+      "--judge-cmd",
+      `echo called >> '${judgeLog}'; echo '{"pass":true,"reason":"ok"}'`,
+      "--results-dir",
+      resDir,
+    ],
+    {
+      TMPDIR: runTmp,
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+      FAKE_AGY_SCENARIO: "fail-exit",
+    },
+  );
+  assert.equal(crashed.code, 1, crashed.out);
+  assert.equal(
+    existsSync(judgeLog),
+    false,
+    "LLM judge must not run when harness exits non-zero",
+  );
+  assert.deepEqual(readdirSync(runTmp), []);
+
+  const fastExit = runEval(
+    [
+      "--plugin",
+      "demo",
+      "--case",
+      "llm-guard",
+      "--judge-cmd",
+      "exit 1",
+      "--results-dir",
+      resDir,
+    ],
+    {
+      TMPDIR: runTmp,
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+      FAKE_AGY_SCENARIO: "no-skill",
+    },
+  );
+  assert.equal(fastExit.code, 1, fastExit.out);
+  assert.match(fastExit.out, /was not activated/, fastExit.out);
+
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "epipe-case", {
+    caseYaml: 'schema_version: "2"\nname: epipe-case\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nCheck it.\n",
+    graders: {
+      "rubric.md": `---\ntype: llm\n---\n${longRubric}\n`,
+    },
+  });
+  const epipe = runEval(
+    [
+      "--plugin",
+      "demo",
+      "--case",
+      "epipe-case",
+      "--judge-cmd",
+      "exit 1",
+      "--results-dir",
+      resDir,
+    ],
+    {
+      TMPDIR: runTmp,
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+      FAKE_AGY_SCENARIO: "no-skill",
+    },
+  );
+  assert.equal(epipe.code, 1, epipe.out);
+  assert.match(epipe.stdout, /judge command failed/i, epipe.out);
   assert.deepEqual(readdirSync(runTmp), []);
 });

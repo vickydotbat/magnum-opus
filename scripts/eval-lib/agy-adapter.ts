@@ -239,12 +239,15 @@ export function parseAgyStream(stdout: string): StreamState {
           : typeof toolInfo?.name === "string"
           ? toolInfo.name
           : undefined;
+        const prev = steps.get(idx);
         steps.set(idx, {
-          stepType,
-          toolName,
-          state,
-          toolError: toolErr,
-          subagentIds,
+          stepType: stepType || prev?.stepType || "",
+          toolName: toolName ?? prev?.toolName,
+          state: state || prev?.state || "",
+          toolError: toolErr ?? prev?.toolError,
+          subagentIds: subagentIds.length > 0
+            ? subagentIds
+            : (prev?.subagentIds ?? []),
         });
       }
       continue;
@@ -315,6 +318,10 @@ export function renderAgyPrompt(
   return evalCase.promptBody;
 }
 
+function shellQuote(arg: string): string {
+  return `'${arg.replace(/'/g, "'\\''")}'`;
+}
+
 export const agyAdapter: HarnessAdapter = {
   name: "agy",
   defaultJudgeModel: "gemini-3.8-flash-low",
@@ -361,8 +368,9 @@ export const agyAdapter: HarnessAdapter = {
               hooks: [
                 {
                   type: "command",
-                  command:
-                    `"${runTsPath}" --hook "${denyHookPath}" --deny ${denyList}`,
+                  command: `${shellQuote(runTsPath)} --hook ${
+                    shellQuote(denyHookPath)
+                  } --deny ${shellQuote(denyList)}`,
                 },
               ],
             },
@@ -452,19 +460,27 @@ export const agyAdapter: HarnessAdapter = {
         event: "user",
         message: { content: opts.prompt },
       }) + "\n";
-      const res = await spawnManaged("agy", args, {
-        cwd: scratchDir,
-        env: {
-          ...process.env,
-          DISPLAY: "",
-          WAYLAND_DISPLAY: "",
-          GIT_CONFIG_GLOBAL: "/dev/null",
-          GIT_CONFIG_NOSYSTEM: "1",
-        },
-        stdinData,
-        timeoutMs: opts.timeoutSeconds * 1000,
-        tracker: opts.tracker,
-      });
+      let res;
+      try {
+        res = await spawnManaged("agy", args, {
+          cwd: scratchDir,
+          env: {
+            ...process.env,
+            DISPLAY: "",
+            WAYLAND_DISPLAY: "",
+            GIT_CONFIG_GLOBAL: "/dev/null",
+            GIT_CONFIG_NOSYSTEM: "1",
+          },
+          stdinData,
+          timeoutMs: opts.timeoutSeconds * 1000,
+          tracker: opts.tracker,
+        });
+      } catch (e) {
+        return {
+          status: "error",
+          reason: `agy judge spawn failed: ${(e as Error).message}`,
+        };
+      }
       if (res.timedOut) {
         return {
           status: "error",
