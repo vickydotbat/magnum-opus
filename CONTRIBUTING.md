@@ -22,13 +22,13 @@ claude plugin validate .
 scripts/check
 ```
 
-Run the eval cases through the repo's runner. It takes the same options as `claude plugin eval`:
+Run the eval cases through the repo's portable TypeScript runner on Antigravity (`agy`), with no Claude Code CLI required:
 
 ```
-scripts/eval --scaffold --allow-tools Bash Write Edit
+scripts/eval --case <name> [--runs <n>] [--judge harness|cmd] [--judge-cmd <cmd>] [--ablation plugin|none]
 ```
 
-On Linux, `claude plugin eval` blocks writes everywhere when its temp folder is under `/tmp`, so the runner picks a short temp folder elsewhere. `scripts/eval.test.ts` checks the runner itself.
+Each case runs in an isolated temporary repository cleaned up on exit (and killed by process group on timeout or `SIGTERM`), writing results to `plugins/<plugin>/evals/results/<timestamp>/aggregate-result.json`. `scripts/eval.test.ts` checks the runner itself.
 
 ## Branches and commits
 

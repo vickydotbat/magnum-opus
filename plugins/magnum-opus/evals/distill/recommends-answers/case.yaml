@@ -2,7 +2,7 @@
 # Given a note that leaves two choices open: the export format, and where the file is saved
 # When the person types distill with the note
 # Then each question in the reply carries a recommended answer
-schema_version: "1.1"
+schema_version: "2"
 name: recommends-answers
 proves: [distill/hand-over]
 tags: [approved-spec]

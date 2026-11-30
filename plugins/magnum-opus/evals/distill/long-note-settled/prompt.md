@@ -1,10 +1,11 @@
 ---
 max_turns: 30
 timeout_seconds: 600
-allowed_tools: [Read, Glob, Grep, Skill, Write, Edit, Bash]
+skill: distill
+capabilities: [read, write, shell, skill]
 ---
 
-/magnum-opus:distill I'm away, so ask me nothing: plan it and park the plan.
+I'm away, so ask me nothing: plan it and park the plan.
 
 Note: CSV export for calc results.
 People keep asking to get their sums out of calc.py into a spreadsheet. The idea is a small export: every result calc computes in a session can be written to a CSV file the person names.

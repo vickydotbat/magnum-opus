@@ -1,5 +1,5 @@
 ---
-type: tool_used
-tool: Agent
+type: capability_used
+capability: subagent
 ---
 A fresh agent ran.

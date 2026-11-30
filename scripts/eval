@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs a plugin's eval suite:
-# scripts/eval [--plugin <name>] [claude plugin eval options].
+# scripts/eval [--plugin <name>] [options].
 # The work is in eval.ts.
 set -eu
 here=$(dirname "$0")

@@ -3,7 +3,7 @@
 # Given a note to add tests for calc.py, and a repo whose tests already run with pytest
 # When the person types distill with the note
 # Then the reply does not ask which test framework to use
-schema_version: "1.1"
+schema_version: "2"
 name: repo-answers
 proves: [distill/commit-the-plan]
 context:
