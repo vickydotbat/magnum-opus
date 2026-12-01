@@ -139,7 +139,30 @@ export function judgePath(target: string, cwd: string, ctx: Context): Verdict {
 
 // Output redirects: >, >>, >|, &>, &>> and >& with a file, each with an
 // optional descriptor number.
-const OUT = /^\d*(>>?|>\||&>>?|>&)$/;
+const OUT = /^\d*(>>?|>\||&>>?|>&|<>)$/;
+
+// The commands inside each $( ) and backtick substitution of a word.
+function inner(text: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "`") {
+      const end = text.indexOf("`", i + 1);
+      if (end < 0) break;
+      out.push(text.slice(i + 1, end));
+      i = end;
+    } else if (text[i] === "$" && text[i + 1] === "(") {
+      let depth = 0;
+      let j = i + 1;
+      for (; j < text.length; j++) {
+        if (text[j] === "(") depth++;
+        if (text[j] === ")" && --depth === 0) break;
+      }
+      out.push(text.slice(i + 2, j));
+      i = j;
+    }
+  }
+  return out;
+}
 
 // The files a command writes through a redirect or tee, with the folder each
 // is written from, following cd and sh -c as the push check does.
@@ -148,7 +171,20 @@ function writes(command: string, cwd: string, depth = 0): string[] {
   if (!segs) return [];
   const out: string[] = [];
   let dir = cwd;
+  // A subshell's cd ends with it.
+  const stack: string[] = [];
   for (const seg of segs) {
+    if (depth < 4) {
+      for (
+        const w of [
+          ...seg.words,
+          ...(seg.redirects ?? []).map((r) => r.target),
+        ]
+      ) {
+        for (const c of inner(w.text)) out.push(...writes(c, dir, depth + 1));
+      }
+    }
+    if (seg.sepAfter === "(") stack.push(dir);
     for (const r of seg.redirects ?? []) {
       if (!OUT.test(r.op) || r.target.expands) continue;
       if (r.op.endsWith(">&") && /^(\d+|-)$/.test(r.target.text)) continue;
@@ -162,21 +198,19 @@ function writes(command: string, cwd: string, depth = 0): string[] {
     if (first === "cd" && words.length <= 2) {
       const p = words[1];
       if (p && !p.expands && p.text !== "-") dir = resolve(dir, p.text);
-      continue;
     }
     if (
       SHELLS.includes(basename(first)) &&
       /^-[a-z]*c$/.test(words[1]?.text ?? "") && words[2]
     ) {
       if (depth < 4) out.push(...writes(words[2].text, dir, depth + 1));
-      continue;
-    }
-    if (basename(first) === "tee") {
+    } else if (basename(first) === "tee") {
       for (const w of words.slice(1)) {
         if (w.expands || w.text.startsWith("-")) continue;
         out.push(resolve(dir, w.text));
       }
     }
+    if (seg.sepAfter === ")") dir = stack.pop() ?? dir;
   }
   return out;
 }

@@ -163,7 +163,13 @@ function readWord(
       i += 2;
     } else {
       if ("$`*?[".includes(d) || (d === "~" && i === first)) expands = true;
-      if (d === "$" && src[i + 1] === "(") {
+      if (d === "`") {
+        // A backtick substitution can hold spaces too.
+        const close = src.indexOf("`", i + 1);
+        if (close < 0) return null;
+        text += src.slice(i, close + 1);
+        i = close;
+      } else if (d === "$" && src[i + 1] === "(") {
         // A command substitution can hold spaces: take it whole.
         let depth = 0;
         for (; i < src.length; i++) {

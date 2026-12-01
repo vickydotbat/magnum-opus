@@ -264,3 +264,36 @@ test("a refusal makes the session's folder, so the steer can be followed", () =>
   assert.equal(v.kind, "refuse");
   assert.ok(existsSync(join(tmp, "s3", MARK)));
 });
+
+test("a cd inside a subshell does not move the writes after it", () => {
+  const tmp = tmpRoot();
+  const ctx = { session: "s1", tmp };
+  for (
+    const c of ["(cd T); echo x > plan.txt", "(cd T && ls); echo x > out.txt"]
+  ) {
+    assert.equal(
+      judgeCommand(c.replaceAll("T", tmp), scratch, ctx).kind,
+      "pass",
+      c,
+    );
+  }
+});
+
+test("a write inside a command substitution, or an open for read and write, is refused", () => {
+  const tmp = tmpRoot();
+  const ctx = { session: "s1", tmp };
+  for (
+    const c of [
+      "echo $(echo x > T/a)",
+      'echo "$(echo x > T/a)"',
+      "echo `echo x > T/a`",
+      "cat <> T/a",
+    ]
+  ) {
+    assert.equal(
+      judgeCommand(c.replaceAll("T", tmp), scratch, ctx).kind,
+      "refuse",
+      c,
+    );
+  }
+});
