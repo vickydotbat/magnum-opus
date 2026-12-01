@@ -107,6 +107,32 @@ const procStat = (pid: number) =>
 const hasProc = existsSync("/proc/self/stat");
 const sleepMs = (ms: number) =>
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const stateOf = (pid: number) => {
+  try {
+    return procStat(pid)[0];
+  } catch {
+    return null; // reaped
+  }
+};
+// A zombie: sh forks a short sleep, then becomes a long one, which never
+// reaps it. Making one is setup, so it is tried a few times, each child
+// killed after.
+async function zombieProcess(): Promise<number | null> {
+  for (let tries = 0; tries < 5; tries++) {
+    const parent = spawn("sh", ["-c", "sleep 0.1 & echo $!; exec sleep 30"], {
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    children.push(parent.pid as number);
+    const pid = await new Promise<number>((done) =>
+      parent.stdout.once("data", (d) => done(Number(String(d).trim())))
+    );
+    for (let i = 0; i < 100 && stateOf(pid) !== "Z" && stateOf(pid); i++) {
+      sleepMs(20);
+    }
+    if (stateOf(pid) === "Z") return pid;
+  }
+  return null;
+}
 
 test("of sessions claiming one worktree at once, exactly one holds it, and the rest are refused until it releases", async () => {
   const { top, wt } = repo();
@@ -179,16 +205,8 @@ test(
   { skip: !hasProc },
   async () => {
     const { top, wt } = repo();
-    // sh forks true, then becomes sleep, which never reaps it.
-    const parent = spawn("sh", ["-c", "true & echo $!; exec sleep 30"], {
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    children.push(parent.pid as number);
-    const zombie = await new Promise<number>((done) =>
-      parent.stdout.once("data", (d) => done(Number(String(d).trim())))
-    );
-    for (let i = 0; i < 100 && procStat(zombie)[0] !== "Z"; i++) sleepMs(20);
-    assert.equal(procStat(zombie)[0], "Z");
+    const zombie = await zombieProcess();
+    assert.ok(zombie !== null, "no zombie after five tries");
     assert.equal(claim(wt, { session: "zombie", pid: zombie }).kind, "claimed");
     assert.equal(lockOf(top, wt)?.startsWith("hermetic lease zombie "), true);
     assert.equal(claim(wt, { session: "new", pid: me }).kind, "claimed");
@@ -196,6 +214,60 @@ test(
     assert.equal(lockOf(top, wt)?.startsWith("hermetic lease new "), true);
   },
 );
+
+test("of claims that break one stale mutex together, exactly one holds the worktree", async () => {
+  const { wt } = repo();
+  const helper = join(scratch, "claim-at.ts");
+  for (let round = 0; round < 5; round++) {
+    rmSync(leaseFile(wt), { force: true });
+    const mutex = leaseFile(wt).replace(/\.json$/, ".lock");
+    mkdirSync(mutex, { recursive: true });
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(mutex, old, old);
+    const at = Date.now() + 2500;
+    const outs = await Promise.all(
+      Array.from({ length: 8 }, (_, i) =>
+        new Promise<string>((done) => {
+          const c = spawn(runTs, [
+            helper,
+            wt,
+            `r${round}s${i}`,
+            String(me),
+            String(at),
+          ], {
+            env,
+            stdio: ["ignore", "pipe", "pipe"],
+          });
+          let out = "";
+          c.stdout.on("data", (d) => (out += d));
+          c.stderr.on("data", (d) => (out += d));
+          c.on("close", () => done(out));
+        })),
+    );
+    const won = outs.filter((o) => o.startsWith('{"kind":"claimed"'));
+    assert.equal(won.length, 1, outs.join("\n"));
+    assert.equal(
+      outs.every((o) => o.startsWith('{"kind":')),
+      true,
+      outs.join("\n"),
+    );
+  }
+});
+
+test("lease.ts unlock frees a worktree whose folder is gone", () => {
+  const { top, wt } = repo();
+  assert.equal(claim(wt, { session: "held", pid: me }).kind, "claimed");
+  ok(top, "worktree", "remove", "-f", "-f", wt);
+  const r = run(top, runTs, leaseTs, "unlock", wt);
+  assert.equal(r.status, 0, r.out);
+  assert.deepEqual(
+    readdirSync(leaseDir()).filter((f) =>
+      f.endsWith(".json") &&
+      readFileSync(join(leaseDir(), f), "utf8").includes(`"${wt}"`)
+    ),
+    [],
+  );
+});
 
 test("a live holder idle past the ten-minute TTL is evicted", () => {
   const { wt } = repo();

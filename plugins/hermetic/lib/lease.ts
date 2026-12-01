@@ -24,12 +24,14 @@ import {
   existsSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
-  rmdirSync,
+  rmSync,
   statSync,
   unlinkSync,
+  writeFileSync,
   writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -40,9 +42,7 @@ export const IDLE_TTL_MS = 10 * 60 * 1000;
 // A claim stops by this long after it starts, inside a hook's own timeout.
 const BUDGET_MS = 5000;
 // The mutex guards a few file reads and writes and never a subprocess, so one
-// older than this was left by a claim that crashed. Breaking it can race a
-// second breaker; that needs a crash and two claims inside one moment, and the
-// threshold sits far above the time the guarded work takes.
+// with no owner that is older than this was left by a claim that crashed.
 const MUTEX_STALE_MS = 3000;
 
 export type Lease = {
@@ -51,6 +51,9 @@ export type Lease = {
   start: string | null;
   updated: number;
   worktree: string;
+  // The repository's real git common folder: a session holds one worktree
+  // per repository.
+  repo: string;
 };
 export type Holder = { session: string; pid: number };
 export type Options = { now?: number; deadline?: number };
@@ -85,18 +88,53 @@ function git(cwd: string, deadline: number, ...args: string[]) {
   return { ok: r.status === 0, out: (r.stdout ?? "").trim() };
 }
 
-// The real top folder of the worktree that holds path, or null when there is
-// none yet, so a session is never bound to a worktree that failed to appear.
-function top(path: string, deadline: number): string | null {
+// The real top folder of the worktree that holds path, and its repository's
+// real git common folder, or null when there is none yet, so a session is
+// never bound to a worktree that failed to appear.
+function where(
+  path: string,
+  deadline: number,
+): { top: string; repo: string } | null {
   if (!existsSync(path)) return null;
-  const r = git(path, deadline, "rev-parse", "--show-toplevel");
-  if (!r.ok || !r.out) return null;
+  const r = git(
+    path,
+    deadline,
+    "rev-parse",
+    "--path-format=absolute",
+    "--show-toplevel",
+    "--git-common-dir",
+  );
+  const [t, c] = r.out.split("\n");
+  if (!r.ok || !t || !c) return null;
   try {
-    return realpathSync(r.out);
+    return { top: realpathSync(t), repo: realpathSync(c) };
   } catch {
     return null;
   }
 }
+const top = (path: string, deadline: number) =>
+  where(path, deadline)?.top ?? null;
+
+// The pid of the coding agent that runs this hook: the nearest ancestor that
+// is not a shell, since an agent may run a hook through sh -c. Where /proc does
+// not show the chain, the parent.
+export function agentPid(): number {
+  let pid = process.ppid;
+  for (let i = 0; i < 16; i++) {
+    let comm = "";
+    try {
+      comm = readFileSync(`/proc/${pid}/comm`, "utf8").trim();
+    } catch {
+      return pid;
+    }
+    if (!SHELLS.includes(comm)) return pid;
+    const up = Number(procStat(pid)?.[1]);
+    if (!Number.isInteger(up) || up <= 1) return pid;
+    pid = up;
+  }
+  return pid;
+}
+const SHELLS = ["sh", "bash", "dash", "zsh", "ash", "ksh", "mksh", "busybox"];
 
 // The fields of /proc/<pid>/stat after the command name: state is [0], the
 // start time [19]. Null where /proc does not show the process.
@@ -110,7 +148,7 @@ function procStat(pid: number): string[] | null {
 }
 const hasProc = () => existsSync("/proc/self/stat");
 
-function alive(l: Lease, now: number): boolean {
+export function alive(l: Lease, now = Date.now()): boolean {
   if (now - l.updated > IDLE_TTL_MS) return false;
   try {
     process.kill(l.pid, 0);
@@ -135,6 +173,7 @@ function readLease(file: string): Lease | null {
     !l || typeof l.session !== "string" || typeof l.pid !== "number" ||
     !Number.isInteger(l.pid) || l.pid <= 0 ||
     typeof l.updated !== "number" || typeof l.worktree !== "string" ||
+    typeof l.repo !== "string" ||
     (l.start !== null && typeof l.start !== "string")
   ) return null;
   return l as Lease;
@@ -165,33 +204,92 @@ function writeLease(file: string, l: Lease, fresh: boolean) {
 const pause = (ms: number) =>
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
+// The mutex is a folder that holds its owner's pid, start time and a random
+// token. It is made whole under another name and renamed into place, so no
+// one ever sees it without its owner, and a rename onto a held mutex fails.
+function acquire(mutex: string, token: string): boolean {
+  const tmp = `${mutex}.${randomBytes(6).toString("hex")}.new`;
+  try {
+    mkdirSync(tmp, { mode: 0o700 });
+  } catch (e) {
+    if ((e as { code?: string }).code !== "ENOENT") throw e;
+    mkdirSync(dirname(mutex), { recursive: true, mode: 0o700 });
+    mkdirSync(tmp, { mode: 0o700 });
+  }
+  writeFileSync(join(tmp, "owner"), token);
+  try {
+    // Replaces only a missing mutex, or an empty folder a crash left.
+    renameSync(tmp, mutex);
+    return true;
+  } catch {
+    rmSync(tmp, { recursive: true, force: true });
+    return false;
+  }
+}
+
+const ownerOf = (mutex: string): string | null => {
+  try {
+    return readFileSync(join(mutex, "owner"), "utf8");
+  } catch {
+    return null;
+  }
+};
+
+// A mutex whose owner has ended, or one with no owner that is older than
+// MUTEX_STALE_MS. Never one whose owner still runs: that one is waited for,
+// until the deadline.
+function stale(mutex: string, owner: string | null): boolean {
+  if (owner === null) {
+    try {
+      return Date.now() - statSync(mutex).mtimeMs > MUTEX_STALE_MS;
+    } catch {
+      return false; // released while we looked
+    }
+  }
+  const [pid, start] = owner.split(" ");
+  const p = Number(pid);
+  if (!Number.isInteger(p) || p <= 0) return true;
+  try {
+    process.kill(p, 0);
+  } catch (e) {
+    if ((e as { code?: string }).code !== "EPERM") return true;
+  }
+  const stat = procStat(p);
+  if (!stat) return hasProc();
+  return stat[0] === "Z" || stat[0] === "X" || stat[19] !== start;
+}
+
+// Moves the mutex out of the way, but only the one judged: a mutex someone
+// made since goes back.
+function breakMutex(mutex: string, judged: string | null) {
+  const dead = `${mutex}.${randomBytes(6).toString("hex")}.dead`;
+  try {
+    renameSync(mutex, dead);
+  } catch {
+    return; // another claim moved it first
+  }
+  if (ownerOf(dead) !== judged) {
+    try {
+      renameSync(dead, mutex);
+      return;
+    } catch {
+      // a third claim holds the name now; the moved one's owner finds it gone
+    }
+  }
+  rmSync(dead, { recursive: true, force: true });
+}
+
 function withMutex<T>(file: string, deadline: number, fn: () => T): T {
   const mutex = file.replace(/\.json$/, ".lock");
+  const token = `${process.pid} ${procStat(process.pid)?.[19] ?? "?"} ${
+    randomBytes(6).toString("hex")
+  }`;
   for (;;) {
-    try {
-      mkdirSync(mutex);
-      break;
-    } catch (e) {
-      const code = (e as { code?: string }).code;
-      if (code === "ENOENT") {
-        mkdirSync(dirname(mutex), { recursive: true, mode: 0o700 });
-        continue;
-      }
-      if (code !== "EEXIST") throw e;
-    }
-    let age = 0;
-    try {
-      age = Date.now() - statSync(mutex).mtimeMs;
-    } catch {
-      continue; // released while we looked
-    }
+    if (acquire(mutex, token)) break;
+    const owner = ownerOf(mutex);
     // Never wait past the deadline: a wedged mutex must not wedge the agent.
-    if (age > MUTEX_STALE_MS || Date.now() >= deadline) {
-      try {
-        rmdirSync(mutex);
-      } catch {
-        // another claim broke it first
-      }
+    if (stale(mutex, owner) || Date.now() >= deadline) {
+      breakMutex(mutex, owner);
       continue;
     }
     pause(10);
@@ -199,10 +297,16 @@ function withMutex<T>(file: string, deadline: number, fn: () => T): T {
   try {
     return fn();
   } finally {
-    try {
-      rmdirSync(mutex);
-    } catch {
-      // broken by a claim that judged it stale
+    // Renamed away before it is emptied: an empty mutex is one a claim may
+    // take, and this one is still held until it is gone from its name.
+    if (ownerOf(mutex) === token) {
+      const done = `${mutex}.${randomBytes(6).toString("hex")}.done`;
+      try {
+        renameSync(mutex, done);
+        rmSync(done, { recursive: true, force: true });
+      } catch {
+        // broken by a claim past its deadline
+      }
     }
   }
 }
@@ -242,22 +346,38 @@ export function claim(
   opts: Options = {},
 ): Claim {
   const deadline = opts.deadline ?? Date.now() + BUDGET_MS;
-  const t = top(worktree, deadline);
-  if (!t) return { kind: "missing" };
+  const w = where(worktree, deadline);
+  if (!w) return { kind: "missing" };
+  const t = w.top;
   const now = opts.now ?? Date.now();
   const file = leaseFile(t);
-  const stat = procStat(holder.pid);
   const mine: Lease = {
     session: holder.session,
     pid: holder.pid,
-    start: stat?.[19] ?? null,
+    start: procStat(holder.pid)?.[19] ?? null,
     updated: now,
     worktree: t,
+    repo: w.repo,
   };
   const held = withMutex(file, deadline, () => {
-    const cur = readLease(file);
-    if (cur && cur.session !== holder.session && alive(cur, now)) return cur;
-    writeLease(file, mine, !existsSync(file));
+    const other = () => {
+      const cur = readLease(file);
+      return cur && cur.session !== holder.session && alive(cur, now)
+        ? cur
+        : null;
+    };
+    const cur = other();
+    if (cur) return cur;
+    try {
+      writeLease(file, mine, !existsSync(file));
+    } catch (e) {
+      // Two claims that broke one stale mutex together: the one that made the
+      // file first holds it, unless its lease gives way like any other.
+      if ((e as { code?: string }).code !== "EEXIST") throw e;
+      const first = other();
+      if (first) return first;
+      writeLease(file, mine, false);
+    }
     return null;
   });
   if (held) return { kind: "denied", holder: held };
@@ -305,15 +425,103 @@ export function release(
   return true;
 }
 
+// Every lease file that reads as a lease, live or not.
+function leases(): { file: string; lease: Lease }[] {
+  let names: string[] = [];
+  try {
+    names = readdirSync(leaseDir());
+  } catch {
+    return [];
+  }
+  const out: { file: string; lease: Lease }[] = [];
+  for (const n of names) {
+    if (!n.endsWith(".json")) continue;
+    const file = join(leaseDir(), n);
+    const lease = readLease(file);
+    if (lease) out.push({ file, lease });
+  }
+  return out;
+}
+
+// The live lease on the worktree that holds path, or null.
+export function holderOf(path: string, opts: Options = {}): Lease | null {
+  const deadline = opts.deadline ?? Date.now() + BUDGET_MS;
+  const t = top(path, deadline);
+  if (!t) return null;
+  const l = readLease(leaseFile(t));
+  return l && alive(l, opts.now ?? Date.now()) ? l : null;
+}
+
+// The heartbeat for a whole session: refreshes each lease it holds, naming its
+// current process, so a resumed session keeps its worktree. A lease on a
+// worktree that is gone is dropped, so it binds no one. Returns the leases
+// the session still holds.
+export function heartbeat(holder: Holder, opts: Options = {}): Lease[] {
+  const deadline = opts.deadline ?? Date.now() + BUDGET_MS;
+  const now = opts.now ?? Date.now();
+  const out: Lease[] = [];
+  for (const { file, lease } of leases()) {
+    if (lease.session !== holder.session) continue;
+    const kept = withMutex(file, deadline, () => {
+      const cur = readLease(file);
+      if (!cur || cur.session !== holder.session) return null;
+      if (!existsSync(cur.worktree)) {
+        unlinkSync(file);
+        return null;
+      }
+      const next: Lease = cur.pid === holder.pid ? { ...cur, updated: now } : {
+        ...cur,
+        pid: holder.pid,
+        start: procStat(holder.pid)?.[19] ?? null,
+        updated: now,
+      };
+      writeLease(file, next, false);
+      return next;
+    });
+    if (kept) out.push(kept);
+  }
+  return out;
+}
+
+// Ends every lease the session holds, as its agent's session-end event does.
+export function releaseAll(session: string, opts: Options = {}): string[] {
+  const out: string[] = [];
+  for (const { file, lease } of leases()) {
+    if (lease.session !== session) continue;
+    if (existsSync(lease.worktree)) {
+      if (release(lease.worktree, session, opts)) out.push(lease.worktree);
+    } else {
+      try {
+        unlinkSync(file);
+        out.push(lease.worktree);
+      } catch {
+        // gone already
+      }
+    }
+  }
+  return out;
+}
+
 // Takes a worktree back from whoever holds it: removes the lease and runs git
-// worktree unlock, so the next session claims it cleanly.
+// worktree unlock, so the next session claims it cleanly. A worktree folder
+// that is gone loses its lease too.
 export function unlock(
   worktree: string,
   opts: Options = {},
 ): { removed: boolean; gitUnlocked: boolean } | null {
   const deadline = opts.deadline ?? Date.now() + BUDGET_MS;
   const t = top(worktree, deadline);
-  if (!t) return null;
+  if (!t) {
+    const gone = leases().filter((l) => l.lease.worktree === resolve(worktree));
+    for (const g of gone) {
+      try {
+        unlinkSync(g.file);
+      } catch {
+        // gone already
+      }
+    }
+    return gone.length ? { removed: true, gitUnlocked: false } : null;
+  }
   const file = leaseFile(t);
   const removed = withMutex(file, deadline, () => {
     try {
