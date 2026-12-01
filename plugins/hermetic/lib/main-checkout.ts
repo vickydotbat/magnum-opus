@@ -335,7 +335,7 @@ function readArgs(
   return { kind: "none" }; // a path, or a name git refuses itself
 }
 
-// Words that run the command after them: env, time, timeout and the like.
+// Words that run the command after them: env, time, timeout, rtk and the like.
 export function skipWrappers(words: Word[]): number {
   let i = 0;
   for (;;) {
@@ -344,6 +344,11 @@ export function skipWrappers(words: Word[]): number {
     if (["command", "exec", "time", "nohup", "!", "builtin"].includes(w)) {
       i++;
       while ((words[i]?.text ?? "").startsWith("-")) i++;
+    } else if (w === "rtk") {
+      // A command proxy: rtk <command> and rtk proxy <command> run <command>.
+      i++;
+      while ((words[i]?.text ?? "").startsWith("-")) i++;
+      if (words[i]?.text === "proxy") i++;
     } else if (w === "env" || w === "nice") {
       i++;
       while ((words[i]?.text ?? "").startsWith("-")) {

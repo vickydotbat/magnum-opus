@@ -228,6 +228,8 @@ test("pushes the main-checkout parser reads are refused too: refspecs, -C, cd, w
       [`cd ${name} && git push`, up],
       ["env A=1 timeout 60 git push", r.dir],
       ["sh -c 'git push origin fix'", r.dir],
+      ["rtk git push origin fix", r.dir],
+      ["rtk proxy git push origin fix", r.dir],
       ["git commit -q --allow-empty -m x && git push", r.dir],
     ]
   ) assert.equal(decide(c as string, cwd as string).kind, "refuse", c);

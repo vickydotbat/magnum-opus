@@ -425,6 +425,8 @@ test("wrapped, expanded and trailing-dash forms are caught", () => {
       'git checkout "$BR"',
       "git checkout $(git rev-parse feat)",
       "sh -c 'git switch feat'",
+      "rtk git switch feat",
+      "rtk -v proxy git checkout feat",
     ]
   ) {
     assert.notDeepEqual(hookOn(dir, cmd), {}, cmd);
