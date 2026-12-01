@@ -24,6 +24,8 @@ export type Options = {
   now?: number;
   deadline?: number;
   rewrite?: boolean;
+  // The folder the command starts in, which decide sets for the write guard.
+  cwd?: string;
 };
 
 export type Decision =
@@ -703,6 +705,7 @@ export function decide(
   cwd: string,
   options: Options = {},
 ): Decision {
+  options = { ...options, cwd };
   const segs = segments(command);
   // A repo whose person set hermetic.guard off is left alone, but for the
   // routes that set it.

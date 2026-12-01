@@ -677,3 +677,25 @@ test("Slice 3: git symbolic-ref reading a ref passes, and setting or deleting on
     );
   }
 });
+
+test("Slice 4: a session in its worktree removes a kept fixture repo under the temp folder", () => {
+  const own = repo();
+  ok(own, "worktree", "add", "-q", "-b", "w", join(".worktrees", "w"));
+  const wt = join(own, ".worktrees", "w");
+  assert.deepEqual(hookOn(wt, "touch claimed.txt", "Bash", "s4a"), {});
+  const fixture = repo();
+  const cmd = `rm -rf ${fixture}`;
+  assert.deepEqual(hookOn(wt, cmd, "Bash", "s4a"), {}, cmd);
+  assert.equal(shell(wt, cmd).status, 0);
+  assert.ok(!existsSync(fixture));
+});
+
+test("Slice 4: a session started in a temp fixture still gets the worktree on git switch -c, and its main checkout stays guarded", () => {
+  const fixture = repo();
+  const out = hookOn(fixture, "git switch -c fix", "Bash", "s4b")
+    .hookSpecificOutput;
+  assert.match(out?.updatedInput?.command ?? "", /worktree add/);
+  const w = hookOn(fixture, "touch y.txt", "Bash", "s4b").hookSpecificOutput;
+  assert.equal(w?.permissionDecision, "deny");
+  assert.match(w?.permissionDecisionReason ?? "", /main checkout/);
+});

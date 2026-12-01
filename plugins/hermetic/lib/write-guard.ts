@@ -3,7 +3,8 @@
 // refused when it lands in the main checkout, in a worktree other than the
 // session's own, or in a worktree another live session holds. A session with
 // no worktree in a repository yet claims the free worktree it first writes
-// in. A path outside every repository passes.
+// in. A path outside every repository passes, as does one in a repository
+// under the temp folder that the session does not work in.
 //
 // The path is judged where it really lands: the guard walks up to the nearest
 // folder that exists and resolves it, so ../ and a symlinked folder that leads
@@ -17,6 +18,7 @@ import {
   realpathSync,
   statSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import process from "node:process";
 import { guardOff } from "./opt-out.ts";
@@ -30,7 +32,32 @@ import {
 } from "./lease.ts";
 
 export type Verdict = { kind: "pass" } | { kind: "deny"; message: string };
-export type Options = { now?: number; deadline?: number };
+// cwd: the session's working folder. With it, a repository under the temp
+// folder that the session does not work in is left alone, as a throwaway.
+export type Options = {
+  now?: number;
+  deadline?: number;
+  cwd?: string;
+  tempRoots?: string[];
+};
+
+// The temp folder by real path: TMPDIR's, or the system's, and /tmp.
+export function tempRoots(
+  env: Record<string, string | undefined> = process.env,
+): string[] {
+  const roots = new Set<string>();
+  for (const p of [env.TMPDIR || tmpdir(), "/tmp"]) {
+    try {
+      roots.add(realpathSync(p));
+    } catch {
+      // no such folder here
+    }
+  }
+  return [...roots];
+}
+
+const under = (path: string, root: string) =>
+  path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
 
 const PASS: Verdict = { kind: "pass" };
 const BUDGET_MS = 5000;
@@ -160,6 +187,11 @@ export function guard(path: string, who: Holder, opts: Options = {}): Verdict {
   if (held && held.session !== who.session && held.pid !== who.pid) {
     return deny(heldMessage(at.top, held));
   }
+  if (
+    opts.cwd !== undefined &&
+    (opts.tempRoots ?? tempRoots()).some((r) => under(at.top, r)) &&
+    place(opts.cwd, deadline)?.repo !== at.repo
+  ) return PASS;
   // Another repository nested in the session's own worktree is part of it.
   if (
     mine.some((l) => l.repo !== at.repo && at.top.startsWith(l.worktree + sep))
