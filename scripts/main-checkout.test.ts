@@ -72,13 +72,20 @@ type Out = {
     additionalContext?: string;
   };
 };
-// Runs the hook on a Claude Code PreToolUse event for one Bash command.
-function hookOn(cwd: string, command: string, tool = "Bash"): Out {
+// Runs the hook on a Claude Code PreToolUse event for one Bash command,
+// for a session when one is named.
+function hookOn(
+  cwd: string,
+  command: string,
+  tool = "Bash",
+  session?: string,
+): Out {
   const event = {
     hook_event_name: "PreToolUse",
     tool_name: tool,
     tool_input: { command, description: "d" },
     cwd,
+    ...(session ? { session_id: session } : {}),
   };
   const r = spawnSync(runTs, ["--hook", hook], {
     cwd,
@@ -606,4 +613,67 @@ test("a start point git cannot find passes, so git refuses it itself", () => {
   const dir = repo();
   assert.deepEqual(hookOn(dir, "git switch -c f nonexist"), {});
   assert.deepEqual(hookOn(dir, "git checkout -b f nonexist"), {});
+});
+
+// A stand-in gh on PATH, so the commands run with no forge or network.
+function withGh(dir: string): Record<string, string | undefined> {
+  const bin = join(dir + ".bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "gh"), "#!/bin/sh\necho '#7 a pull request'\n");
+  chmodSync(join(bin, "gh"), 0o755);
+  return { ...env, PATH: `${bin}:${process.env.PATH ?? ""}` };
+}
+
+test("Slice 3: a command run from the main checkout that changes nothing there passes and runs", () => {
+  const dir = repo();
+  const away = join(scratch, `away${n++}`);
+  mkdirSync(away);
+  writeFileSync(join(away, "a"), "a\n");
+  const runs = (cmd: string) => {
+    assert.deepEqual(hookOn(dir, cmd, "Bash", "s3"), {}, cmd);
+    const r = spawnSync("bash", ["-c", cmd], {
+      cwd: dir,
+      env: withGh(dir),
+      encoding: "utf8",
+    });
+    assert.equal(r.status, 0, cmd + r.stdout + r.stderr);
+    return r.stdout;
+  };
+  assert.match(runs("gh pr list"), /#7 a pull request/);
+  runs(`cd ${away} && cp a b`);
+  assert.ok(existsSync(join(away, "b")));
+  runs("frobnicate-not-a-tool --all || true");
+  for (const cmd of ["gh pr list > notes.txt", "gh pr list | tee notes.txt"]) {
+    const out = hookOn(dir, cmd, "Bash", "s3").hookSpecificOutput;
+    assert.equal(out?.permissionDecision, "deny", cmd);
+    assert.match(out?.permissionDecisionReason ?? "", /main checkout/, cmd);
+  }
+  assert.ok(!existsSync(join(dir, "notes.txt")));
+});
+
+test("Slice 3: git symbolic-ref reading a ref passes, and setting or deleting one is still refused", () => {
+  const dir = repo();
+  ok(dir, "remote", "set-head", "origin", "main");
+  for (
+    const cmd of [
+      "git symbolic-ref --short refs/remotes/origin/HEAD",
+      "git symbolic-ref -q HEAD",
+      // The base-branch lookup a planning agent runs first.
+      "git remote -v; git fetch --prune origin 2>&1; git symbolic-ref --short refs/remotes/origin/HEAD 2>&1 || { git remote set-head origin --auto && git symbolic-ref --short refs/remotes/origin/HEAD; }; git log --oneline",
+    ]
+  ) assert.deepEqual(hookOn(dir, cmd, "Bash", "s3"), {}, cmd);
+  for (
+    const cmd of [
+      "git symbolic-ref HEAD refs/heads/other",
+      "git symbolic-ref -m why HEAD refs/heads/other",
+      "git symbolic-ref --delete refs/remotes/origin/HEAD",
+      "git symbolic-ref -d HEAD",
+    ]
+  ) {
+    assert.equal(
+      hookOn(dir, cmd, "Bash", "s3").hookSpecificOutput?.permissionDecision,
+      "deny",
+      cmd,
+    );
+  }
 });

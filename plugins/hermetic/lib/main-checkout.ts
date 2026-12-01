@@ -1088,6 +1088,16 @@ function gitTargets(
   const verb = args[i + 1]?.text ?? "";
   if (sub === "stash" && ["list", "show"].includes(verb)) return [];
   if (sub === "submodule" && ["status", "summary"].includes(verb)) return [];
+  // git symbolic-ref <ref> reads a ref; with a second ref it points HEAD or
+  // another ref elsewhere, and with -d it deletes one.
+  if (sub === "symbolic-ref") {
+    const rest = args.slice(i + 1);
+    const named = rest.filter((w, k) =>
+      !w.text.startsWith("-") && rest[k - 1]?.text !== "-m"
+    );
+    const deletes = rest.some((w) => w.text === "-d" || w.text === "--delete");
+    if (named.length === 1 && !deletes) return [];
+  }
   if (sub === "worktree") {
     const verb = args[i + 1]?.text ?? "";
     if (verb !== "remove" && verb !== "move") return [];
