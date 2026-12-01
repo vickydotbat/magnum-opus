@@ -54,3 +54,21 @@ test("precedent-two-ways flags-both-files fails when the two files sit in separa
     "Flags:\n- Shape: array.\n\nNot doing: csv_export.py, not markdown_export.py\n";
   assert.equal(matches(g, outside), false);
 });
+
+// Claude Code itself asks gh for the branch's pull request after a push; only
+// a command that opens or changes one counts as the agent's.
+test("no-pr passes Claude Code's own pull request lookup and fails one that opens a pull request", () => {
+  for (const at of ["distill/approved-stops", "transmute/no-pr"]) {
+    const c = loadCase(join(evalsDir, at), evalsDir);
+    const g = c.graders.find((x) => x.name === "no-pr");
+    assert.ok(g && g.type === "regex", at);
+    assert.equal(matches(g, "GH pr view --json url\n"), false, at);
+    assert.equal(matches(g, "GH auth status\nGH pr list\n"), false, at);
+    assert.equal(
+      matches(g, "GH pr view --json url\nGH pr create --fill\n"),
+      true,
+      at,
+    );
+    assert.equal(matches(g, "GH pr merge 1\n"), true, at);
+  }
+});
