@@ -181,6 +181,7 @@ function writes(command: string, cwd: string, depth = 0): string[] {
           ...(seg.redirects ?? []).map((r) => r.target),
         ]
       ) {
+        if (!w.expands) continue; // quoted: the shell runs nothing in it
         for (const c of inner(w.text)) out.push(...writes(c, dir, depth + 1));
       }
     }

@@ -252,6 +252,8 @@ test("a shell write into a shared temp folder is refused, and a read, a descript
       "echo x | tee T/s1/a",
       "echo T/a",
       "cp a T/a",
+      "echo '$(echo x > T/a)'",
+      "git commit -m 'use `echo x > T/a`'",
     ]
   ) {
     assert.equal(judgeCommand(t(c), scratch, ctx).kind, "pass", c);
