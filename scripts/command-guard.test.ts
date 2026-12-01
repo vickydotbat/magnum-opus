@@ -1,0 +1,214 @@
+// Checks hermetic's command guard against real repos: a shell command that
+// changes files outside the session's own worktree is refused, and one that
+// only reads, or works in the session's own worktree, passes.
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import {
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import process from "node:process";
+import { after, test } from "node:test";
+import { claim, heartbeat } from "../plugins/hermetic/lib/lease.ts";
+import {
+  decide,
+  type Decision,
+} from "../plugins/hermetic/lib/main-checkout.ts";
+
+const scratch = realpathSync(mkdtempSync(join(tmpdir(), "hermetic-cmd.")));
+const children: number[] = [];
+after(() => {
+  for (const pid of children) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // already gone
+    }
+  }
+  rmSync(scratch, { recursive: true, force: true });
+});
+process.env.XDG_STATE_HOME = join(scratch, "state");
+const emptyConfig = join(scratch, "gitconfig");
+writeFileSync(emptyConfig, "");
+Object.assign(process.env, {
+  GIT_CONFIG_GLOBAL: emptyConfig,
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_AUTHOR_NAME: "t",
+  GIT_AUTHOR_EMAIL: "t@example.invalid",
+  GIT_COMMITTER_NAME: "t",
+  GIT_COMMITTER_EMAIL: "t@example.invalid",
+});
+const ok = (cwd: string, ...args: string[]) => {
+  const r = spawnSync("git", args, { cwd, encoding: "utf8" });
+  assert.equal(r.status, 0, (r.stdout ?? "") + (r.stderr ?? ""));
+  return (r.stdout ?? "").trim();
+};
+
+let n = 0;
+function repo() {
+  const top = join(scratch, `r${n++}`);
+  ok(scratch, "init", "-q", "-b", "main", top);
+  writeFileSync(join(top, "README.md"), "one\n");
+  ok(top, "add", "-A");
+  ok(top, "commit", "-q", "-m", "init");
+  for (const b of ["a", "b"]) {
+    ok(top, "worktree", "add", "-q", "-b", b, join(".worktrees", b));
+  }
+  return {
+    top,
+    a: join(top, ".worktrees", "a"),
+    b: join(top, ".worktrees", "b"),
+  };
+}
+function otherAgent(): number {
+  const c = spawn("sleep", ["120"], { stdio: "ignore" });
+  children.push(c.pid as number);
+  return c.pid as number;
+}
+let s = 0;
+// A session bound to worktree a of a fresh repo.
+function boundToA() {
+  const r = repo();
+  const who = { session: `s${s++}`, pid: process.pid };
+  assert.equal(claim(r.a, who).kind, "claimed");
+  return { ...r, who };
+}
+const run = (cmd: string, cwd: string, who: { session: string; pid: number }) =>
+  decide(cmd, cwd, { who });
+const refused = (d: Decision, ...words: string[]) => {
+  assert.equal(d.kind, "refuse", JSON.stringify(d));
+  const msg = (d as { message: string }).message;
+  for (const w of words) {
+    assert.ok(msg.includes(w), `${w} missing from: ${msg}`);
+  }
+};
+const passes = (d: Decision) => assert.equal(d.kind, "pass", JSON.stringify(d));
+
+test("a mutating command in the session's own worktree passes, through git -C or cd", () => {
+  const { top, a, who } = boundToA();
+  passes(run("git -C .worktrees/a commit --allow-empty -m x", top, who));
+  passes(run("cd .worktrees/a && touch x && git add x", top, who));
+  passes(run("rm -f notes.txt > log.txt", a, who));
+});
+
+test("a read-only command passes anywhere, and git status passes in the main checkout", () => {
+  const { top, b, who } = boundToA();
+  passes(run("git status", top, who));
+  passes(
+    run("git log --oneline -3 && git diff main && ls .worktrees/b", top, who),
+  );
+  passes(run("cat README.md | grep one", b, who));
+});
+
+test("rm aimed at a sibling worktree is refused, naming the session's own worktree", () => {
+  const { a, who } = boundToA();
+  refused(run("rm -rf ../b/README.md", a, who), a, "lease.ts unlock");
+});
+
+test("a mutating command in the main checkout is refused", () => {
+  const { top, who } = boundToA();
+  refused(run("git commit --allow-empty -m x", top, who), top);
+  refused(run("touch new.txt", top, who), top);
+});
+
+test("a command aimed at another live session's worktree is refused, naming its session, pid and the unlock command", () => {
+  const { top, b } = repo();
+  const pid = otherAgent();
+  assert.equal(claim(b, { session: "other-session", pid }).kind, "claimed");
+  refused(
+    run("git -C .worktrees/b commit --allow-empty -m x", top, {
+      session: "me",
+      pid: process.pid,
+    }),
+    "other-session",
+    String(pid),
+    "lease.ts unlock",
+    b,
+  );
+});
+
+test("a command the guard cannot read fails open", () => {
+  const { top, who } = boundToA();
+  passes(run("echo 'unclosed", top, who));
+  passes(run("", top, who));
+});
+
+test("a redirect into a sibling worktree is refused", () => {
+  const { a, who } = boundToA();
+  refused(run("echo hi > ../b/x.txt", a, who), a);
+  refused(run("echo hi >> ../b/x.txt", a, who), a);
+  passes(run("echo hi 2>&1 >/dev/null", a, who));
+});
+
+test("after a cd the guard cannot follow, a relative target passes", () => {
+  const { top, b, who } = boundToA();
+  passes(run('cd "$WT" && touch x', top, who));
+  refused(run(`cd "$WT" && touch ${b}/x`, top, who), "refused");
+});
+
+test("sh -c runs its command through the same guard", () => {
+  const { a, who } = boundToA();
+  refused(run("sh -c 'rm ../b/README.md'", a, who), a);
+  passes(run("bash -c 'touch here.txt'", a, who));
+});
+
+test("cp and mv judge where they write, and mv where it removes from", () => {
+  const { a, b, who } = boundToA();
+  passes(run(`cp ${b}/README.md copy.md`, a, who));
+  refused(run(`cp README.md ${b}/`, a, who), a);
+  refused(run(`mv ${b}/README.md .`, a, who), a);
+  passes(run("cp -t sub README.md", a, who));
+  refused(run(`cp -t ${b} README.md`, a, who), a);
+});
+
+test("a branch change in a sibling worktree is refused", () => {
+  const { top, a, who } = boundToA();
+  refused(run("git -C .worktrees/b switch -c c", top, who), a);
+  passes(run("git -C .worktrees/a switch -c c2", top, who));
+});
+
+test("git worktree remove of a worktree another live session holds is refused", () => {
+  const { top, b } = repo();
+  const pid = otherAgent();
+  assert.equal(claim(b, { session: "holder", pid }).kind, "claimed");
+  refused(
+    run("git worktree remove --force .worktrees/b", top, {
+      session: "me",
+      pid: process.pid,
+    }),
+    "holder",
+  );
+  passes(
+    run("git worktree add -b c .worktrees/c", top, {
+      session: "me",
+      pid: process.pid,
+    }),
+  );
+});
+
+test("lease.ts unlock on another live session's worktree is the person's to run; on the session's own it passes", () => {
+  const { top, a, b, who } = boundToA();
+  const pid = otherAgent();
+  assert.equal(claim(b, { session: "holder", pid }).kind, "claimed");
+  refused(
+    run(`./lib/run-ts ./lib/lease.ts unlock ${b}`, top, who),
+    "person",
+    "holder",
+  );
+  passes(run(`./lib/run-ts ./lib/lease.ts unlock ${a}`, top, who));
+});
+
+test("a refused command claims nothing, and a passing one in a free worktree claims it", () => {
+  const { top, a } = repo();
+  const who = { session: "fresh", pid: process.pid };
+  refused(run("touch x", top, who), top);
+  assert.deepEqual(heartbeat(who), []);
+  passes(run("touch x", a, who));
+  assert.deepEqual(heartbeat(who).map((l) => l.worktree), [a]);
+  assert.equal(readFileSync(join(top, "README.md"), "utf8"), "one\n");
+});

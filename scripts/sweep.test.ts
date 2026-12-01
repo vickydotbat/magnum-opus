@@ -27,6 +27,8 @@ const guardHook = join(plugin, "hooks", "main-checkout.ts");
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), "hermetic-sweep.")));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
+// Leases, should any code under test take one, live under scratch.
+process.env.XDG_STATE_HOME = join(scratch, "state");
 const emptyConfig = join(scratch, "gitconfig");
 writeFileSync(emptyConfig, "");
 const env = {
