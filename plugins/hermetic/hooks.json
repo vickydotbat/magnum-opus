@@ -1,0 +1,23 @@
+{
+  "hermetic": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "\"./lib/run-ts\" --hook \"./hooks/antigravity.ts\" SessionStart",
+        "timeout": 30
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"./lib/run-ts\" --hook \"./hooks/antigravity.ts\" PreToolUse",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
