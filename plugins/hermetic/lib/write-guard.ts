@@ -19,6 +19,7 @@ import {
 } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import process from "node:process";
+import { guardOff } from "./opt-out.ts";
 import { fileURLToPath } from "node:url";
 import {
   claim,
@@ -152,7 +153,7 @@ export function guard(path: string, who: Holder, opts: Options = {}): Verdict {
   const deadline = opts.deadline ?? Date.now() + BUDGET_MS;
   const now = opts.now ?? Date.now();
   const at = place(path, deadline);
-  if (!at) return PASS;
+  if (!at || guardOff(at.top)) return PASS;
   const mine = heartbeat(who, { deadline, now });
   const own = mine.find((l) => l.repo === at.repo);
   const held = holderOf(at.top, { deadline, now });

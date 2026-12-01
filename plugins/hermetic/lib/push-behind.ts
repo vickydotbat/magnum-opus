@@ -9,6 +9,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
+import { guardOff } from "./opt-out.ts";
 import {
   enterSeg,
   FETCH_MS,
@@ -215,7 +216,7 @@ export function decide(
   const fetched = new Map<string, { name: string; ref: string }>();
   let firstNotice: Verdict | null = null;
   for (const p of pushes(command, cwd)) {
-    if (!existsSync(p.dir)) continue;
+    if (!existsSync(p.dir) || guardOff(p.dir)) continue;
     const list = sends(p.args, p.dir);
     if (!list || list.length === 0) continue;
     const notChecked = (why: string): Verdict => ({

@@ -10,6 +10,7 @@ import process from "node:process";
 import { type Holder, holderOf } from "./lease.ts";
 import { guard, unlockCommand } from "./write-guard.ts";
 import { sweep } from "./sweep.ts";
+import { guardOff, KEY, optOutMessage } from "./opt-out.ts";
 
 // What the agent's own coding agent offers when its shell cannot write a
 // worktree, as under Claude Code's sandbox: the words that name its worktree
@@ -703,9 +704,12 @@ export function decide(
   options: Options = {},
 ): Decision {
   const segs = segments(command);
+  // A repo whose person set hermetic.guard off is left alone, but for the
+  // routes that set it.
+  const off = guardOff(cwd);
   if (!segs) {
     // An open quote: a shell would refuse it too, unless it reads more.
-    const top = looksLikeSwitch(command) ? mainCheckout(cwd) : null;
+    const top = !off && looksLikeSwitch(command) ? mainCheckout(cwd) : null;
     return top
       ? {
         kind: "refuse",
@@ -721,6 +725,10 @@ export function decide(
     let k = 0;
     while (KEYWORDS.includes(seg.words[k]?.text ?? "")) k++;
     const words = seg.words.slice(k);
+    if (setsOptOut(seg.writes, words, dir, known)) {
+      return { kind: "refuse", barrier: true, message: optOutMessage };
+    }
+    if (off) continue;
     if (options.who) {
       const stop = barrier(seg.writes, words, dir, known, options);
       if (stop) return stop;
@@ -1107,6 +1115,70 @@ function judge(
 
 // What one simple command may not do for this session: change files outside
 // its own worktree, or take a worktree back from another live session.
+// Git's options before its subcommand that take the next word as a value.
+const GIT_VALUED = [
+  "-C",
+  "-c",
+  "--git-dir",
+  "--work-tree",
+  "--namespace",
+  "--config-env",
+  "--exec-path",
+];
+const CONFIG_READS = [
+  "--get",
+  "--get-all",
+  "--get-regexp",
+  "--get-urlmatch",
+  "--list",
+  "-l",
+  "get",
+  "list",
+];
+
+// Whether a simple command sets hermetic.guard: through git -c or
+// --config-env, through git config, or by writing a git config file itself.
+function setsOptOut(
+  writes: Word[],
+  words: Word[],
+  dir: string,
+  known: boolean,
+): boolean {
+  const i = skipWrappers(words);
+  if (basename(words[i]?.text ?? "") === "git") {
+    const key = (t: string) => t.toLowerCase().split("=")[0] === KEY;
+    let j = i + 1;
+    for (; j < words.length; j++) {
+      const t = (words[j] as Word).text;
+      if (!t.startsWith("-")) break;
+      const v = t.startsWith("--config-env=") ? t.slice(13) : null;
+      if (v !== null && key(v)) return true;
+      if (GIT_VALUED.includes(t)) {
+        const next = words[++j]?.text ?? "";
+        if ((t === "-c" || t === "--config-env") && key(next)) return true;
+      }
+    }
+    if (words[j]?.text === "config") {
+      const args = words.slice(j + 1).map((w) => w.text);
+      if (args.some((a) => ["-e", "--edit", "edit"].includes(a))) return true;
+      if (
+        args.some((a) => a.toLowerCase() === KEY) &&
+        !args.some((a) => CONFIG_READS.includes(a))
+      ) return true;
+    }
+  }
+  const paths = [
+    ...writes.filter((w) => !w.expands).map((w) =>
+      isAbsolute(w.text) ? w.text : known ? resolve(dir, w.text) : null
+    ).filter((p): p is string => p !== null),
+    ...targets(words, dir, known),
+  ];
+  return paths.some((p) =>
+    ["config", "config.worktree"].includes(basename(p)) &&
+    p.split(/[\\/]/).includes(".git")
+  );
+}
+
 function barrier(
   writes: Word[],
   words: Word[],

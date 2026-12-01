@@ -21,6 +21,7 @@ import {
 } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import process from "node:process";
+import { guardOff } from "./opt-out.ts";
 import { holderOf } from "./lease.ts";
 
 export const FOLDER = ".worktrees";
@@ -179,6 +180,7 @@ export function sweep(
   cwd: string,
   opts: { fetch: boolean; deadline: number },
 ): Swept {
+  if (guardOff(cwd)) return { removed: [] };
   until = opts.deadline;
   try {
     return sweepUntil(cwd, opts.fetch);
