@@ -6,6 +6,7 @@
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import process from "node:process";
 import { type Holder, holderOf } from "./lease.ts";
 import { guard, unlockCommand } from "./write-guard.ts";
 import { sweep } from "./sweep.ts";
@@ -168,6 +169,16 @@ function readWord(
       if (src[i + 1] !== "\n") text += src[i + 1] ?? "";
       i += 2;
     } else {
+      const home = process.env.HOME;
+      if (
+        d === "~" && i === first && home &&
+        (i + 1 >= src.length || `/ \t\n;|&()<>`.includes(src[i + 1] ?? ""))
+      ) {
+        // ~ and ~/x are the home folder's, as the shell reads them.
+        text += home;
+        i++;
+        continue;
+      }
       if ("$`*?[".includes(d) || (d === "~" && i === first)) expands = true;
       if (d === "$" && src[i + 1] === "(") {
         // A command substitution can hold spaces: take it whole.
@@ -485,6 +496,7 @@ export function decide(
   let dir = cwd;
   let known = true; // dir is where the shell is; false after a cd it cannot follow
   let chained = true; // every command so far runs before this one, in this shell
+  const stack: (string | null)[] = []; // the folders pushd left behind
   for (const [index, seg] of segs.entries()) {
     const prevSep = index > 0 ? segs[index - 1]?.sepAfter ?? "" : "";
     if (!CHAIN.includes(prevSep)) chained = false;
@@ -496,7 +508,22 @@ export function decide(
       if (stop) return stop;
     }
     if (!words.length) continue;
-    if (words[0]?.text === "cd" && words.length <= 2) {
+    if (words[0]?.text === "popd" && words.length === 1) {
+      const back = stack.pop();
+      if (back === undefined || back === null) {
+        chained = false;
+        known = false;
+      } else {
+        dir = back;
+        known = true;
+      }
+      continue;
+    }
+    if (words[0]?.text === "pushd") stack.push(known ? dir : null);
+    if (
+      (words[0]?.text === "cd" || words[0]?.text === "pushd") &&
+      words.length <= 2
+    ) {
       const p = words[1];
       if (p && !p.expands && p.text !== "-") {
         const to = known || isAbsolute(p.text) ? resolve(dir, p.text) : null;
@@ -536,7 +563,16 @@ export function decide(
       continue;
     }
     const ask = readArgs(call.sub, call.args, call.dir);
-    if (ask.kind === "none") continue;
+    if (ask.kind === "none") {
+      // git checkout <paths> restores files in the main checkout.
+      const restores = call.sub === "checkout" &&
+        !call.args.some((w) => w.text === "-h" || w.text === "--help") &&
+        call.args.some((w) => w.text === "--" || !w.text.startsWith("-"));
+      const stop = restores && options.who &&
+        judge([call.dir], options as Options & { who: Holder });
+      if (stop) return stop;
+      continue;
+    }
     if (call.raw) {
       return {
         kind: "refuse",
@@ -663,7 +699,64 @@ function targets(
   const i = skipWrappers(words);
   const cmd = basename(words[i]?.text ?? "");
   const args = words.slice(i + 1);
-  if (cmd === "git") return gitTargets(args, dir, known);
+  if (cmd === "git") {
+    // GIT_WORK_TREE before git names the worktree it changes.
+    const env = words.slice(0, i).findLast((w) =>
+      w.text.startsWith("GIT_WORK_TREE=")
+    );
+    const tree = env ? at({ ...env, text: env.text.slice(14) }) : undefined;
+    if (tree === null) return [];
+    return gitTargets(args, dir, known, tree);
+  }
+  if (cmd === "find") {
+    // find -delete removes under each folder it starts from.
+    if (!args.some((w) => w.text === "-delete")) return [];
+    let j = 0;
+    while (["-H", "-L", "-P"].includes(args[j]?.text ?? "")) j++;
+    const starts: Word[] = [];
+    for (; j < args.length; j++) {
+      const t = (args[j] as Word).text;
+      if (t.startsWith("-") || t === "(" || t === "!") break;
+      starts.push(args[j] as Word);
+    }
+    const from = starts.length
+      ? starts
+      : [{ text: ".", expands: false, at: 0 }];
+    return from.map(at).filter((p): p is string => p !== null);
+  }
+  if (cmd === "perl") {
+    // perl -i changes the files it reads; its script is -e's value or the
+    // first word.
+    let inPlace = false;
+    let script = false;
+    const plain: Word[] = [];
+    for (let j = 0; j < args.length; j++) {
+      const t = (args[j] as Word).text;
+      if (t === "--") {
+        plain.push(...args.slice(j + 1));
+        break;
+      }
+      if (!t.startsWith("-") || t === "-") {
+        plain.push(args[j] as Word);
+        continue;
+      }
+      for (const ch of t.slice(1)) {
+        if (ch === "i") {
+          inPlace = true;
+          break; // the rest of the word is the backup's suffix
+        }
+        if (ch === "e" || ch === "E") {
+          script = true;
+          j++;
+          break;
+        }
+      }
+    }
+    if (!inPlace) return [];
+    return (script ? plain : plain.slice(1)).map(at).filter((p): p is string =>
+      p !== null
+    );
+  }
   // The words that are not flags, and the -t folder if there is one.
   const values = VALUE_FLAGS[cmd] ?? [];
   const plain: Word[] = [];
@@ -720,7 +813,12 @@ function targets(
 
 // The folders a git command changes: its worktree, unless it only reads, or
 // the worktree git worktree remove or move names.
-function gitTargets(args: Word[], dir: string, known: boolean): string[] {
+function gitTargets(
+  args: Word[],
+  dir: string,
+  known: boolean,
+  tree?: string,
+): string[] {
   let where: string | null = known ? dir : null;
   let i = 0;
   for (; i < args.length; i++) {
@@ -752,6 +850,7 @@ function gitTargets(args: Word[], dir: string, known: boolean): string[] {
     return [resolve(where ?? "/", p.text)];
   }
   if (!sub || READS_ONLY_GIT.includes(sub)) return [];
+  if (tree) return [tree];
   return where === null ? [] : [where];
 }
 

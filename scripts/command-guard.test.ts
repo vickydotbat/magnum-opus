@@ -14,7 +14,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import { after, test } from "node:test";
-import { claim, heartbeat } from "../plugins/hermetic/lib/lease.ts";
+import { claim, heartbeat, unlock } from "../plugins/hermetic/lib/lease.ts";
+import { guard } from "../plugins/hermetic/lib/write-guard.ts";
 import {
   decide,
   type Decision,
@@ -211,4 +212,66 @@ test("a refused command claims nothing, and a passing one in a free worktree cla
   passes(run("touch x", a, who));
   assert.deepEqual(heartbeat(who).map((l) => l.worktree), [a]);
   assert.equal(readFileSync(join(top, "README.md"), "utf8"), "one\n");
+});
+
+test("git checkout restoring files in the main checkout is refused, as in a sibling", () => {
+  const { top, b, who } = boundToA();
+  refused(run("git checkout -- README.md", top, who), top);
+  refused(run("git checkout .", top, who), top);
+  refused(run("git checkout HEAD~0 README.md", top, who), top);
+  refused(run("git checkout -- README.md", b, who), b);
+  passes(run("git checkout -- README.md", join(top, ".worktrees", "a"), who));
+});
+
+test("a path under ~ is the home folder's, as the shell reads it", () => {
+  const { top, a, who } = boundToA();
+  const home = process.env.HOME;
+  process.env.HOME = top;
+  try {
+    refused(run("rm ~/.worktrees/b/README.md", a, who), a);
+    refused(run("touch ~/x", a, who), a);
+    passes(run("touch ~/.worktrees/a/x", a, who));
+    passes(run("touch '~/x'", a, who));
+  } finally {
+    process.env.HOME = home;
+  }
+});
+
+test("GIT_WORK_TREE before a git command names the worktree it changes", () => {
+  const { a, b, who } = boundToA();
+  refused(run("GIT_WORK_TREE=../b git add -A", a, who), a);
+  refused(run(`GIT_WORK_TREE=${b} git commit -m x`, a, who), a);
+  passes(run("GIT_WORK_TREE=. git add -A", a, who));
+});
+
+test("pushd moves like cd, and after popd a relative target passes", () => {
+  const { top, a, who } = boundToA();
+  refused(run("pushd ../b && rm README.md", a, who), a);
+  passes(run("pushd .worktrees/a && touch x", top, who));
+  passes(run("pushd ../b && popd && touch x", a, who));
+});
+
+test("find -delete and perl -i judge the files they change", () => {
+  const { a, who } = boundToA();
+  refused(run("find ../b -name '*.md' -delete", a, who), a);
+  passes(run("find ../b -name '*.md' -print", a, who));
+  passes(run("find . -name '*.tmp' -delete", a, who));
+  refused(run("perl -pi -e 's/one/two/' ../b/README.md", a, who), a);
+  refused(run("perl -i.bak -pe 's/one/two/' ../b/README.md", a, who), a);
+  passes(run("perl -ne 'print' ../b/README.md", a, who));
+  passes(run("perl -pi -e 's/one/two/' README.md", a, who));
+});
+
+test("a session that moves to a new branch can free its own worktree and take the new one, without the person", () => {
+  const { top, a, who } = boundToA();
+  const next = join(top, ".worktrees", "next");
+  ok(top, "worktree", "add", "-q", "-b", "next", next);
+  const v = guard(join(next, "x.txt"), who);
+  assert.equal(v.kind, "deny");
+  const msg = (v as { message: string }).message;
+  assert.ok(msg.includes(a) && msg.includes("lease.ts unlock"), msg);
+  passes(run(`./lib/run-ts ./lib/lease.ts unlock ${a}`, next, who));
+  unlock(a);
+  assert.equal(guard(join(next, "x.txt"), who).kind, "pass");
+  assert.deepEqual(heartbeat(who).map((l) => l.worktree), [next]);
 });
