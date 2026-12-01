@@ -75,11 +75,19 @@ function planRepo(): string {
 const hookFile = (w: string) =>
   join(w, git(w, "rev-parse", "--git-path", "hooks"), "commit-msg");
 
-test("on a plan branch, fixed stuff is refused with the four forms", () => {
+test("on a plan branch, fixed stuff is refused with the five forms", () => {
   const w = planRepo();
   const r = commit(w, "fixed stuff");
   assert.notEqual(r.status, 0);
-  for (const form of ["Plan: ", "Slice <n> of <total>: ", "Pivot: ", "Fix: "]) {
+  for (
+    const form of [
+      "Plan: ",
+      "Slice <n> of <total>: ",
+      "Red <n> of <total>: ",
+      "Pivot: ",
+      "Fix: ",
+    ]
+  ) {
     assert.match(r.stderr, new RegExp(form.replace(/[<>]/g, ".")));
   }
   assert.equal(
@@ -101,6 +109,39 @@ test("on a plan branch, each of the four forms commits", () => {
     const r = commit(w, t);
     assert.equal(r.status, 0, t + ": " + r.stderr);
   }
+});
+
+test("on a plan branch, a Red commit numbered within its total commits", () => {
+  const w = planRepo();
+  for (const t of ["Red 1 of 3: add failing test", "Red 2 of 2: x"]) {
+    const r = commit(w, t);
+    assert.equal(r.status, 0, t + ": " + r.stderr);
+  }
+});
+
+test("a Red commit numbered past its total, at zero, or with no summary, is refused", () => {
+  const w = planRepo();
+  const r = commit(w, "Red 4 of 3: x");
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /Red .n. of .total.: /);
+  for (
+    const t of [
+      "Red 0 of 2: x",
+      "Red 3 of 2: x",
+      "Red 1 of 2:",
+      "Red 1 of 2:  ",
+    ]
+  ) {
+    assert.notEqual(commit(w, t).status, 0, t);
+  }
+});
+
+test("on a branch with no Plan commit, a Red title of any number commits", () => {
+  const w = repo();
+  assert.equal(install(w).status, 0);
+  git(w, "switch", "-q", "-c", "not-a-plan");
+  assert.equal(commit(w, "Red 4 of 3: x").status, 0);
+  assert.equal(commit(w, "Red 1 of 3: add failing test").status, 0);
 });
 
 test("a slice numbered past its total, or a form with no words, is refused", () => {
