@@ -56,6 +56,9 @@ export type EvalCase = {
   scaffoldScript?: string;
   // A folder in the run's workdir put first on the agent's PATH, for stubs.
   binDir?: string;
+  // Two names the scaffold reads from EVAL_VARIANT: the first is the baseline
+  // that a plain run uses, the second the arm --ablation variant compares.
+  variants?: string[];
   maxTurns: number;
   timeoutSeconds: number;
   skill?: string;
@@ -205,15 +208,31 @@ function parseCaseYaml(caseDir: string, evalsDir: string) {
 
   let scaffoldScript: string | undefined;
   let binDir: string | undefined;
+  let variants: string[] | undefined;
   if (obj.context !== undefined) {
     if (!isPlainObject(obj.context)) {
       throw new Error(`${label}: 'context' must be a mapping`);
     }
     rejectUnknownKeys(
       obj.context,
-      new Set(["scaffold_script", "bin_dir"]),
+      new Set(["scaffold_script", "bin_dir", "variants"]),
       label,
     );
+    if (obj.context.variants !== undefined) {
+      variants = parseStringList(
+        obj.context.variants,
+        "context.variants",
+        label,
+      );
+      if (
+        variants.length !== 2 || variants[0] === variants[1] ||
+        !variants.every((v) => /^[a-z0-9-]+$/.test(v))
+      ) {
+        throw new Error(
+          `${label}: 'context.variants' must list two different names of lowercase letters, digits and dashes`,
+        );
+      }
+    }
     if (obj.context.bin_dir !== undefined) {
       binDir = checkSafeRelPath(
         requireString(obj.context.bin_dir, "context.bin_dir", label),
@@ -237,7 +256,7 @@ function parseCaseYaml(caseDir: string, evalsDir: string) {
       scaffoldScript = s;
     }
   }
-  return { name, proves, tags, scaffoldScript, binDir };
+  return { name, proves, tags, scaffoldScript, binDir, variants };
 }
 
 function parsePromptMd(caseDir: string, evalsDir: string) {
@@ -459,6 +478,7 @@ export function loadCase(caseDir: string, evalsDir: string): EvalCase {
     tags: meta.tags,
     scaffoldScript: meta.scaffoldScript,
     ...(meta.binDir !== undefined ? { binDir: meta.binDir } : {}),
+    ...(meta.variants !== undefined ? { variants: meta.variants } : {}),
     maxTurns: prompt.maxTurns,
     timeoutSeconds: prompt.timeoutSeconds,
     skill: prompt.skill,
