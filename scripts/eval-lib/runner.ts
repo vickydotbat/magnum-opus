@@ -225,8 +225,21 @@ type RunReport = {
   durationMs: number;
   failure?: string;
   infraFailure?: boolean;
+  startupFailure?: boolean;
   graders: GraderResult[];
 };
+
+// Bytes of a failure kept on a printed line; the aggregate keeps it whole.
+const PRINTED_FAILURE_BYTES = 512;
+const REPLACEMENT_CHAR = String.fromCodePoint(0xfffd);
+
+export function capBytes(text: string, max = PRINTED_FAILURE_BYTES): string {
+  const bytes = new TextEncoder().encode(text);
+  if (bytes.length <= max) return text;
+  let kept = new TextDecoder().decode(bytes.subarray(0, max));
+  if (kept.endsWith(REPLACEMENT_CHAR)) kept = kept.slice(0, -1);
+  return `${kept} [${bytes.length - max} more bytes in aggregate-result.json]`;
+}
 
 function computeRunScore(
   failure: string | undefined,
@@ -300,15 +313,29 @@ async function runSingleCase(
       tracker,
     });
 
-    const result = await adapter.runCase({
-      workdir,
-      pluginDir,
-      pluginName,
-      evalCase,
-      pluginMode,
-      model: options.model,
-      tracker,
-    });
+    let result;
+    try {
+      result = await adapter.runCase({
+        workdir,
+        pluginDir,
+        pluginName,
+        evalCase,
+        pluginMode,
+        model: options.model,
+        tracker,
+      });
+    } catch (e) {
+      return {
+        run: runIndex,
+        passed: false,
+        score: 0,
+        durationMs: Date.now() - startMs,
+        failure: `${adapter.name} failed to start: ${(e as Error).message}`,
+        infraFailure: true,
+        startupFailure: true,
+        graders: [],
+      };
+    }
 
     if (result.timedOut) {
       return {
@@ -325,6 +352,11 @@ async function runSingleCase(
     if (result.exitCode !== 0 || result.status === "ERROR") {
       const detail = result.error ??
         (result.stderr.trim() || `exit ${result.exitCode}`);
+      // A non-zero exit before any reply or tool call means the harness
+      // never started work, so later cases would fail the same way.
+      const startupFailure = result.exitCode !== 0 &&
+        result.lastMessage.trim() === "" &&
+        result.executedTools.length === 0;
       return {
         run: runIndex,
         passed: false,
@@ -332,6 +364,7 @@ async function runSingleCase(
         durationMs: Date.now() - startMs,
         failure: `${adapter.name} failed: ${detail}`,
         infraFailure: true,
+        ...(startupFailure ? { startupFailure } : {}),
         graders: [],
       };
     }
@@ -415,7 +448,7 @@ function summarizeArm(runs: RunReport[]) {
 
 function printRunDetails(report: RunReport): void {
   if (report.failure) {
-    console.log(`  FAIL run - ${report.failure}`);
+    console.log(`  FAIL run - ${capBytes(report.failure)}`);
   }
   for (const g of report.graders) {
     const tag = g.skipped ? "SKIP" : g.passed ? "PASS" : "FAIL";
@@ -528,13 +561,15 @@ export async function runCli(argv: string[]): Promise<number> {
     }
   }
 
+  let aborted: { case: string; reason: string } | undefined;
+
   const runArm = async (
     evalCase: EvalCase,
     label: string,
     mode: PluginMode,
   ): Promise<RunReport[]> => {
     const reports: RunReport[] = [];
-    for (let r = 1; r <= options.runs; r++) {
+    for (let r = 1; r <= options.runs && !aborted; r++) {
       console.log(`[${evalCase.name}] ${label}run ${r}/${options.runs}`);
       const report = await runSingleCase(
         evalCase,
@@ -550,13 +585,37 @@ export async function runCli(argv: string[]): Promise<number> {
       );
       printRunDetails(report);
       reports.push(report);
+      if (report.startupFailure) {
+        aborted = { case: evalCase.name, reason: report.failure ?? "" };
+        console.log(
+          `[${evalCase.name}] harness failed to start; skipping the remaining cases`,
+        );
+      }
     }
     return reports;
   };
 
+  const unrunArm = { passed: false, pass_rate: 0, mean_score: 0, runs: [] };
+
   const caseSummaries = [];
   let allPassed = true;
   for (const evalCase of matched) {
+    if (aborted) {
+      allPassed = false;
+      caseSummaries.push({
+        name: evalCase.name,
+        group: evalCase.group,
+        unrun: true,
+        passed: false,
+        pass_rate: 0,
+        mean_score: 0,
+        ...(options.ablation === "plugin"
+          ? { delta: 0, baseline: unrunArm, plugin: unrunArm }
+          : {}),
+        runs: [],
+      });
+      continue;
+    }
     if (options.ablation === "plugin") {
       const baseReports = await runArm(evalCase, "baseline ", "disabled");
       const plugReports = await runArm(evalCase, "plugin ", "working-tree");
@@ -664,6 +723,7 @@ export async function runCli(argv: string[]): Promise<number> {
       concurrency: options.judgeConcurrency,
     },
     ablation: options.ablation,
+    aborted: aborted ?? null,
     summary: {
       total_cases: totalCases,
       passed_cases: passedCases,

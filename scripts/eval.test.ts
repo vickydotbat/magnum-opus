@@ -53,7 +53,7 @@ function createNoClaudeEnv() {
   writeFileSync(
     fakeAgyTs,
     `import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
 
@@ -214,7 +214,17 @@ if (scenario === "seal-000") {
   spawnSync("chmod", ["000", join(cwd, "sealed")]);
 }
 
-if (scenario === "sleep-with-child") {
+if (scenario === "banner-crash") {
+  process.stdout.write("agy 0.0.0 starting\\n");
+  const frame = "    at startupFrame (internal/boot.js:1:1)\\n";
+  writeSync(2, "Error: backend refused session\\n" + frame.repeat(Math.ceil(12288 / frame.length)) + "TRACE-TAIL-MARKER\\n");
+  process.exit(1);
+}
+
+if (
+  scenario === "sleep-with-child" ||
+  (scenario === "timeout-first" && promptArg.includes("Wait."))
+) {
   const child = spawn("sleep", ["60"], { stdio: "ignore" });
   if (process.env.FAKE_CHILD_PID_FILE && child.pid) {
     writeFileSync(process.env.FAKE_CHILD_PID_FILE, String(child.pid));
@@ -2064,5 +2074,160 @@ test("Slice 1: deterministic-only runs skip judge preflight even when judge is b
     false,
     "judge must not be invoked when no llm graders match",
   );
+  assert.deepEqual(readdirSync(runTmp), []);
+});
+
+function readAggregate(resDir: string): Record<string, unknown> {
+  const runs = readdirSync(resDir);
+  assert.equal(
+    runs.length,
+    1,
+    `expected one results folder, got ${runs.length}`,
+  );
+  return JSON.parse(
+    readFileSync(join(resDir, runs[0]!, "aggregate-result.json"), "utf8"),
+  ) as Record<string, unknown>;
+}
+
+type AggCase = {
+  name: string;
+  passed: boolean;
+  unrun?: boolean;
+  runs: { failure?: string }[];
+};
+
+function writeThreeRegexCases(pluginsRoot: string): void {
+  for (const name of ["c1", "c2", "c3"]) {
+    writeSyntheticCase(pluginsRoot, "demo", "grp", name, {
+      caseYaml: `schema_version: "2"\nname: ${name}\n`,
+      promptMd:
+        "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo work.\n",
+      graders: {
+        "ok.md": "---\ntype: regex\ntarget: last_message\npattern: 'ok'\n---\n",
+      },
+    });
+  }
+}
+
+test("Slice 2: a post-banner crash with 12 KB stderr on case 1 of 3 runs only case 1, prints a bounded line, and records the rest as unrun", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeThreeRegexCases(pluginsRoot);
+  const runTmp = makeTempDir("mo-crash.");
+  const resDir = makeTempDir("mo-crash-res.");
+  const agyLog = join(makeTempDir("mo-crash-log."), "agy.log");
+  const r = runEval(["--plugin", "demo", "--results-dir", resDir], {
+    TMPDIR: runTmp,
+    MO_EVAL_PLUGINS_DIR: pluginsRoot,
+    FAKE_AGY_SCENARIO: "banner-crash",
+    FAKE_AGY_LOG: agyLog,
+  });
+  assert.notEqual(r.code, 0, r.out);
+  assert.equal(
+    readLog(agyLog).filter((c) => c.kind === "case").length,
+    1,
+    "only case 1 may run after a startup failure",
+  );
+  assert.match(r.stdout, /FAIL/, r.out);
+  assert.match(r.stdout, /backend refused session/, r.out);
+  assert.equal(
+    r.out.includes("TRACE-TAIL-MARKER"),
+    false,
+    "stderr tail must be cut from printed output",
+  );
+  for (const line of r.stdout.split("\n")) {
+    assert.ok(
+      Buffer.byteLength(line) <= 512 + 200,
+      `stdout line is ${Buffer.byteLength(line)} bytes`,
+    );
+  }
+  const agg = readAggregate(resDir);
+  const cases = agg.cases as AggCase[];
+  assert.deepEqual(cases.map((c) => c.name), ["c1", "c2", "c3"]);
+  assert.match(cases[0]!.runs[0]!.failure ?? "", /TRACE-TAIL-MARKER/);
+  assert.equal(cases[0]!.unrun ?? false, false);
+  for (const c of cases.slice(1)) {
+    assert.equal(c.unrun, true, `${c.name} must be marked unrun`);
+    assert.equal(c.passed, false);
+    assert.deepEqual(c.runs, []);
+  }
+  assert.deepEqual(readdirSync(runTmp), []);
+
+  const runsLog = join(makeTempDir("mo-crash-runs."), "agy.log");
+  const rRuns = runEval(["--plugin", "demo", "--case", "c1", "--runs", "3"], {
+    TMPDIR: runTmp,
+    MO_EVAL_PLUGINS_DIR: pluginsRoot,
+    FAKE_AGY_SCENARIO: "banner-crash",
+    FAKE_AGY_LOG: runsLog,
+  });
+  assert.notEqual(rRuns.code, 0, rRuns.out);
+  assert.equal(readLog(runsLog).filter((c) => c.kind === "case").length, 1);
+
+  const ablLog = join(makeTempDir("mo-crash-abl."), "agy.log");
+  const rAbl = runEval(["--plugin", "demo", "--ablation", "plugin"], {
+    TMPDIR: runTmp,
+    MO_EVAL_PLUGINS_DIR: pluginsRoot,
+    FAKE_AGY_SCENARIO: "banner-crash",
+    FAKE_AGY_LOG: ablLog,
+  });
+  assert.notEqual(rAbl.code, 0, rAbl.out);
+  assert.equal(readLog(ablLog).filter((c) => c.kind === "case").length, 1);
+  assert.deepEqual(readdirSync(runTmp), []);
+});
+
+test("Slice 2: an agent CLI missing from PATH fails case 1, exits non-zero, and records the rest as unrun", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeThreeRegexCases(pluginsRoot);
+  const runTmp = makeTempDir("mo-enoent.");
+  const resDir = makeTempDir("mo-enoent-res.");
+  const r = runEval(["--plugin", "demo", "--results-dir", resDir], {
+    TMPDIR: runTmp,
+    MO_EVAL_PLUGINS_DIR: pluginsRoot,
+    PATH: sandbox.path.split(":").slice(1).join(":"),
+  });
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.stdout, /FAIL.*ENOENT/, r.out);
+  const cases = readAggregate(resDir).cases as AggCase[];
+  assert.match(cases[0]!.runs[0]!.failure ?? "", /ENOENT/);
+  for (const c of cases.slice(1)) {
+    assert.equal(c.unrun, true, `${c.name} must be marked unrun`);
+  }
+  assert.deepEqual(readdirSync(runTmp), []);
+});
+
+test("Slice 2: a timeout on case 1 of 2 still runs case 2 and reports its result", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "a-wait", {
+    caseYaml: 'schema_version: "2"\nname: a-wait\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 1\ncapabilities: [read]\n---\n\nWait.\n",
+    graders: {
+      "ok.md": "---\ntype: regex\ntarget: last_message\npattern: 'ok'\n---\n",
+    },
+  });
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "b-ok", {
+    caseYaml: 'schema_version: "2"\nname: b-ok\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo work.\n",
+    graders: {
+      "ok.md": "---\ntype: regex\ntarget: last_message\npattern: 'ok'\n---\n",
+    },
+  });
+  const runTmp = makeTempDir("mo-tfirst.");
+  const resDir = makeTempDir("mo-tfirst-res.");
+  const agyLog = join(makeTempDir("mo-tfirst-log."), "agy.log");
+  const r = runEval(["--plugin", "demo", "--results-dir", resDir], {
+    TMPDIR: runTmp,
+    MO_EVAL_PLUGINS_DIR: pluginsRoot,
+    FAKE_AGY_SCENARIO: "timeout-first",
+    FAKE_AGY_LOG: agyLog,
+  });
+  assert.notEqual(r.code, 0, r.out);
+  const calls = readLog(agyLog).filter((c) => c.kind === "case");
+  assert.equal(calls.length, 2, r.out);
+  assert.match(String(calls[0]!.promptArg), /Wait\./);
+  const cases = readAggregate(resDir).cases as AggCase[];
+  assert.match(cases[0]!.runs[0]!.failure ?? "", /timed out/);
+  assert.equal(cases[1]!.passed, true, r.out);
+  assert.equal(cases[1]!.unrun ?? false, false);
   assert.deepEqual(readdirSync(runTmp), []);
 });
