@@ -497,9 +497,13 @@ export function decide(
   let known = true; // dir is where the shell is; false after a cd it cannot follow
   let chained = true; // every command so far runs before this one, in this shell
   const stack: (string | null)[] = []; // the folders pushd left behind
+  const subshells: { dir: string; known: boolean }[] = []; // where each ( began
   for (const [index, seg] of segs.entries()) {
     const prevSep = index > 0 ? segs[index - 1]?.sepAfter ?? "" : "";
     if (!CHAIN.includes(prevSep)) chained = false;
+    // A subshell's cd ends with it.
+    if (prevSep === "(") subshells.push({ dir, known });
+    if (prevSep === ")") ({ dir, known } = subshells.pop() ?? { dir, known });
     let k = 0;
     while (KEYWORDS.includes(seg.words[k]?.text ?? "")) k++;
     const words = seg.words.slice(k);
@@ -709,8 +713,14 @@ function targets(
     return gitTargets(args, dir, known, tree);
   }
   if (cmd === "find") {
-    // find -delete removes under each folder it starts from.
-    if (!args.some((w) => w.text === "-delete")) return [];
+    // find -delete, or -exec with a command that changes what it names,
+    // changes under each folder it starts from.
+    const changes = args.some((w, j) =>
+      w.text === "-delete" ||
+      (["-exec", "-execdir", "-ok", "-okdir"].includes(w.text) &&
+        CHANGES_ALL.includes(basename(args[j + 1]?.text ?? "")))
+    );
+    if (!changes) return [];
     let j = 0;
     while (["-H", "-L", "-P"].includes(args[j]?.text ?? "")) j++;
     const starts: Word[] = [];
@@ -723,6 +733,31 @@ function targets(
       ? starts
       : [{ text: ".", expands: false, at: 0 }];
     return from.map(at).filter((p): p is string => p !== null);
+  }
+  if (cmd === "tar" || cmd === "unzip" || cmd === "patch") {
+    // Each writes into its -C, -d or --directory folder, or else here.
+    const flag = cmd === "tar" ? "-C" : "-d";
+    let into: Word = { text: ".", expands: false, at: 0 };
+    let reads = false;
+    for (let j = 0; j < args.length; j++) {
+      const w = args[j] as Word;
+      if (w.text === flag || w.text === "--directory") {
+        into = args[++j] ?? into;
+      } else if (w.text.startsWith("--directory=")) {
+        into = { ...w, text: w.text.slice(12) };
+      } else if (cmd === "tar" && j === 0 && !w.text.startsWith("-")) {
+        reads = !w.text.includes("x"); // tar xf: the old form's first word
+      } else if (cmd === "tar" && /^-[a-zA-Z]*$/.test(w.text)) {
+        if (/[ctr]/.test(w.text) && !w.text.includes("x")) reads = true;
+      } else if (cmd === "tar" && /^--(create|list|append)$/.test(w.text)) {
+        reads = true;
+      } else if (cmd === "unzip" && /^-[a-zA-Z]*[ltvz]/.test(w.text)) {
+        reads = true;
+      } else if (cmd === "patch" && w.text === "--dry-run") reads = true;
+    }
+    if (reads) return [];
+    const p = at(into);
+    return p === null ? [] : [p];
   }
   if (cmd === "perl") {
     // perl -i changes the files it reads; its script is -e's value or the
@@ -793,7 +828,7 @@ function targets(
     } else plain.push(w);
   }
   let named: (Word | undefined)[] = [];
-  if (CHANGES_ALL.includes(cmd)) named = plain;
+  if (CHANGES_ALL.includes(cmd)) named = folder ? [...plain, folder] : plain;
   else if (CHANGES_LAST.includes(cmd)) {
     named = folder
       ? [folder]
@@ -842,6 +877,9 @@ function gitTargets(
     else if (!w.text.startsWith("-")) break;
   }
   const sub = args[i]?.text ?? "";
+  const verb = args[i + 1]?.text ?? "";
+  if (sub === "stash" && ["list", "show"].includes(verb)) return [];
+  if (sub === "submodule" && ["status", "summary"].includes(verb)) return [];
   if (sub === "worktree") {
     const verb = args[i + 1]?.text ?? "";
     if (verb !== "remove" && verb !== "move") return [];

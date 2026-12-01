@@ -275,3 +275,31 @@ test("a session that moves to a new branch can free its own worktree and take th
   assert.equal(guard(join(next, "x.txt"), who).kind, "pass");
   assert.deepEqual(heartbeat(who).map((l) => l.worktree), [next]);
 });
+
+test("a cd inside a subshell ends with it", () => {
+  const { top, a, who } = boundToA();
+  passes(run(`(cd ${top} && ls); touch x`, a, who));
+  refused(run(`(cd ${top} && touch x); ls`, a, who), top);
+  refused(run(`{ cd ${top}; }; touch x`, a, who), top);
+});
+
+test("git stash list and show, and git submodule status, only read", () => {
+  const { top, a, who } = boundToA();
+  passes(run(`git -C ${top} stash list`, a, who));
+  passes(run(`git -C ${top} stash show`, a, who));
+  passes(run(`git -C ${top} submodule status`, a, who));
+  refused(run(`git -C ${top} stash pop`, a, who), top);
+});
+
+test("mv -t, tar -C, unzip -d, patch -d and find -exec rm judge the folder they write", () => {
+  const { top, a, who } = boundToA();
+  refused(run(`mv -t ${top} f`, a, who), top);
+  refused(run(`tar xf t.tar -C ${top}`, a, who), top);
+  refused(run(`tar -xf t.tar --directory=${top}`, a, who), top);
+  refused(run(`unzip t.zip -d ${top}`, a, who), top);
+  refused(run(`patch -p1 -d ${top} < p`, a, who), top);
+  refused(run(`find ${top} -name f -exec rm {} \\;`, a, who), top);
+  passes(run(`tar xf t.tar`, a, who));
+  passes(run(`tar cf out.tar -C ${top} README.md`, a, who));
+  passes(run(`find ${top} -name f -exec cat {} \\;`, a, who));
+});

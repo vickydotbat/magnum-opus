@@ -11,7 +11,7 @@
 // else.
 import { spawnSync } from "node:child_process";
 import { lstatSync, readlinkSync, realpathSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import {
@@ -40,7 +40,8 @@ export const unlockCommand = (worktree: string) =>
 
 // Where a path really lands: the real top of its worktree, the repository's
 // real git common folder, and whether that worktree is the main checkout. Null
-// outside every repository, and inside a .git folder.
+// outside every repository. A path inside a .git folder is judged as the
+// checkout that holds that folder.
 type Place = { top: string; repo: string; main: boolean };
 export function place(path: string, deadline: number): Place | null {
   let p = resolve(path);
@@ -66,6 +67,9 @@ export function place(path: string, deadline: number): Place | null {
     }
   }
   if (real === null) return null;
+  const parts = real.split(sep);
+  const g = parts.indexOf(".git");
+  if (g > 0) real = parts.slice(0, g).join(sep) || sep;
   let dir = real;
   try {
     if (!statSync(real).isDirectory()) dir = dirname(real);
@@ -129,7 +133,10 @@ export function guard(path: string, who: Holder, opts: Options = {}): Verdict {
   const now = opts.now ?? Date.now();
   const at = place(path, deadline);
   if (!at) return PASS;
-  const own = heartbeat(who, { deadline, now }).find((l) => l.repo === at.repo);
+  const mine = heartbeat(who, { deadline, now });
+  // A repository nested in the session's own worktree is part of it.
+  if (mine.some((l) => at.top.startsWith(l.worktree + sep))) return PASS;
+  const own = mine.find((l) => l.repo === at.repo);
   const held = holderOf(at.top, { deadline, now });
   if (held && held.session !== who.session && held.pid !== who.pid) {
     return deny(heldMessage(at.top, held));

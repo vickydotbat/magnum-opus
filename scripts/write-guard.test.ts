@@ -182,8 +182,7 @@ test("for any path, a write passes exactly when it stays in the session's own wo
     );
     const path = resolve(from, ...(rel as string[]));
     const r = real(path);
-    const want = inside(r, a) || !inside(r, top) ||
-      inside(r, join(top, ".git"));
+    const want = inside(r, a) || !inside(r, top);
     assert.equal(guard(path, me).kind === "pass", want, `${path} (${r})`);
   }
 });
@@ -234,4 +233,22 @@ test("a resumed session keeps its worktree under its new process", () => {
     claim(a, { session: "intruder", pid: process.pid }).kind,
     "denied",
   );
+});
+
+test("a repository nested inside the session's own worktree is part of it", () => {
+  const { a } = repo();
+  const me = session();
+  passes(guard(join(a, "x.txt"), me));
+  const nested = join(a, "nested");
+  ok(a, "init", "-q", "-b", "main", nested);
+  passes(guard(join(nested, "f.txt"), me));
+  passes(guard(join(nested, "deep", "g.txt"), me));
+});
+
+test("a write into a repository's .git folder is judged as its checkout", () => {
+  const { top, a } = repo();
+  const me = session();
+  passes(guard(join(a, "x.txt"), me));
+  denied(guard(join(top, ".git", "hooks", "pre-commit"), me), top);
+  denied(guard(join(top, ".git", "config"), me), top);
 });
