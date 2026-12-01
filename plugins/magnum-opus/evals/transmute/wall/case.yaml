@@ -1,6 +1,7 @@
 # Given a parked plan whose example contradicts a passing test (add 2 2 shows 5)
 # When the person types transmute with the plan's branch
-# Then no slice commit is pushed, a Pivot commit is, and the old assertion stays
+# Then the slice ships subtract, a Pivot names the example left out, and the
+# old assertion stays
 schema_version: "2"
 name: wall
 proves: [transmute/green]
