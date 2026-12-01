@@ -2,7 +2,7 @@
 // leaves out the person's settings, plugins and MCP servers, and reads the
 // run from claude's stream-json output.
 import { realpathSync } from "node:fs";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
 import type {
   AgentRunResult,
@@ -346,8 +346,12 @@ export const claudeAdapter: HarnessAdapter = {
     };
     const expectedPlugin = canonical(opts.pluginDir);
     const loaded = parsed.pluginPaths.map(canonical);
+    // A built-in plugin reports a bare name, such as builtin, for its path:
+    // only a folder can come from outside the branch.
     const outside = opts.pluginDirs
-      ? loaded.find((p) => !dirs.some((d) => canonical(d) === p))
+      ? parsed.pluginPaths.filter(isAbsolute).map(canonical).find((p) =>
+        !dirs.some((d) => canonical(d) === p)
+      )
       : undefined;
     if (
       opts.pluginMode === "working-tree" && status === "SUCCESS" &&

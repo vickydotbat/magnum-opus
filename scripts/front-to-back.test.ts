@@ -45,7 +45,8 @@ const q = (s: string) => `'${s.split("'").join("'\\''")}'`;
 
 // A stand-in claude: logs its arguments and, for each plugin folder it is
 // given, whether an uncommitted marker file is there; then reports loading
-// those folders, runs the skill and writes out.txt.
+// those folders and a built-in plugin, as claude does, runs the skill and
+// writes out.txt.
 const fakeTs = join(box, "fake-claude.ts");
 writeFileSync(
   fakeTs,
@@ -59,6 +60,7 @@ const log = process.env.FAKE_CLAUDE_LOG;
 if (log) appendFileSync(log, JSON.stringify({ args, dirs: dirs.map((d) => ({ d, uncommitted: existsSync(join(d, "UNCOMMITTED")), manifest: existsSync(join(d, ".claude-plugin", "plugin.json")) })) }) + "\\n");
 const emit = (o: unknown) => process.stdout.write(JSON.stringify(o) + "\\n");
 const loaded = dirs.map((path) => ({ name: path.split("/").pop(), path }));
+loaded.push({ name: "builtin-plugin", path: "builtin" });
 const extra = process.env.FAKE_CLAUDE_EXTRA_PLUGIN;
 if (extra) loaded.push({ name: "installed", path: extra });
 emit({ type: "system", subtype: "init", plugins: loaded });
