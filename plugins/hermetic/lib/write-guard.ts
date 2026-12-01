@@ -10,7 +10,13 @@
 // out of the worktree are caught. It reads the files and git's state, nothing
 // else.
 import { spawnSync } from "node:child_process";
-import { lstatSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import {
+  lstatSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -69,7 +75,21 @@ export function place(path: string, deadline: number): Place | null {
   if (real === null) return null;
   const parts = real.split(sep);
   const g = parts.indexOf(".git");
-  if (g > 0) real = parts.slice(0, g).join(sep) || sep;
+  if (g > 0) {
+    real = parts.slice(0, g).join(sep) || sep;
+    // .git/worktrees/<name> belongs to that linked worktree.
+    if (parts[g + 1] === "worktrees" && parts[g + 2]) {
+      try {
+        const link = readFileSync(
+          join(real, ".git", "worktrees", parts[g + 2] as string, "gitdir"),
+          "utf8",
+        ).trim();
+        real = realpathSync(dirname(link));
+      } catch {
+        // a worktree git no longer knows: judged as the main checkout
+      }
+    }
+  }
   let dir = real;
   try {
     if (!statSync(real).isDirectory()) dir = dirname(real);
@@ -134,13 +154,15 @@ export function guard(path: string, who: Holder, opts: Options = {}): Verdict {
   const at = place(path, deadline);
   if (!at) return PASS;
   const mine = heartbeat(who, { deadline, now });
-  // A repository nested in the session's own worktree is part of it.
-  if (mine.some((l) => at.top.startsWith(l.worktree + sep))) return PASS;
   const own = mine.find((l) => l.repo === at.repo);
   const held = holderOf(at.top, { deadline, now });
   if (held && held.session !== who.session && held.pid !== who.pid) {
     return deny(heldMessage(at.top, held));
   }
+  // Another repository nested in the session's own worktree is part of it.
+  if (
+    mine.some((l) => l.repo !== at.repo && at.top.startsWith(l.worktree + sep))
+  ) return PASS;
   if (own && own.worktree !== at.top) return deny(ownMessage(at.top, own));
   if (at.main) return deny(mainMessage(at.top));
   if (own || held) return PASS;

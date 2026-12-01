@@ -252,3 +252,14 @@ test("a write into a repository's .git folder is judged as its checkout", () => 
   denied(guard(join(top, ".git", "hooks", "pre-commit"), me), top);
   denied(guard(join(top, ".git", "config"), me), top);
 });
+
+test("a worktree of the same repository nested in the session's own, held by another live session, is refused", () => {
+  const { top, a } = repo();
+  const me = session();
+  passes(guard(join(a, "x.txt"), me));
+  const inner = join(a, ".claude", "worktrees", "x");
+  ok(top, "worktree", "add", "-q", "-b", "x", inner);
+  const pid = otherAgent();
+  assert.equal(claim(inner, { session: "holder", pid }).kind, "claimed");
+  denied(guard(join(inner, "f.txt"), me), "holder");
+});

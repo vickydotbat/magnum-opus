@@ -828,8 +828,9 @@ function targets(
     } else plain.push(w);
   }
   let named: (Word | undefined)[] = [];
-  if (CHANGES_ALL.includes(cmd)) named = folder ? [...plain, folder] : plain;
-  else if (CHANGES_LAST.includes(cmd)) {
+  if (CHANGES_ALL.includes(cmd)) {
+    named = folder && cmd === "mv" ? [...plain, folder] : plain;
+  } else if (CHANGES_LAST.includes(cmd)) {
     named = folder
       ? [folder]
       : plain.length > 1

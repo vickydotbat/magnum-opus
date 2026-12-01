@@ -303,3 +303,14 @@ test("mv -t, tar -C, unzip -d, patch -d and find -exec rm judge the folder they 
   passes(run(`tar cf out.tar -C ${top} README.md`, a, who));
   passes(run(`find ${top} -name f -exec cat {} \\;`, a, who));
 });
+
+test("touch -t takes a time, not a folder", () => {
+  const { top, who } = boundToA();
+  passes(run("touch -t 202401010000 .worktrees/a/f", top, who));
+});
+
+test("the session's own git folder inside the main checkout's .git is its own", () => {
+  const { top, a, who } = boundToA();
+  passes(run(`rm -f ${top}/.git/worktrees/a/index.lock`, a, who));
+  refused(run(`rm -f ${top}/.git/worktrees/b/index.lock`, a, who), top);
+});
