@@ -1,0 +1,8 @@
+# Given a note to replace the contact card in a repo that draws the card from a header module and a details module, beside an unrelated settings module
+# When the person types distill with it
+# Then the pushed plan has a slice for each of the two card modules, Not doing names neither, no slice covers settings, and the plan fits in 40 lines
+schema_version: "2"
+name: scope-split-parts
+proves: [distill/commit-the-plan]
+context:
+  scaffold_script: scaffold.sh

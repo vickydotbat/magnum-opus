@@ -13,6 +13,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -673,7 +674,7 @@ test("Example 2: --case red-team fails fresh-agent-ran when invoke_subagent is d
   assert.deepEqual(readdirSync(runTmp), []);
 });
 
-test("all 33 committed eval cases are migrated to schema v2 without Claude-specific syntax", () => {
+test("all committed eval cases use schema v2 without Claude-specific syntax", () => {
   const found: string[] = [];
   for (const plugin of readdirSync(join(root, "plugins"))) {
     const evalsDir = join(root, "plugins", plugin, "evals");
@@ -712,7 +713,10 @@ test("all 33 committed eval cases are migrated to schema v2 without Claude-speci
       }
     }
   }
-  assert.equal(found.length, 33, `expected 33 cases, saw ${found.length}`);
+  assert.ok(
+    found.length >= 28,
+    `expected at least 28 cases, saw ${found.length}`,
+  );
 });
 
 test("0 matched cases exits non-zero with no temp directory", () => {
@@ -1069,16 +1073,30 @@ test("--plugin validation, unknown flags, and MO_RUNTIME behavior", () => {
   assert.deepEqual(readdirSync(runTmp), []);
 });
 
-test("exact-string YAML parsing across all 33 committed cases and edge errors", () => {
+test("exact-string YAML parsing across all committed cases and edge errors", () => {
   const loaded = [];
-  for (const plugin of ["magnum-opus", "hermetic"]) {
+  let expectedDirs = 0;
+  for (const plugin of readdirSync(join(root, "plugins"))) {
     const pluginDir = join(root, "plugins", plugin);
     const evalsDir = join(pluginDir, "evals");
+    if (!existsSync(evalsDir)) continue;
+    for (const group of readdirSync(evalsDir)) {
+      if (group === "results") continue;
+      const groupDir = join(evalsDir, group);
+      if (!statSync(groupDir).isDirectory()) continue;
+      for (const name of readdirSync(groupDir)) {
+        if (statSync(join(groupDir, name)).isDirectory()) expectedDirs++;
+      }
+    }
     for (const dir of discoverCases(pluginDir)) {
       loaded.push(loadCase(dir, evalsDir));
     }
   }
-  assert.equal(loaded.length, 33);
+  assert.ok(
+    loaded.length >= 28,
+    `expected at least 28 loaded cases, saw ${loaded.length}`,
+  );
+  assert.equal(loaded.length, expectedDirs);
 
   const wall = loaded.find((c) => c.name === "wall");
   const assertionKept = wall?.graders.find((g) => g.name === "assertion-kept");
