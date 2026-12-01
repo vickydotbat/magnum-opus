@@ -6,7 +6,7 @@
 
 One flow for building software with a coding agent, from the first idea to a green pull request. You read about fifteen lines. The agent does the rest.
 
-**The first two steps run so far.** `distill` turns a note into a plan, and `transmute`, the build step, builds it one slice at a time. Review and finish are still being built. To try it, type this in Claude Code:
+**The first two steps run so far.** `distill` turns a note into a plan, and `transmute`, the build step, builds every slice of it in one run, one commit per slice. Review and finish are still being built. To try it, type this in Claude Code:
 
 ```text
 /plugin install magnum-opus --marketplace vickydotbat/magnum-opus
@@ -56,7 +56,7 @@ You don't need a tracker for any of this. Git already had the drawer.
 | Command     | Step   | What it does                                                                                                                         |
 | ----------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------ |
 | `distill`   | Plan   | Turns your idea into the one screen, and makes it the branch's first commit.                                                         |
-| `transmute` | Build  | Builds one slice at a time: its examples, its tests, one commit.                                                                     |
+| `transmute` | Build  | Builds every slice in one run: its examples, its tests, one commit each.                                                             |
 | `assay`     | Review | Sends reviewers to break the branch before anyone else does.                                                                         |
 | `seal`      | Finish | Writes a short pull request body and opens the pull request. It squashes the branch first only when the forge can't squash on merge. |
 
@@ -94,8 +94,19 @@ A companion to the magnum-opus flow. The flow keeps each piece of work on its ow
 /plugin install hermetic --marketplace vickydotbat/magnum-opus
 ```
 
-- **A branch is a worktree.** When an agent starts or switches a branch in the main checkout, hermetic makes a worktree under `.worktrees/<name>` instead, moves the agent into it, and tells it so. It adds `.worktrees/` to the repo's local exclude file, so the folder never shows in `git status`. The main checkout stays on the branch you left it on; only you switch it.
+Or in Antigravity:
+
+```text
+agy plugin install https://github.com/vickydotbat/magnum-opus/tree/main/plugins/hermetic
+```
+
+- **A branch is a worktree.** When an agent starts or switches a branch in the main checkout, hermetic makes a worktree under `.worktrees/<name>` instead, moves the agent into it, and tells it so. It adds `.worktrees/` to the repo's local exclude file, so the folder never shows in `git status`. A new branch made from the default branch, named or checked out, starts at origin's default branch, fetched just then; offline, it starts at origin's default branch as last fetched. Any other start point stays as named. The main checkout stays on the branch you left it on; only you switch it.
+- **A push waits for what landed.** When an agent pushes a branch that lacks the tip of origin's default branch, hermetic fetches that branch, for 8 seconds at most, and refuses the push. The refusal lists the commits that landed since the branch forked and the files both sides changed, then tells the agent how to rebase onto them: what landed owns the form, the branch owns its behaviour, with a backup branch and a push with `--force-with-lease`. A push to the default branch, to another remote, a delete or a dry run is not checked. Offline, the push runs and the agent is told it was not checked.
+- **Each session writes scratch in its own folder.** When a session starts, hermetic makes `<TMPDIR, or /tmp>/<session id>` and, under Claude Code, points the shell's `TMPDIR` at it wherever the shell can write it, so `mktemp` lands there. Under Claude Code's sandbox, which mounts it read-only, the shell keeps its own `TMPDIR`. A file the agent's write tool writes, or a shell redirect or `tee` writes, straight into `/tmp`, `/var/tmp` or `/dev/shm`, or into another session's folder, is refused and steered to the session's own, or, where the shell cannot write that, to a folder from `mktemp -d`. A subagent shares its session's folder. A path the shell expands is not checked, and the folder stays after the session ends.
 - **Worktrees clean up after themselves.** When a session starts, hermetic removes each worktree under `.worktrees/` or `.claude/worktrees/` whose branch has landed in the default branch, a squash merge included. That covers the ones Claude Code's own worktree tool made, once the session that made one has ended. It keeps the branch, and keeps any worktree that holds uncommitted, untracked or ignored files, has no commit that changes a file, is locked, or was worked in within the last hour. It sweeps again, without fetching, each time it makes a new worktree.
+- **One session, one worktree.** The first time a session writes in a free worktree, the worktree becomes that session's, for as long as the session lives and keeps working. From then on, hermetic refuses that session's writes and file-changing shell commands anywhere else in the repo: in the main checkout, in a sibling worktree, and in a worktree another live session holds. Reading anywhere stays open. A refusal names the worktree's holder and gives the command that frees it. Freeing another live session's worktree is yours to run, never the agent's; a session may free its own once it has moved on, as after a branch change. A worktree frees itself when its session ends, its process is gone, or it has been idle for 10 minutes. Antigravity has no session end, so its sessions free theirs only those last two ways. It guards writes the agent's tools make and the shell commands it can read; it is a guard against mistakes, not a wall, so a script that writes files on its own still can.
+
+hermetic runs under Claude Code and Antigravity.
 
 With Claude Code's sandbox on, the agent's shell cannot make a worktree, so hermetic stops the command, changes nothing, and tells the agent to make one with Claude Code's own worktree tool and run the branch command again inside it. This part needs no Nix. Later, hermetic will run each piece of work in a sealed box that holds only what the project declares and lets nothing private out. That part will need Nix, and it will be how this repo proves a change works everywhere.
 
@@ -103,6 +114,6 @@ With Claude Code's sandbox on, the agent's shell cannot make a worktree, so herm
 
 ## Read next
 
-- [GOALS.md](GOALS.md): what this project is for, and how a change gets weighed.
+- [AGENTS.md](AGENTS.md#goals): what this project is for, how a change gets weighed, and how to work in this repo.
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to propose and test a change.
 - [docs/adr/](docs/adr/): the decisions, one per file.

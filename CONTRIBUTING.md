@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping. Read `GOALS.md` first: every change serves one of its goals, and review weighs it against them.
+Thanks for helping. Read the goals in `AGENTS.md` first: every change serves one of its goals, and review weighs it against them.
 
 ## Propose a change
 
@@ -22,13 +22,13 @@ claude plugin validate .
 scripts/check
 ```
 
-Run the eval cases through the repo's portable TypeScript runner on Antigravity (`agy`), with no Claude Code CLI required:
+Run the eval cases through the repo's portable TypeScript runner, on Antigravity (`agy`, the default) or Claude Code (`--harness claude`). Each harness needs only its own CLI. The Claude Code run loads the plugin from the working tree and leaves out your own settings, plugins and MCP servers:
 
 ```
-scripts/eval --case <name> [--runs <n>] [--judge harness|cmd] [--judge-cmd <cmd>] [--ablation plugin|none]
+scripts/eval --case <name> [--harness agy|claude] [--runs <n>] [--judge harness|cmd] [--judge-cmd <cmd>] [--ablation plugin|none]
 ```
 
-Each case runs in an isolated temporary repository cleaned up on exit (and killed by process group on timeout or `SIGTERM`), writing results to `plugins/<plugin>/evals/results/<timestamp>/aggregate-result.json`. `scripts/eval.test.ts` checks the runner itself.
+Each case runs in an isolated temporary repository cleaned up on exit (and killed by process group on timeout or `SIGTERM`), writing results to `plugins/<plugin>/evals/results/<timestamp>/aggregate-result.json`. `scripts/eval.test.ts` and `scripts/eval-claude.test.ts` check the runner itself.
 
 ## Branches and commits
 

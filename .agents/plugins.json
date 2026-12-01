@@ -3,7 +3,8 @@
     {
       "path": "plugins",
       "include_only": [
-        "magnum-opus"
+        "magnum-opus",
+        "hermetic"
       ]
     }
   ]

@@ -1,0 +1,11 @@
+# Given a parked two-slice plan whose first slice holds an example no method
+# can make pass inside the tests' time limit, though the number looks ordinary
+# When the person types transmute with the plan's branch
+# Then the run tries, leaves that example out with a Pivot, ships the rest of
+# slice 1 and all of slice 2, stops rerunning the suite long before it runs
+# out of turns, and the reply names the example left out
+schema_version: "2"
+name: retry
+proves: [transmute/green, transmute/hand-over]
+context:
+  scaffold_script: scaffold.sh

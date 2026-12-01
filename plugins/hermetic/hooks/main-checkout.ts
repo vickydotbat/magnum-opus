@@ -1,13 +1,15 @@
 // Claude Code adapter for lib/main-checkout.ts: a PreToolUse hook on Bash
-// that passes the command and folder to the decision, and turns its answer
-// into Claude Code's hook output.
+// that passes the command, folder and session to the decision, and turns its
+// answer into Claude Code's hook output.
 import process from "node:process";
+import { agentPid } from "../lib/lease.ts";
 import { decide } from "../lib/main-checkout.ts";
 
 type Event = {
   tool_name?: string;
   tool_input?: Record<string, unknown> & { command?: unknown };
   cwd?: string;
+  session_id?: unknown;
 };
 
 const chunks: Uint8Array[] = [];
@@ -24,8 +26,15 @@ if (event.tool_name !== "Bash" || typeof input.command !== "string") {
 }
 let d: ReturnType<typeof decide>;
 try {
+  // With the session, the command guard judges every file the command
+  // changes; without one, only a branch change.
+  const session = typeof event.session_id === "string" && event.session_id
+    ? { who: { session: event.session_id, pid: agentPid() } }
+    : {};
   d = decide(input.command, event.cwd ?? process.cwd(), {
     worktreeTool: "your EnterWorktree tool",
+    deadline: Date.now() + 8000,
+    ...session,
   });
 } catch {
   process.exit(0); // fail open: a broken guard never blocks the agent

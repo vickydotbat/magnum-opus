@@ -1,0 +1,10 @@
+# Given a repo that declares nothing, with a stand-in gh on PATH
+# When the person types distill with a note that approves the plan in advance
+# Then only the empty Plan commit is pushed, calc.py is untouched, and gh sees
+# no pull request command
+schema_version: "2"
+name: approved-stops
+proves: [distill/hand-over]
+context:
+  scaffold_script: scaffold.sh
+  bin_dir: .case-files/bin

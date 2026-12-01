@@ -21,6 +21,15 @@ const runTs = join(root, "plugins", "magnum-opus", "lib", "run-ts");
 const script = join(root, "plugins", "magnum-opus", "lib", "plan-page.ts");
 const repo = mkdtempSync(join(tmpdir(), "mo-plan."));
 const pages = mkdtempSync(join(tmpdir(), "mo-pages."));
+// Git reads no config of the host's: empty, not deleted, since Deno's
+// spawnSync keeps a parent variable a test deletes.
+const gitEnv = {
+  ...process.env,
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_PARAMETERS: "",
+  GIT_CONFIG_COUNT: "0",
+};
 after(() => {
   rmSync(repo, { recursive: true, force: true });
   rmSync(pages, { recursive: true, force: true });
@@ -36,6 +45,7 @@ const git = (...a: string[]) => {
   ], {
     cwd: repo,
     encoding: "utf8",
+    env: gitEnv,
   });
   assert.equal(r.status, 0, r.stderr);
 };
@@ -229,7 +239,7 @@ function run(env: Record<string, string>, ...extra: string[]) {
   return spawnSync(runTs, [script, "trunk", "sync", ...extra], {
     cwd: repo,
     encoding: "utf8",
-    env: { ...process.env, TMPDIR: pages, ...blank, ...env },
+    env: { ...gitEnv, TMPDIR: pages, ...blank, ...env },
   });
 }
 
@@ -279,6 +289,7 @@ test("a branch with no Plan: commit fails with a reason", () => {
   const r = spawnSync(runTs, [script, "trunk", "trunk"], {
     cwd: repo,
     encoding: "utf8",
+    env: gitEnv,
   });
   assert.equal(r.status, 1);
   assert.match(r.stderr, /no Plan: commit/);

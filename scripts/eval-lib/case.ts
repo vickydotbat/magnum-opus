@@ -54,6 +54,8 @@ export type EvalCase = {
   proves: string[];
   tags: string[];
   scaffoldScript?: string;
+  // A folder in the run's workdir put first on the agent's PATH, for stubs.
+  binDir?: string;
   maxTurns: number;
   timeoutSeconds: number;
   skill?: string;
@@ -202,11 +204,23 @@ function parseCaseYaml(caseDir: string, evalsDir: string) {
   const tags = parseStringList(obj.tags, "tags", label);
 
   let scaffoldScript: string | undefined;
+  let binDir: string | undefined;
   if (obj.context !== undefined) {
     if (!isPlainObject(obj.context)) {
       throw new Error(`${label}: 'context' must be a mapping`);
     }
-    rejectUnknownKeys(obj.context, new Set(["scaffold_script"]), label);
+    rejectUnknownKeys(
+      obj.context,
+      new Set(["scaffold_script", "bin_dir"]),
+      label,
+    );
+    if (obj.context.bin_dir !== undefined) {
+      binDir = checkSafeRelPath(
+        requireString(obj.context.bin_dir, "context.bin_dir", label),
+        "context.bin_dir",
+        label,
+      );
+    }
     if (obj.context.scaffold_script !== undefined) {
       const s = checkSafeRelPath(
         requireString(
@@ -223,7 +237,7 @@ function parseCaseYaml(caseDir: string, evalsDir: string) {
       scaffoldScript = s;
     }
   }
-  return { name, proves, tags, scaffoldScript };
+  return { name, proves, tags, scaffoldScript, binDir };
 }
 
 function parsePromptMd(caseDir: string, evalsDir: string) {
@@ -444,6 +458,7 @@ export function loadCase(caseDir: string, evalsDir: string): EvalCase {
     proves: meta.proves,
     tags: meta.tags,
     scaffoldScript: meta.scaffoldScript,
+    ...(meta.binDir !== undefined ? { binDir: meta.binDir } : {}),
     maxTurns: prompt.maxTurns,
     timeoutSeconds: prompt.timeoutSeconds,
     skill: prompt.skill,

@@ -16,13 +16,20 @@ export type Finding = {
   message: string;
 };
 
-export function isAllowedFinding(f: Finding): boolean {
+// pluginDir, when given, lets Claude Code's hooks/hooks.json go unloaded by
+// Antigravity as long as the plugin has Antigravity's own hooks.json at its
+// root, so each agent still gets its hooks.
+export function isAllowedFinding(f: Finding, pluginDir?: string): boolean {
   if (f.severity === "note") return true;
   if (f.severity !== "warning") return false;
   const file = f.file ?? "";
   if (file === ".claude-plugin" || file.startsWith(".claude-plugin/")) {
     return true;
   }
+  if (
+    file === "hooks/hooks.json" && pluginDir !== undefined &&
+    existsSync(join(pluginDir, "hooks.json"))
+  ) return true;
   const isManifest = file === "plugin.json" || file.endsWith("/plugin.json");
   if (isManifest && f.message.startsWith("no version:")) return true;
   return false;
@@ -104,7 +111,7 @@ export function validateAntigravity(
     }
 
     const findings = (parsed as { findings: Finding[] }).findings;
-    const bad = findings.filter((f) => !isAllowedFinding(f));
+    const bad = findings.filter((f) => !isAllowedFinding(f, pluginDir));
     for (const f of bad) {
       const where = f.file ? `${f.file}: ` : "";
       errors.push(`${rel(pluginDir)}: [${f.severity}] ${where}${f.message}`);

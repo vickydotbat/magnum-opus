@@ -37,7 +37,7 @@ export type HarnessRunOptions = {
 
 export type HarnessJudgeOptions = {
   prompt: string;
-  model: string;
+  model?: string;
   timeoutSeconds: number;
   tracker: ProcessTracker;
 };
@@ -49,7 +49,7 @@ export type JudgeVote = {
 
 export type HarnessAdapter = {
   readonly name: string;
-  readonly defaultJudgeModel: string;
+  readonly defaultJudgeModel?: string;
   checkPluginCompatibility?(pluginDir: string, pluginName: string): void;
   prepareWorkspace(opts: HarnessRunOptions): void;
   runCase(opts: HarnessRunOptions): Promise<AgentRunResult>;

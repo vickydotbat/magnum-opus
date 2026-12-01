@@ -1,0 +1,9 @@
+# Boundary/regression guard: the unedited skill already holds this, so it was green before the edit.
+# Given a note to replace the contact card while leaving the print layout alone
+# When the person types distill with it
+# Then the pushed plan's Not doing names the print layout, no slice changes it, and the plan fits in 40 lines
+schema_version: "2"
+name: scope-user-excludes
+proves: [distill/commit-the-plan]
+context:
+  scaffold_script: scaffold.sh

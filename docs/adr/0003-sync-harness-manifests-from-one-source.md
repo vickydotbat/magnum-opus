@@ -14,7 +14,7 @@ Accepted 2026-11-28.
 
 ## Decision
 
-While F1, F2 and F3 hold, each plugin's shared manifest fields live once in `plugins/<plugin>/manifest.json`, with no `version` field. `scripts/check` writes those shared fields into every `.<harness>-plugin/plugin.json` and `<harness>-plugin/plugin.json` inside the plugin folder, leaving each harness manifest's own fields untouched. Under `CI`, `scripts/check` checks without writing and fails when any committed harness manifest differs from what the sync would write. Where `agy` is installed, `scripts/check` runs `agy plugin validate --json` and fails on every error and every warning except `.claude-plugin/` warnings and the marketplace `no version:` warning.
+While F1, F2 and F3 hold, each plugin's shared manifest fields live once in `plugins/<plugin>/manifest.json`, with no `version` field. `scripts/check` writes those shared fields into every `.<harness>-plugin/plugin.json` and `<harness>-plugin/plugin.json` inside the plugin folder, leaving each harness manifest's own fields untouched. Under `CI`, `scripts/check` checks without writing and fails when any committed harness manifest differs from what the sync would write. Where `agy` is installed, `scripts/check` runs `agy plugin validate --json` and fails on every error and every warning except `.claude-plugin/` warnings, the marketplace `no version:` warning, and the warning that Claude Code's `hooks/hooks.json` goes unloaded in a plugin that also has Antigravity's root `hooks.json`.
 
 ## Consequences
 

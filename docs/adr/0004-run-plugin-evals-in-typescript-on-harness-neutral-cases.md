@@ -27,4 +27,4 @@ Eval cases stay portable across coding agents, adding another adapter is isolate
 
 ## Guard
 
-`scripts/check` runs `scripts/eval.test.ts` (including exact-string schema v2 parsing across all 28 committed cases and tests for `AgyAdapter`, `JudgeAdapter`, 2-of-3 fail-closed voting, `--ablation plugin` global-config preservation, `agy-deny-hook.ts`, and unported-hook refusal) on both Deno and Node.
+`scripts/check` runs `scripts/eval.test.ts` (including exact-string schema v2 parsing across every committed case and tests for `AgyAdapter`, `JudgeAdapter`, 2-of-3 fail-closed voting, `--ablation plugin` global-config preservation, `agy-deny-hook.ts`, and unported-hook refusal) on both Deno and Node.

@@ -1,0 +1,4 @@
+schema_version: "2"
+name: needs-removed
+context:
+  scaffold_script: scaffold.sh
