@@ -81,7 +81,7 @@ Push after each commit. Never squash by hand on a forge that squash-merges, as t
 
 ## Pull requests
 
-Open the pull request as a draft once the first slice is pushed. Fill `.github/pull_request_template.md`. The body is a short summary that stands alone as the squash commit's message. It never holds working state.
+Open the pull request only when the person asks for one, or in `seal`, the finish step, once every slice is pushed. Fill `.github/pull_request_template.md`. The body is a short summary that stands alone as the squash commit's message. It never holds working state. The `approved-stops` and `no-pr` eval cases prove this.
 
 ## Checks
 

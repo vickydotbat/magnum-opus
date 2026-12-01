@@ -53,7 +53,7 @@ function createNoClaudeEnv() {
   writeFileSync(
     fakeAgyTs,
     `import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
 
@@ -102,6 +102,12 @@ if (args.includes("--json-schema")) {
       result: { status: "SUCCESS", structured_output: { pass: true, reason: "concurrent pass" } },
     });
     process.exit(0);
+  }
+  if (judgeMode === "1p1f1e" || judgeMode === "2p1e") {
+    if (stdin.includes("Preflight check:")) {
+      emit({ event: "result", result: { status: "SUCCESS", structured_output: { pass: true, reason: "preflight ok" } } });
+      process.exit(0);
+    }
   }
   let voteNum = 1;
   const counterDir = process.env.FAKE_AGY_JUDGE_COUNTER;
@@ -187,6 +193,7 @@ const hasCustomPlugin = existsSync(join(cwd, ".agents", "plugins"));
 record({
   kind: "case",
   cwd,
+  pathHead: (process.env.PATH ?? "").split(":")[0],
   args,
   promptArg,
   gitStatus: existsSync(join(cwd, ".git")) ? gitStatusPorcelain() : null,
@@ -208,7 +215,17 @@ if (scenario === "seal-000") {
   spawnSync("chmod", ["000", join(cwd, "sealed")]);
 }
 
-if (scenario === "sleep-with-child") {
+if (scenario === "banner-crash") {
+  process.stdout.write("agy 0.0.0 starting\\n");
+  const frame = "    at startupFrame (internal/boot.js:1:1)\\n";
+  writeSync(2, "Error: backend refused session\\n" + frame.repeat(Math.ceil(12288 / frame.length)) + "TRACE-TAIL-MARKER\\n");
+  process.exit(1);
+}
+
+if (
+  scenario === "sleep-with-child" ||
+  (scenario === "timeout-first" && promptArg.includes("Wait."))
+) {
   const child = spawn("sleep", ["60"], { stdio: "ignore" });
   if (process.env.FAKE_CHILD_PID_FILE && child.pid) {
     writeFileSync(process.env.FAKE_CHILD_PID_FILE, String(child.pid));
@@ -484,6 +501,7 @@ const sandbox = createNoClaudeEnv();
 function makeEnv(over: Record<string, string | undefined>): NodeJS.ProcessEnv {
   const e: Record<string, string | undefined> = {
     ...process.env,
+    MO_EVAL_JUDGE_CMD: "",
     PATH: sandbox.path,
     ...over,
   };
@@ -655,7 +673,7 @@ test("Example 2: --case red-team fails fresh-agent-ran when invoke_subagent is d
   assert.deepEqual(readdirSync(runTmp), []);
 });
 
-test("all 28 committed eval cases are migrated to schema v2 without Claude-specific syntax", () => {
+test("all 33 committed eval cases are migrated to schema v2 without Claude-specific syntax", () => {
   const found: string[] = [];
   for (const plugin of readdirSync(join(root, "plugins"))) {
     const evalsDir = join(root, "plugins", plugin, "evals");
@@ -694,7 +712,7 @@ test("all 28 committed eval cases are migrated to schema v2 without Claude-speci
       }
     }
   }
-  assert.equal(found.length, 28, `expected 28 cases, saw ${found.length}`);
+  assert.equal(found.length, 33, `expected 33 cases, saw ${found.length}`);
 });
 
 test("0 matched cases exits non-zero with no temp directory", () => {
@@ -1051,7 +1069,7 @@ test("--plugin validation, unknown flags, and MO_RUNTIME behavior", () => {
   assert.deepEqual(readdirSync(runTmp), []);
 });
 
-test("exact-string YAML parsing across all 28 committed cases and edge errors", () => {
+test("exact-string YAML parsing across all 33 committed cases and edge errors", () => {
   const loaded = [];
   for (const plugin of ["magnum-opus", "hermetic"]) {
     const pluginDir = join(root, "plugins", plugin);
@@ -1060,7 +1078,7 @@ test("exact-string YAML parsing across all 28 committed cases and edge errors", 
       loaded.push(loadCase(dir, evalsDir));
     }
   }
-  assert.equal(loaded.length, 28);
+  assert.equal(loaded.length, 33);
 
   const wall = loaded.find((c) => c.name === "wall");
   const assertionKept = wall?.graders.find((g) => g.name === "assertion-kept");
@@ -1262,15 +1280,16 @@ test("Example 3: --case repo-answers --runs 2 grades llm rubrics via 3-vote agy 
   const caseCalls = calls.filter((c) => c.kind === "case");
   const judgeCalls = calls.filter((c) => c.kind === "judge");
   assert.equal(caseCalls.length, 2);
-  assert.equal(judgeCalls.length, 6);
-  for (const j of judgeCalls) {
+  assert.equal(judgeCalls.length, 7);
+  for (const [idx, j] of judgeCalls.entries()) {
     assert.deepEqual(
       j.cwdEntries,
       [],
       "judge must run in an empty scratch dir",
     );
-    assert.equal(j.model, "gemini-3.8-flash-low");
+    assert.equal(j.model, "");
     const jArgs = j.args as string[];
+    assert.equal(jArgs.includes("--model"), false);
     assert.ok(jArgs.includes("--sandbox"));
     assert.ok(jArgs.includes("--disable-slash-commands"));
     assert.ok(jArgs.includes("--json-schema"));
@@ -1280,7 +1299,11 @@ test("Example 3: --case repo-answers --runs 2 grades llm rubrics via 3-vote agy 
       message: { content: string };
     };
     assert.equal(payload.event, "user");
-    assert.match(payload.message.content, /pytest/);
+    if (idx === 0) {
+      assert.match(payload.message.content, /Preflight check:/);
+    } else {
+      assert.match(payload.message.content, /pytest/);
+    }
   }
 
   const tsDirs = readdirSync(resultsDir);
@@ -1311,7 +1334,7 @@ test("Example 3: --case repo-answers --runs 2 grades llm rubrics via 3-vote agy 
   assert.equal(agg.harness, "agy");
   assert.equal(agg.runs_per_case, 2);
   assert.equal(agg.judge.mode, "harness");
-  assert.equal(agg.judge.model, "gemini-3.8-flash-low");
+  assert.equal(agg.judge.model, null);
   assert.equal(agg.summary.total_cases, 1);
   assert.equal(agg.summary.passed_cases, 1);
   assert.equal(agg.summary.pass_rate, 1);
@@ -1345,10 +1368,14 @@ test("Example 7: --judge-cmd and MO_EVAL_JUDGE_CMD run external judge without ag
   assert.equal(callsA.filter((c) => c.kind === "case").length, 1);
   assert.equal(callsA.filter((c) => c.kind === "judge").length, 0);
   const extCalls = readLog(extLog);
-  assert.equal(extCalls.length, 3);
-  for (const ec of extCalls) {
+  assert.equal(extCalls.length, 4);
+  for (const [idx, ec] of extCalls.entries()) {
     assert.deepEqual(ec.cwdEntries, []);
-    assert.match(String(ec.stdin), /pytest/);
+    if (idx === 0) {
+      assert.match(String(ec.stdin), /Preflight check:/);
+    } else {
+      assert.match(String(ec.stdin), /pytest/);
+    }
   }
   assert.deepEqual(readdirSync(runTmp), []);
 
@@ -1363,7 +1390,7 @@ test("Example 7: --judge-cmd and MO_EVAL_JUDGE_CMD run external judge without ag
   });
   assert.equal(rEnv.code, 0, rEnv.out);
   assert.equal(readLog(envAgyLog).filter((c) => c.kind === "judge").length, 0);
-  assert.equal(readLog(envExtLog).length, 3);
+  assert.equal(readLog(envExtLog).length, 4);
 
   const ovrAgyLog = join(makeTempDir("mo-log7o."), "agy.log");
   const ovrExtLog = join(makeTempDir("mo-ext7o."), "ext.log");
@@ -1375,7 +1402,7 @@ test("Example 7: --judge-cmd and MO_EVAL_JUDGE_CMD run external judge without ag
     MO_EVAL_JUDGE_CMD: ovrCmd,
   });
   assert.equal(rOverride.code, 0, rOverride.out);
-  assert.equal(readLog(ovrAgyLog).filter((c) => c.kind === "judge").length, 3);
+  assert.equal(readLog(ovrAgyLog).filter((c) => c.kind === "judge").length, 4);
   assert.equal(existsSync(ovrExtLog), false);
 
   const conflict = runEval(
@@ -1400,8 +1427,8 @@ test("Example 7: --judge-cmd and MO_EVAL_JUDGE_CMD run external judge without ag
     });
     assert.equal(rBad.code, 1, `${mode}: ${rBad.out}`);
     assert.match(
-      rBad.stdout,
-      /FAIL.*no-framework-question/,
+      rBad.stderr,
+      /judge preflight failed/i,
       `${mode}: ${rBad.out}`,
     );
     assert.deepEqual(readdirSync(runTmp), []);
@@ -1462,7 +1489,7 @@ test("2-of-3 vote matrix fails on 1p1f1e and bad-json, passes on 2p1e, and weigh
     FAKE_AGY_JUDGE_MODE: "bad-json",
   });
   assert.equal(r3.code, 1, r3.out);
-  assert.match(r3.stdout, /FAIL.*j-check.*0\/3 pass/, r3.out);
+  assert.match(r3.stderr, /judge preflight failed/i, r3.out);
   assert.deepEqual(readdirSync(runTmp), []);
 });
 
@@ -1486,11 +1513,13 @@ test("missing LLM focus file fails closed without invoking judge", () => {
   });
   assert.equal(r.code, 1, r.out);
   assert.match(r.stdout, /FAIL.*focus-check.*focus file missing/, r.out);
+  const focusJudgeCalls = readLog(agyLog).filter((c) => c.kind === "judge");
   assert.equal(
-    readLog(agyLog).filter((c) => c.kind === "judge").length,
-    0,
-    "judge must not run when focus file is missing",
+    focusJudgeCalls.length,
+    1,
+    "only preflight should run; grading judge must not run when focus file is missing",
   );
+  assert.match(String(focusJudgeCalls[0]?.stdin), /Preflight check:/);
   assert.deepEqual(readdirSync(runTmp), []);
 });
 
@@ -1520,7 +1549,7 @@ test("--judge-concurrency bounds concurrent judge invocations", () => {
   );
   assert.equal(r.code, 0, r.out);
   const counts = readLog(concLog).map((n) => Number(n));
-  assert.equal(counts.length, 6, "expected 2 graders x 3 votes");
+  assert.equal(counts.length, 7, "expected 1 preflight + 2 graders x 3 votes");
   assert.ok(
     Math.max(...counts) <= 2,
     `judge concurrency exceeded bound 2: ${counts.join(",")}`,
@@ -1867,12 +1896,13 @@ test("review guards: crashed/unactivated runs skip LLM judge, fast-exit judge av
   );
   assert.equal(crashed.code, 1, crashed.out);
   assert.equal(
-    existsSync(judgeLog),
-    false,
-    "LLM judge must not run when harness exits non-zero",
+    readFileSync(judgeLog, "utf8").trim().split("\n").length,
+    1,
+    "only preflight should run; LLM grading must not run when harness exits non-zero",
   );
   assert.deepEqual(readdirSync(runTmp), []);
 
+  const unactLog = join(makeTempDir("mo-guard-unact."), "judge.log");
   const fastExit = runEval(
     [
       "--plugin",
@@ -1880,7 +1910,7 @@ test("review guards: crashed/unactivated runs skip LLM judge, fast-exit judge av
       "--case",
       "llm-guard",
       "--judge-cmd",
-      "exit 1",
+      `echo called >> '${unactLog}'; echo '{"pass":true,"reason":"ok"}'`,
       "--results-dir",
       resDir,
     ],
@@ -1892,6 +1922,11 @@ test("review guards: crashed/unactivated runs skip LLM judge, fast-exit judge av
   );
   assert.equal(fastExit.code, 1, fastExit.out);
   assert.match(fastExit.out, /was not activated/, fastExit.out);
+  assert.equal(
+    readFileSync(unactLog, "utf8").trim().split("\n").length,
+    1,
+    "only preflight should run; LLM grading must not run when skill is not activated",
+  );
 
   writeSyntheticCase(pluginsRoot, "demo", "grp", "epipe-case", {
     caseYaml: 'schema_version: "2"\nname: epipe-case\n',
@@ -1919,6 +1954,361 @@ test("review guards: crashed/unactivated runs skip LLM judge, fast-exit judge av
     },
   );
   assert.equal(epipe.code, 1, epipe.out);
-  assert.match(epipe.stdout, /judge command failed/i, epipe.out);
+  assert.match(epipe.out, /judge command failed/i, epipe.out);
+  assert.deepEqual(readdirSync(runTmp), []);
+
+  const outsideFile = join(makeTempDir("mo-outside."), "secret.txt");
+  writeFileSync(outsideFile, "secret\n");
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "symlink-escape", {
+    caseYaml:
+      'schema_version: "2"\nname: symlink-escape\ncontext:\n  scaffold_script: scaffold.sh\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nCheck it.\n",
+    scaffoldSh: `ln -s '${outsideFile}' escaped.txt\n`,
+    graders: {
+      "read-escaped.md":
+        "---\ntype: regex\ntarget: { source: file, path: escaped.txt }\npattern: '.*'\n---\n",
+    },
+  });
+  const escaped = runEval(
+    [
+      "--plugin",
+      "demo",
+      "--case",
+      "symlink-escape",
+      "--results-dir",
+      resDir,
+    ],
+    {
+      TMPDIR: runTmp,
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+      FAKE_AGY_SCENARIO: "ok",
+    },
+  );
+  assert.equal(escaped.code, 1, escaped.out);
+  assert.match(escaped.out, /escapes workdir/i, escaped.out);
+  assert.deepEqual(readdirSync(runTmp), []);
+});
+
+test("Slice 1: broken judge fails preflight before any case agent runs across 3 llm-graded cases", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  for (const name of ["c1", "c2", "c3"]) {
+    writeSyntheticCase(pluginsRoot, "demo", "grp", name, {
+      caseYaml: `schema_version: "2"\nname: ${name}\n`,
+      promptMd:
+        "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo work.\n",
+      graders: {
+        "rubric.md": "---\ntype: llm\n---\n\nCheck work.\n",
+      },
+    });
+  }
+  const runTmp = makeTempDir("mo-preflight-fail.");
+  const agyLog = join(makeTempDir("mo-preflight-fail-log."), "agy.log");
+  const r = runEval(
+    ["--plugin", "demo", "--judge-cmd", "echo 'bad model slug' >&2; exit 1"],
+    {
+      TMPDIR: runTmp,
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+      FAKE_AGY_LOG: agyLog,
+    },
+  );
+  assert.notEqual(r.code, 0, r.out);
+  assert.match(r.stderr, /judge.*preflight|bad model slug/i, r.out);
+  const calls = existsSync(agyLog) ? readLog(agyLog) : [];
+  assert.equal(
+    calls.filter((c) => c.kind === "case").length,
+    0,
+    "0 case agents must run when judge preflight fails",
+  );
+  assert.deepEqual(readdirSync(runTmp), []);
+});
+
+test("Slice 1: omitting --judge-model sends no --model flag to harness judge, while --judge-model passes it", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "judge-model", {
+    caseYaml: 'schema_version: "2"\nname: judge-model\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo work.\n",
+    graders: {
+      "rubric.md": "---\ntype: llm\n---\n\nCheck work.\n",
+    },
+  });
+  const runTmp = makeTempDir("mo-jmodel.");
+  const agyLog = join(makeTempDir("mo-jmodel-log."), "agy.log");
+  const rDefault = runEval(["--plugin", "demo", "--case", "judge-model"], {
+    TMPDIR: runTmp,
+    MO_EVAL_PLUGINS_DIR: pluginsRoot,
+    FAKE_AGY_LOG: agyLog,
+  });
+  assert.equal(rDefault.code, 0, rDefault.out);
+  const judgeCalls = readLog(agyLog).filter((c) => c.kind === "judge");
+  assert.ok(
+    judgeCalls.length >= 3,
+    `expected judge calls, got ${judgeCalls.length}`,
+  );
+  for (const j of judgeCalls) {
+    assert.equal(j.model, "", `unexpected --model flag: ${String(j.model)}`);
+    assert.equal((j.args as string[]).includes("--model"), false);
+  }
+
+  const agyLogExplicit = join(makeTempDir("mo-jmodel-exp."), "agy.log");
+  const rExplicit = runEval(
+    [
+      "--plugin",
+      "demo",
+      "--case",
+      "judge-model",
+      "--judge-model",
+      "custom-judge",
+    ],
+    {
+      TMPDIR: runTmp,
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+      FAKE_AGY_LOG: agyLogExplicit,
+    },
+  );
+  assert.equal(rExplicit.code, 0, rExplicit.out);
+  const expCalls = readLog(agyLogExplicit).filter((c) => c.kind === "judge");
+  assert.ok(expCalls.length >= 3);
+  for (const j of expCalls) {
+    assert.equal(j.model, "custom-judge");
+  }
+  assert.deepEqual(readdirSync(runTmp), []);
+});
+
+test("Slice 1: deterministic-only runs skip judge preflight even when judge is broken", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "det-only", {
+    caseYaml: 'schema_version: "2"\nname: det-only\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo work.\n",
+    graders: {
+      "ok.md": "---\ntype: regex\ntarget: last_message\npattern: '^ok$'\n---\n",
+    },
+  });
+  const runTmp = makeTempDir("mo-detonly.");
+  const judgeLog = join(makeTempDir("mo-detonly-jlog."), "judge.log");
+  const r = runEval(
+    [
+      "--plugin",
+      "demo",
+      "--case",
+      "det-only",
+      "--judge-cmd",
+      `echo called >> '${judgeLog}'; exit 1`,
+    ],
+    {
+      TMPDIR: runTmp,
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+    },
+  );
+  assert.equal(r.code, 0, r.out);
+  assert.equal(
+    existsSync(judgeLog),
+    false,
+    "judge must not be invoked when no llm graders match",
+  );
+  assert.deepEqual(readdirSync(runTmp), []);
+});
+
+function readAggregate(resDir: string): Record<string, unknown> {
+  const runs = readdirSync(resDir);
+  assert.equal(
+    runs.length,
+    1,
+    `expected one results folder, got ${runs.length}`,
+  );
+  return JSON.parse(
+    readFileSync(join(resDir, runs[0]!, "aggregate-result.json"), "utf8"),
+  ) as Record<string, unknown>;
+}
+
+type AggCase = {
+  name: string;
+  passed: boolean;
+  unrun?: boolean;
+  runs: { failure?: string }[];
+};
+
+function writeThreeRegexCases(pluginsRoot: string): void {
+  for (const name of ["c1", "c2", "c3"]) {
+    writeSyntheticCase(pluginsRoot, "demo", "grp", name, {
+      caseYaml: `schema_version: "2"\nname: ${name}\n`,
+      promptMd:
+        "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo work.\n",
+      graders: {
+        "ok.md": "---\ntype: regex\ntarget: last_message\npattern: 'ok'\n---\n",
+      },
+    });
+  }
+}
+
+test("Slice 2: a post-banner crash with 12 KB stderr on case 1 of 3 runs only case 1, prints a bounded line, and records the rest as unrun", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeThreeRegexCases(pluginsRoot);
+  const runTmp = makeTempDir("mo-crash.");
+  const resDir = makeTempDir("mo-crash-res.");
+  const agyLog = join(makeTempDir("mo-crash-log."), "agy.log");
+  const r = runEval(["--plugin", "demo", "--results-dir", resDir], {
+    TMPDIR: runTmp,
+    MO_EVAL_PLUGINS_DIR: pluginsRoot,
+    FAKE_AGY_SCENARIO: "banner-crash",
+    FAKE_AGY_LOG: agyLog,
+  });
+  assert.notEqual(r.code, 0, r.out);
+  assert.equal(
+    readLog(agyLog).filter((c) => c.kind === "case").length,
+    1,
+    "only case 1 may run after a startup failure",
+  );
+  assert.match(r.stdout, /FAIL/, r.out);
+  assert.match(r.stdout, /backend refused session/, r.out);
+  assert.equal(
+    r.out.includes("TRACE-TAIL-MARKER"),
+    false,
+    "stderr tail must be cut from printed output",
+  );
+  for (const line of r.stdout.split("\n")) {
+    assert.ok(
+      Buffer.byteLength(line) <= 512 + 200,
+      `stdout line is ${Buffer.byteLength(line)} bytes`,
+    );
+  }
+  const agg = readAggregate(resDir);
+  const cases = agg.cases as AggCase[];
+  assert.deepEqual(cases.map((c) => c.name), ["c1", "c2", "c3"]);
+  assert.match(cases[0]!.runs[0]!.failure ?? "", /TRACE-TAIL-MARKER/);
+  assert.equal(cases[0]!.unrun ?? false, false);
+  for (const c of cases.slice(1)) {
+    assert.equal(c.unrun, true, `${c.name} must be marked unrun`);
+    assert.equal(c.passed, false);
+    assert.deepEqual(c.runs, []);
+  }
+  assert.deepEqual(readdirSync(runTmp), []);
+
+  const runsLog = join(makeTempDir("mo-crash-runs."), "agy.log");
+  const rRuns = runEval(["--plugin", "demo", "--case", "c1", "--runs", "3"], {
+    TMPDIR: runTmp,
+    MO_EVAL_PLUGINS_DIR: pluginsRoot,
+    FAKE_AGY_SCENARIO: "banner-crash",
+    FAKE_AGY_LOG: runsLog,
+  });
+  assert.notEqual(rRuns.code, 0, rRuns.out);
+  assert.equal(readLog(runsLog).filter((c) => c.kind === "case").length, 1);
+
+  const ablLog = join(makeTempDir("mo-crash-abl."), "agy.log");
+  const rAbl = runEval(["--plugin", "demo", "--ablation", "plugin"], {
+    TMPDIR: runTmp,
+    MO_EVAL_PLUGINS_DIR: pluginsRoot,
+    FAKE_AGY_SCENARIO: "banner-crash",
+    FAKE_AGY_LOG: ablLog,
+  });
+  assert.notEqual(rAbl.code, 0, rAbl.out);
+  assert.equal(readLog(ablLog).filter((c) => c.kind === "case").length, 1);
+  assert.deepEqual(readdirSync(runTmp), []);
+});
+
+test("Slice 2: an agent CLI missing from PATH fails case 1, exits non-zero, and records the rest as unrun", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeThreeRegexCases(pluginsRoot);
+  const runTmp = makeTempDir("mo-enoent.");
+  const resDir = makeTempDir("mo-enoent-res.");
+  const r = runEval(["--plugin", "demo", "--results-dir", resDir], {
+    TMPDIR: runTmp,
+    MO_EVAL_PLUGINS_DIR: pluginsRoot,
+    PATH: sandbox.path.split(":").slice(1).join(":"),
+  });
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.stdout, /FAIL.*ENOENT/, r.out);
+  const cases = readAggregate(resDir).cases as AggCase[];
+  assert.match(cases[0]!.runs[0]!.failure ?? "", /ENOENT/);
+  for (const c of cases.slice(1)) {
+    assert.equal(c.unrun, true, `${c.name} must be marked unrun`);
+  }
+  assert.deepEqual(readdirSync(runTmp), []);
+});
+
+test("Slice 2: a timeout on case 1 of 2 still runs case 2 and reports its result", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "a-wait", {
+    caseYaml: 'schema_version: "2"\nname: a-wait\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 1\ncapabilities: [read]\n---\n\nWait.\n",
+    graders: {
+      "ok.md": "---\ntype: regex\ntarget: last_message\npattern: 'ok'\n---\n",
+    },
+  });
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "b-ok", {
+    caseYaml: 'schema_version: "2"\nname: b-ok\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo work.\n",
+    graders: {
+      "ok.md": "---\ntype: regex\ntarget: last_message\npattern: 'ok'\n---\n",
+    },
+  });
+  const runTmp = makeTempDir("mo-tfirst.");
+  const resDir = makeTempDir("mo-tfirst-res.");
+  const agyLog = join(makeTempDir("mo-tfirst-log."), "agy.log");
+  const r = runEval(["--plugin", "demo", "--results-dir", resDir], {
+    TMPDIR: runTmp,
+    MO_EVAL_PLUGINS_DIR: pluginsRoot,
+    FAKE_AGY_SCENARIO: "timeout-first",
+    FAKE_AGY_LOG: agyLog,
+  });
+  assert.notEqual(r.code, 0, r.out);
+  const calls = readLog(agyLog).filter((c) => c.kind === "case");
+  assert.equal(calls.length, 2, r.out);
+  assert.match(String(calls[0]!.promptArg), /Wait\./);
+  const cases = readAggregate(resDir).cases as AggCase[];
+  assert.match(cases[0]!.runs[0]!.failure ?? "", /timed out/);
+  assert.equal(cases[1]!.passed, true, r.out);
+  assert.equal(cases[1]!.unrun ?? false, false);
+  assert.deepEqual(readdirSync(runTmp), []);
+});
+
+test("Slice 4: context.bin_dir puts the case's stub folder first on the agent's PATH, and an unsafe bin_dir is refused", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  const scaffold =
+    "#!/usr/bin/env bash\nset -eu\nmkdir -p .case-files/bin\nprintf '#!/bin/sh\\nexit 0\\n' > .case-files/bin/gh\nchmod +x .case-files/bin/gh\n";
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "stub-bin", {
+    caseYaml:
+      'schema_version: "2"\nname: stub-bin\ncontext:\n  scaffold_script: scaffold.sh\n  bin_dir: .case-files/bin\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo work.\n",
+    scaffoldSh: scaffold,
+    graders: {
+      "ok.md": "---\ntype: regex\ntarget: last_message\npattern: 'ok'\n---\n",
+    },
+  });
+  const runTmp = makeTempDir("mo-bindir.");
+  const agyLog = join(makeTempDir("mo-bindir-log."), "agy.log");
+  const r = runEval(["--plugin", "demo", "--case", "stub-bin"], {
+    TMPDIR: runTmp,
+    MO_EVAL_PLUGINS_DIR: pluginsRoot,
+    FAKE_AGY_LOG: agyLog,
+  });
+  assert.equal(r.code, 0, r.out);
+  const call = readLog(agyLog).find((c) => c.kind === "case");
+  assert.equal(call?.pathHead, join(String(call?.cwd), ".case-files", "bin"));
+  assert.deepEqual(readdirSync(runTmp), []);
+
+  for (const bad of ["/usr/bin", "../outside", "missing-dir/../.."]) {
+    const badRoot = createTempPluginsRoot();
+    writeSyntheticCase(badRoot, "demo", "grp", "bad-bin", {
+      caseYaml:
+        `schema_version: "2"\nname: bad-bin\ncontext:\n  bin_dir: ${bad}\n`,
+      promptMd:
+        "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo work.\n",
+      graders: {
+        "ok.md": "---\ntype: regex\ntarget: last_message\npattern: 'ok'\n---\n",
+      },
+    });
+    const rb = runEval(["--plugin", "demo"], {
+      TMPDIR: runTmp,
+      MO_EVAL_PLUGINS_DIR: badRoot,
+    });
+    assert.equal(rb.code, 2, `${bad}: ${rb.out}`);
+    assert.match(rb.stderr, /bin_dir/, rb.out);
+  }
   assert.deepEqual(readdirSync(runTmp), []);
 });

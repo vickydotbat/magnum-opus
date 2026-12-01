@@ -21,6 +21,35 @@ export type SpawnResult = {
   durationMs: number;
 };
 
+export function isolatedGitEnv(
+  extra: Record<string, string | undefined> = {},
+): NodeJS.ProcessEnv {
+  const env: Record<string, string | undefined> = { ...process.env };
+  for (
+    const k of [
+      "GIT_DIR",
+      "GIT_WORK_TREE",
+      "GIT_INDEX_FILE",
+      "GIT_OBJECT_DIRECTORY",
+      "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    ]
+  ) {
+    delete env[k];
+  }
+  const merged: Record<string, string | undefined> = {
+    ...env,
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_PARAMETERS: "",
+    GIT_CONFIG_COUNT: "0",
+    ...extra,
+  };
+  for (const k of Object.keys(merged)) {
+    if (merged[k] === undefined) delete merged[k];
+  }
+  return merged as NodeJS.ProcessEnv;
+}
+
 const pause = (ms: number) =>
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 

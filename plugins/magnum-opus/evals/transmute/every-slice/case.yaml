@@ -1,0 +1,9 @@
+# Given a parked two-slice plan, with the person away
+# When the person types transmute with the plan's branch
+# Then both slice commits are pushed in the one run, and the reply says no
+# slice is left
+schema_version: "2"
+name: every-slice
+proves: [transmute/hand-over]
+context:
+  scaffold_script: scaffold.sh

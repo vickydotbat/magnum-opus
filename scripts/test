@@ -1,19 +1,37 @@
 #!/bin/sh
 # Runs the repo's TypeScript tests, scripts/*.test.ts, then the launcher's own
 # test, which stays in sh because it covers machines with no runtime.
+# scripts/test <file>... runs only those test files.
 # MO_RUNTIME=deno or MO_RUNTIME=node picks the runtime, as lib/run-ts does.
 # Deno gets the same permissions lib/run-ts grants, so a test cannot pass on
 # a permission the launcher withholds.
+# A passing run prints a short summary; a failing one prints every failure.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 case "${MO_RUNTIME:-}" in
   '') if command -v deno >/dev/null 2>&1; then MO_RUNTIME=deno; else MO_RUNTIME=node; fi ;;
 esac
 export MO_RUNTIME
+all=0
+if [ $# -eq 0 ]; then
+  all=1
+  set -- "$root"/scripts/*.test.ts
+fi
 case "$MO_RUNTIME" in
-  deno) deno test --quiet --no-config --no-lock --allow-all "$root"/scripts/*.test.ts ;;
-  node) node --test "$root"/scripts/*.test.ts ;;
+  deno) deno test --quiet --reporter=dot --no-config --no-lock --allow-all "$@" ;;
+  node)
+    out=$(mktemp)
+    trap 'rm -f "$out"' EXIT
+    if node --test --test-reporter=spec "$@" >"$out" 2>&1; then
+      grep -E '^[^ ]+ (tests|pass|fail|duration_ms) ' "$out" || cat "$out"
+    else
+      cat "$out"
+      exit 1
+    fi
+    ;;
   *) echo "$0: MO_RUNTIME must be deno or node, not $MO_RUNTIME." >&2; exit 2 ;;
 esac
-"$root/scripts/run-ts.test.sh"
-"$root/scripts/hooks.test.sh"
+if [ "$all" -eq 1 ]; then
+  "$root/scripts/run-ts.test.sh"
+  "$root/scripts/hooks.test.sh"
+fi
