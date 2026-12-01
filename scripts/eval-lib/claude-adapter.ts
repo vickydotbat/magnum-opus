@@ -1,7 +1,8 @@
 // Claude Code (claude) harness adapter: loads the plugin with --plugin-dir,
 // leaves out the person's settings, plugins and MCP servers, and reads the
 // run from claude's stream-json output.
-import { delimiter, join } from "node:path";
+import { realpathSync } from "node:fs";
+import { delimiter, join, resolve } from "node:path";
 import process from "node:process";
 import type {
   AgentRunResult,
@@ -14,7 +15,7 @@ import type {
 import type { Capability, EvalCase } from "./case.ts";
 import { CAPABILITIES } from "./case.ts";
 import { parseJudgeVerdict } from "./judge.ts";
-import { spawnManaged } from "./process.ts";
+import { isolatedGitEnv, spawnManaged } from "./process.ts";
 
 const CAPABILITY_TOOLS: Record<Capability, readonly string[]> = {
   read: ["Read", "Glob", "Grep"],
@@ -50,18 +51,15 @@ function isolationArgs(): string[] {
 // A claude run started inside another Claude Code session would inherit its
 // session; drop those variables so each run stands alone.
 function childEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
-  const env: Record<string, string | undefined> = { ...process.env };
+  const env = isolatedGitEnv({
+    DISPLAY: "",
+    WAYLAND_DISPLAY: "",
+    ...extra,
+  });
   for (const k of Object.keys(env)) {
     if (k === "CLAUDECODE" || k.startsWith("CLAUDE_CODE_")) delete env[k];
   }
-  return {
-    ...env,
-    DISPLAY: "",
-    WAYLAND_DISPLAY: "",
-    GIT_CONFIG_GLOBAL: "/dev/null",
-    GIT_CONFIG_NOSYSTEM: "1",
-    ...extra,
-  } as NodeJS.ProcessEnv;
+  return env;
 }
 
 export function renderClaudePrompt(
@@ -90,7 +88,10 @@ function asRecord(v: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-export function parseClaudeStream(stdout: string): ClaudeStream {
+export function parseClaudeStream(
+  stdout: string,
+  allowedToolSet?: Set<string>,
+): ClaudeStream {
   const pluginPaths: string[] = [];
   const expandedSkills: string[] = [];
   const calls = new Map<string, { name: string; skill?: string }>();
@@ -184,9 +185,15 @@ export function parseClaudeStream(stdout: string): ClaudeStream {
     if (typeof result.result === "string" && result.result.trim() !== "") {
       lastMessage = result.result;
     }
-    const denials = Array.isArray(result.permission_denials)
+    const denials = (Array.isArray(result.permission_denials)
       ? result.permission_denials
-      : [];
+      : []).filter((d) => {
+        if (!allowedToolSet) {
+          return true;
+        }
+        const name = asRecord(d)?.tool_name;
+        return typeof name === "string" && allowedToolSet.has(name);
+      });
     if (result.is_error === true || result.subtype !== "success") {
       status = "ERROR";
       const why = [
@@ -194,7 +201,9 @@ export function parseClaudeStream(stdout: string): ClaudeStream {
         result.terminal_reason,
         result.api_error_status,
       ]
-        .filter((x) => x !== undefined && x !== null && x !== "")
+        .filter((x) =>
+          x !== undefined && x !== null && x !== ""
+        )
         .join(", ");
       error = `claude run ended with ${why || "an error"}`;
     } else if (denials.length > 0) {
@@ -286,6 +295,8 @@ export const claudeAdapter: HarnessAdapter = {
       "--verbose",
       "--replay-user-messages",
       ...isolationArgs(),
+      "--max-turns",
+      String(opts.evalCase.maxTurns),
       "--permission-mode",
       "acceptEdits",
       "--allowedTools",
@@ -295,6 +306,8 @@ export const claudeAdapter: HarnessAdapter = {
     if (denied.length > 0) args.push("--disallowedTools", denied.join(","));
     if (opts.pluginMode === "working-tree") {
       args.push("--plugin-dir", opts.pluginDir);
+    } else {
+      args.push("--disable-slash-commands");
     }
     if (opts.model) args.push("--model", opts.model);
 
@@ -317,12 +330,23 @@ export const claudeAdapter: HarnessAdapter = {
       tracker: opts.tracker,
     });
 
-    const parsed = parseClaudeStream(res.stdout);
+    const parsed = parseClaudeStream(
+      res.stdout,
+      new Set(allowedTools(opts.evalCase)),
+    );
     let status = parsed.status;
     let error = parsed.error;
+    const canonical = (p: string): string => {
+      try {
+        return realpathSync(p);
+      } catch {
+        return resolve(p);
+      }
+    };
+    const expectedPlugin = canonical(opts.pluginDir);
     if (
       opts.pluginMode === "working-tree" && status === "SUCCESS" &&
-      !parsed.pluginPaths.includes(opts.pluginDir)
+      !parsed.pluginPaths.some((p) => canonical(p) === expectedPlugin)
     ) {
       status = "ERROR";
       error = "claude did not load the plugin from the working tree";
@@ -412,6 +436,7 @@ export const claudeAdapter: HarnessAdapter = {
     pluginName: string,
     skill: string,
   ): boolean {
-    return result.expandedSkills.includes(`${pluginName}:${skill}`);
+    return result.expandedSkills.includes(`${pluginName}:${skill}`) ||
+      result.expandedSkills.includes(skill);
   },
 };

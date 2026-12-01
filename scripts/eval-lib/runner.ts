@@ -16,7 +16,7 @@ import {
   preflightJudge,
   Semaphore,
 } from "./judge.ts";
-import { ProcessTracker, spawnManaged } from "./process.ts";
+import { isolatedGitEnv, ProcessTracker, spawnManaged } from "./process.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -279,11 +279,7 @@ async function runSingleCase(
       const scaffoldPath = join(evalCase.dir, evalCase.scaffoldScript);
       const sc = await spawnManaged("bash", [scaffoldPath], {
         cwd: workdir,
-        env: {
-          ...process.env,
-          GIT_CONFIG_GLOBAL: "/dev/null",
-          GIT_CONFIG_NOSYSTEM: "1",
-        },
+        env: isolatedGitEnv(),
         timeoutMs: 60_000,
         tracker,
       });
@@ -547,7 +543,9 @@ export async function runCli(argv: string[]): Promise<number> {
     return 2;
   }
 
-  const pluginsBase = process.env.MO_EVAL_PLUGINS_DIR || join(root, "plugins");
+  const pluginsBase = resolve(
+    process.env.MO_EVAL_PLUGINS_DIR || join(root, "plugins"),
+  );
   const pluginDir = join(pluginsBase, options.plugin);
   if (
     !/^[a-z0-9-]+$/.test(options.plugin) ||
@@ -648,7 +646,13 @@ export async function runCli(argv: string[]): Promise<number> {
     return reports;
   };
 
-  const unrunArm = { passed: false, pass_rate: 0, mean_score: 0, runs: [] };
+  const unrunArm = {
+    passed: false,
+    pass_rate: 0,
+    outcomes: outcomeCounts([]),
+    mean_score: 0,
+    runs: [],
+  };
 
   const caseSummaries = [];
   let allPassed = true;
@@ -661,6 +665,7 @@ export async function runCli(argv: string[]): Promise<number> {
         unrun: true,
         passed: false,
         pass_rate: 0,
+        outcomes: outcomeCounts([]),
         mean_score: 0,
         ...(options.ablation === "plugin"
           ? { delta: 0, baseline: unrunArm, plugin: unrunArm }
@@ -671,9 +676,32 @@ export async function runCli(argv: string[]): Promise<number> {
     }
     if (options.ablation === "plugin") {
       const baseReports = await runArm(evalCase, "baseline ", "disabled");
-      const plugReports = await runArm(evalCase, "plugin ", "working-tree");
       if (baseReports.some((r) => r.infraFailure)) allPassed = false;
       const baseArm = summarizeArm(baseReports);
+      if (aborted) {
+        allPassed = false;
+        caseSummaries.push({
+          name: evalCase.name,
+          group: evalCase.group,
+          unrun: true,
+          passed: false,
+          pass_rate: 0,
+          outcomes: outcomeCounts([]),
+          mean_score: 0,
+          delta: 0,
+          baseline: {
+            passed: baseArm.passed,
+            pass_rate: baseArm.pass_rate,
+            outcomes: baseArm.outcomes,
+            mean_score: baseArm.mean_score,
+            runs: baseArm.runs,
+          },
+          plugin: unrunArm,
+          runs: [],
+        });
+        continue;
+      }
+      const plugReports = await runArm(evalCase, "plugin ", "working-tree");
       const plugArm = summarizeArm(plugReports);
       if (!plugArm.passed) allPassed = false;
       const delta = plugArm.mean_score - baseArm.mean_score;
@@ -691,17 +719,20 @@ export async function runCli(argv: string[]): Promise<number> {
         group: evalCase.group,
         passed: plugArm.passed,
         pass_rate: plugArm.pass_rate,
+        outcomes: plugArm.outcomes,
         mean_score: plugArm.mean_score,
         delta,
         baseline: {
           passed: baseArm.passed,
           pass_rate: baseArm.pass_rate,
+          outcomes: baseArm.outcomes,
           mean_score: baseArm.mean_score,
           runs: baseArm.runs,
         },
         plugin: {
           passed: plugArm.passed,
           pass_rate: plugArm.pass_rate,
+          outcomes: plugArm.outcomes,
           mean_score: plugArm.mean_score,
           runs: plugArm.runs,
         },
@@ -716,6 +747,7 @@ export async function runCli(argv: string[]): Promise<number> {
         group: evalCase.group,
         passed: arm.passed,
         pass_rate: arm.pass_rate,
+        outcomes: arm.outcomes,
         mean_score: arm.mean_score,
         runs: arm.runs,
       });

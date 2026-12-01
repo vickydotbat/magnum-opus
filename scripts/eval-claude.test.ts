@@ -8,15 +8,18 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import process from "node:process";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { claudeAdapter, parseClaudeStream } from "./eval-lib/claude-adapter.ts";
 import { failureRateUpperBound } from "./eval-lib/runner.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -104,6 +107,7 @@ function runEval(scenario: string) {
       timeout: 120_000,
       env: {
         ...process.env,
+        MO_EVAL_JUDGE_CMD: "",
         PATH: `${bin}:${process.env.PATH ?? ""}`,
         MO_EVAL_PLUGINS_DIR: plugins,
         FAKE_CLAUDE_SCENARIO: scenario,
@@ -135,6 +139,7 @@ test("Slice 5: --harness claude loads the working-tree plugin with project-only 
   const run = r.calls.find((c) => !c.judge);
   assert.ok(run, r.out);
   assert.equal(after1(run.args, "--plugin-dir"), join(plugins, "demo"));
+  assert.equal(after1(run.args, "--max-turns"), "5");
   assert.equal(after1(run.args, "--setting-sources"), "project,local");
   assert.ok(run.args.includes("--strict-mcp-config"), run.args.join(" "));
   assert.ok(run.args.includes("--no-session-persistence"), run.args.join(" "));
@@ -211,6 +216,7 @@ function runMany(scenario: string, runs: number, pluginsDir = plugins) {
       timeout: 240_000,
       env: {
         ...process.env,
+        MO_EVAL_JUDGE_CMD: "",
         PATH: `${bin}:${process.env.PATH ?? ""}`,
         MO_EVAL_PLUGINS_DIR: pluginsDir,
         FAKE_CLAUDE_SCENARIO: scenario,
@@ -221,13 +227,58 @@ function runMany(scenario: string, runs: number, pluginsDir = plugins) {
 }
 
 test("Slice 6: 10 runs with 0 failures report that at most 26% of runs fail", () => {
-  const r = runMany("ok", 10);
-  assert.equal(r.code, 0, r.out);
-  assert.match(
-    r.out,
-    /\[writes-out\] 10 runs: 10 passed, 0 failed, 0 inconclusive; at most 26% of runs fail \(95% confidence\)/,
-    r.out,
+  const resDir = join(box, "res-10-outcomes");
+  const r = spawnSync(
+    evalScript,
+    [
+      "--harness",
+      "claude",
+      "--plugin",
+      "demo",
+      "--case",
+      "build/writes-out",
+      "--runs",
+      "10",
+      "--results-dir",
+      resDir,
+    ],
+    {
+      encoding: "utf8",
+      timeout: 240_000,
+      env: {
+        ...process.env,
+        MO_EVAL_JUDGE_CMD: "",
+        PATH: `${bin}:${process.env.PATH ?? ""}`,
+        MO_EVAL_PLUGINS_DIR: plugins,
+        FAKE_CLAUDE_SCENARIO: "ok",
+      },
+    },
   );
+  const out = (r.stdout ?? "") + (r.stderr ?? "");
+  assert.equal(r.status, 0, out);
+  assert.match(
+    out,
+    /\[writes-out\] 10 runs: 10 passed, 0 failed, 0 inconclusive; at most 26% of runs fail \(95% confidence\)/,
+    out,
+  );
+  const stamp = readdirSync(resDir)[0];
+  assert.ok(stamp);
+  const agg = JSON.parse(
+    readFileSync(join(resDir, stamp, "aggregate-result.json"), "utf8"),
+  ) as {
+    cases: Array<{
+      outcomes?: {
+        passed: number;
+        failed: number;
+        inconclusive: number;
+        failure_rate_upper_95: number;
+      };
+    }>;
+  };
+  assert.equal(agg.cases[0]?.outcomes?.passed, 10);
+  assert.equal(agg.cases[0]?.outcomes?.failed, 0);
+  assert.equal(agg.cases[0]?.outcomes?.inconclusive, 0);
+  assert.ok((agg.cases[0]?.outcomes?.failure_rate_upper_95 ?? 1) < 0.27);
 });
 
 test("Slice 6: a timed-out run counts as inconclusive, not as a pass or a failure", () => {
@@ -246,4 +297,155 @@ test("Slice 6: the bound is the exact one-sided 95% binomial bound", () => {
   assert.ok(failureRateUpperBound(0, 29) < 0.1);
   assert.ok(Math.abs(failureRateUpperBound(1, 46) - 0.1) < 0.005);
   assert.equal(failureRateUpperBound(3, 3), 1);
+});
+
+test("review fixes: relative MO_EVAL_PLUGINS_DIR verifies plugin load, disallowed denials pass, and bare skill activates", () => {
+  const relPlugins = relative(root, plugins);
+  const resDir = join(box, "res-rel");
+  const r = spawnSync(
+    evalScript,
+    [
+      "--harness",
+      "claude",
+      "--plugin",
+      "demo",
+      "--case",
+      "build/writes-out",
+      "--results-dir",
+      resDir,
+    ],
+    {
+      cwd: root,
+      encoding: "utf8",
+      timeout: 120_000,
+      env: {
+        ...process.env,
+        MO_EVAL_JUDGE_CMD: "",
+        PATH: `${bin}:${process.env.PATH ?? ""}`,
+        MO_EVAL_PLUGINS_DIR: relPlugins,
+        FAKE_CLAUDE_SCENARIO: "ok",
+      },
+    },
+  );
+  assert.equal(r.status, 0, (r.stdout ?? "") + (r.stderr ?? ""));
+  assert.ok(existsSync(realpathSync(plugins)));
+
+  const stream = [
+    JSON.stringify({
+      type: "result",
+      subtype: "success",
+      is_error: false,
+      result: "ok",
+      permission_denials: [{ tool_name: "Agent" }],
+    }),
+  ].join("\n");
+  const parsed = parseClaudeStream(stream, new Set(["Read", "Bash"]));
+  assert.equal(parsed.status, "SUCCESS");
+
+  assert.equal(
+    claudeAdapter.wasSkillActivated(
+      {
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+        status: "SUCCESS",
+        lastMessage: "",
+        expandedSkills: ["build"],
+        executedTools: [],
+        stdout: "",
+        stderr: "",
+        durationMs: 1,
+      },
+      "demo",
+      "build",
+    ),
+    true,
+  );
+});
+
+test("review fixes: --ablation plugin passes --disable-slash-commands on baseline and skips plugin arm on baseline startupFailure", () => {
+  const resDir = join(box, "res-ablation-ok");
+  const logFile = join(box, "ablation-ok.log");
+  const rOk = spawnSync(
+    evalScript,
+    [
+      "--harness",
+      "claude",
+      "--plugin",
+      "demo",
+      "--case",
+      "build/writes-out",
+      "--ablation",
+      "plugin",
+      "--results-dir",
+      resDir,
+    ],
+    {
+      encoding: "utf8",
+      timeout: 120_000,
+      env: {
+        ...process.env,
+        MO_EVAL_JUDGE_CMD: "",
+        PATH: `${bin}:${process.env.PATH ?? ""}`,
+        MO_EVAL_PLUGINS_DIR: plugins,
+        FAKE_CLAUDE_SCENARIO: "ok",
+        FAKE_CLAUDE_LOG: logFile,
+      },
+    },
+  );
+  const outOk = (rOk.stdout ?? "") + (rOk.stderr ?? "");
+  assert.equal(rOk.status, 0, outOk);
+  const calls = readFileSync(logFile, "utf8").trim().split("\n").map((l) =>
+    JSON.parse(l) as { judge: boolean; args: string[] }
+  );
+  const baseline = calls.find((c) =>
+    !c.judge && !c.args.includes("--plugin-dir")
+  );
+  assert.ok(baseline?.args.includes("--disable-slash-commands"), outOk);
+
+  const brokenBin = join(box, "broken-bin");
+  mkdirSync(brokenBin, { recursive: true });
+  const brokenLog = join(box, "broken.log");
+  writeFileSync(
+    join(brokenBin, "claude"),
+    `#!/bin/sh\necho "$*" >> '${brokenLog}'\necho 'boom' >&2\nexit 1\n`,
+  );
+  chmodSync(join(brokenBin, "claude"), 0o755);
+  const resBroken = join(box, "res-ablation-abort");
+  const rAbort = spawnSync(
+    evalScript,
+    [
+      "--harness",
+      "claude",
+      "--plugin",
+      "demo",
+      "--case",
+      "build/writes-out",
+      "--ablation",
+      "plugin",
+      "--judge",
+      "cmd",
+      "--judge-cmd",
+      'echo \'{"pass":true,"reason":"ok"}\'',
+      "--results-dir",
+      resBroken,
+    ],
+    {
+      encoding: "utf8",
+      timeout: 120_000,
+      env: {
+        ...process.env,
+        MO_EVAL_JUDGE_CMD: "",
+        PATH: `${brokenBin}:${process.env.PATH ?? ""}`,
+        MO_EVAL_PLUGINS_DIR: plugins,
+      },
+    },
+  );
+  const outAbort = (rAbort.stdout ?? "") + (rAbort.stderr ?? "");
+  assert.notEqual(rAbort.status, 0, outAbort);
+  assert.equal(
+    readFileSync(brokenLog, "utf8").trim().split("\n").length,
+    1,
+    `plugin arm should not run after baseline startupFailure:\n${outAbort}`,
+  );
 });

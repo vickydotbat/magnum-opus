@@ -1,7 +1,10 @@
 // Harness-agnostic LLM judge interface, bounded concurrency, and 3-vote aggregation.
-import process from "node:process";
 import type { HarnessAdapter, JudgeVote } from "./adapter.ts";
-import { type ProcessTracker, spawnManaged } from "./process.ts";
+import {
+  isolatedGitEnv,
+  type ProcessTracker,
+  spawnManaged,
+} from "./process.ts";
 
 export type JudgeRequest = {
   prompt: string;
@@ -129,13 +132,10 @@ export function createCommandJudgeAdapter(command: string): JudgeAdapter {
         try {
           res = await spawnManaged("sh", ["-c", command], {
             cwd: scratchDir,
-            env: {
-              ...process.env,
+            env: isolatedGitEnv({
               DISPLAY: "",
               WAYLAND_DISPLAY: "",
-              GIT_CONFIG_GLOBAL: "/dev/null",
-              GIT_CONFIG_NOSYSTEM: "1",
-            },
+            }),
             stdinData: req.prompt,
             timeoutMs: req.timeoutSeconds * 1000,
             tracker: req.tracker,

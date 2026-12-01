@@ -501,6 +501,7 @@ const sandbox = createNoClaudeEnv();
 function makeEnv(over: Record<string, string | undefined>): NodeJS.ProcessEnv {
   const e: Record<string, string | undefined> = {
     ...process.env,
+    MO_EVAL_JUDGE_CMD: "",
     PATH: sandbox.path,
     ...over,
   };
@@ -1954,6 +1955,38 @@ test("review guards: crashed/unactivated runs skip LLM judge, fast-exit judge av
   );
   assert.equal(epipe.code, 1, epipe.out);
   assert.match(epipe.out, /judge command failed/i, epipe.out);
+  assert.deepEqual(readdirSync(runTmp), []);
+
+  const outsideFile = join(makeTempDir("mo-outside."), "secret.txt");
+  writeFileSync(outsideFile, "secret\n");
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "symlink-escape", {
+    caseYaml:
+      'schema_version: "2"\nname: symlink-escape\ncontext:\n  scaffold_script: scaffold.sh\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nCheck it.\n",
+    scaffoldSh: `ln -s '${outsideFile}' escaped.txt\n`,
+    graders: {
+      "read-escaped.md":
+        "---\ntype: regex\ntarget: { source: file, path: escaped.txt }\npattern: '.*'\n---\n",
+    },
+  });
+  const escaped = runEval(
+    [
+      "--plugin",
+      "demo",
+      "--case",
+      "symlink-escape",
+      "--results-dir",
+      resDir,
+    ],
+    {
+      TMPDIR: runTmp,
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+      FAKE_AGY_SCENARIO: "ok",
+    },
+  );
+  assert.equal(escaped.code, 1, escaped.out);
+  assert.match(escaped.out, /escapes workdir/i, escaped.out);
   assert.deepEqual(readdirSync(runTmp), []);
 });
 

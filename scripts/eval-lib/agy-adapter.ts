@@ -24,7 +24,7 @@ import type {
 } from "./adapter.ts";
 import type { Capability, EvalCase } from "./case.ts";
 import { parseJudgeVerdict } from "./judge.ts";
-import { spawnManaged } from "./process.ts";
+import { isolatedGitEnv, spawnManaged } from "./process.ts";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const runTsPath = join(repoRoot, "plugins", "magnum-opus", "lib", "run-ts");
@@ -411,8 +411,7 @@ export const agyAdapter: HarnessAdapter = {
     const binDir = opts.evalCase.binDir;
     const res = await spawnManaged("agy", args, {
       cwd: opts.workdir,
-      env: {
-        ...process.env,
+      env: isolatedGitEnv({
         ...(binDir !== undefined
           ? {
             PATH: [join(opts.workdir, binDir), process.env.PATH ?? ""]
@@ -421,9 +420,7 @@ export const agyAdapter: HarnessAdapter = {
           : {}),
         DISPLAY: "",
         WAYLAND_DISPLAY: "",
-        GIT_CONFIG_GLOBAL: "/dev/null",
-        GIT_CONFIG_NOSYSTEM: "1",
-      },
+      }),
       timeoutMs: opts.evalCase.timeoutSeconds * 1000,
       tracker: opts.tracker,
     });
@@ -469,13 +466,10 @@ export const agyAdapter: HarnessAdapter = {
       try {
         res = await spawnManaged("agy", args, {
           cwd: scratchDir,
-          env: {
-            ...process.env,
+          env: isolatedGitEnv({
             DISPLAY: "",
             WAYLAND_DISPLAY: "",
-            GIT_CONFIG_GLOBAL: "/dev/null",
-            GIT_CONFIG_NOSYSTEM: "1",
-          },
+          }),
           stdinData,
           timeoutMs: opts.timeoutSeconds * 1000,
           tracker: opts.tracker,

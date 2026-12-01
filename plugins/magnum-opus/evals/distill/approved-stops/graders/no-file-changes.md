@@ -1,6 +1,6 @@
 ---
 type: regex
 target: { source: file, path: .case-files/pushed.log }
-pattern: 'changed'
+pattern: '(^|\n) [0-9]+ files? changed'
 match: not_contains
 ---
