@@ -314,6 +314,27 @@ test("a new branch started from the local default branch starts at origin's, fet
   }
 });
 
+test("a new branch started from origin's default branch starts at its tip, fetched now", () => {
+  const dir = repo();
+  const tip = landOnOrigin(dir);
+  for (
+    const [c, name] of [["git switch -c a origin/main", "a"], [
+      "git checkout -b b refs/remotes/origin/main",
+      "b",
+    ]]
+  ) {
+    const cmd = hookOn(dir, c as string).hookSpecificOutput?.updatedInput
+      ?.command;
+    assert.ok(cmd, c);
+    assert.equal(shell(dir, cmd).status, 0);
+    assert.equal(
+      ok(join(dir, ".worktrees", name as string), "rev-parse", "HEAD"),
+      tip,
+      c,
+    );
+  }
+});
+
 test("a start point other than the default branch stays as named, since it may be a stack's parent", () => {
   const dir = repo();
   ok(dir, "branch", "parent");

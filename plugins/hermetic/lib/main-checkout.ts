@@ -39,7 +39,13 @@ export const quote = (s: string) =>
 export type Word = { text: string; expands: boolean; at: number };
 // One simple command: its words, the separator after it, and where it ends
 // in the source, so a rewrite can keep the rest of the command as written.
-export type Segment = { words: Word[]; sepAfter: string; end: number };
+export type Segment = {
+  words: Word[];
+  sepAfter: string;
+  end: number;
+  // Each redirect's operator, such as > or 2>>, and its target.
+  redirects?: { op: string; target: Word }[];
+};
 
 const SEPS = ["&&", "||", ";;", "|&", ";", "|", "&", "\n", "(", ")"];
 
@@ -51,11 +57,15 @@ export function segments(src: string): Segment[] | null {
   let words: Word[] = [];
   let end = 0;
   const heredocs: { tag: string; tabs: boolean }[] = [];
+  let redirects: { op: string; target: Word }[] = [];
   const close = (sep: string) => {
     // An opening bracket is kept even with no words before it, so a command
     // after it is known to run in a subshell.
-    if (words.length || sep === "(") out.push({ words, sepAfter: sep, end });
+    if (words.length || redirects.length || sep === "(") {
+      out.push({ words, sepAfter: sep, end, redirects });
+    }
     words = [];
+    redirects = [];
   };
   let i = 0;
   while (i < src.length) {
@@ -90,6 +100,7 @@ export function segments(src: string): Segment[] | null {
       i += redirect[0].length;
       const target = readWord(src, i);
       if (!target) return null;
+      redirects.push({ op: redirect[1] ?? "", target: target.word });
       i = target.next;
       end = i;
       continue;
