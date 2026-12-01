@@ -304,9 +304,21 @@ test("mv -t, tar -C, unzip -d, patch -d and find -exec rm judge the folder they 
   passes(run(`find ${top} -name f -exec cat {} \\;`, a, who));
 });
 
-test("touch -t takes a time, not a folder", () => {
-  const { top, who } = boundToA();
+test("touch -t, -d and -r take their option values, not a target file", () => {
+  const { top, a, who } = boundToA();
   passes(run("touch -t 202401010000 .worktrees/a/f", top, who));
+  passes(run(`touch -r ${top}/README.md f`, a, who));
+  passes(run("touch -d yesterday f", a, who));
+});
+
+test("env bash -c, rtk wrappers, and git --work-tree checkout are judged", () => {
+  const { top, a, who } = boundToA();
+  refused(run(`env bash -c 'touch ${top}/x'`, a, who), top);
+  refused(run(`sh -c -- 'touch ${top}/x'`, a, who), top);
+  refused(run(`rtk proxy rm ${top}/README.md`, a, who), top);
+  const rw = run("rtk git checkout -b feat", top, who);
+  assert.equal(rw.kind, "rewrite");
+  refused(run(`git --work-tree=${top} checkout -- README.md`, a, who), top);
 });
 
 test("the session's own git folder inside the main checkout's .git is its own", () => {

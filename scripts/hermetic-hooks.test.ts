@@ -288,7 +288,7 @@ test("Antigravity: write_to_file in the main checkout is denied, and in a free w
   assert.equal(holderOf(a)?.pid, process.pid);
 });
 
-test("Antigravity: run_command is judged in its Cwd, and a branch switch in the main checkout is rewritten", () => {
+test("Antigravity: run_command is judged in its Cwd, and a branch switch in the main checkout is refused", () => {
   const { top, a } = repo();
   const session = sid();
   assert.equal(claim(a, { session, pid: process.pid }).kind, "claimed");
@@ -309,11 +309,8 @@ test("Antigravity: run_command is judged in its Cwd, and a branch switch in the 
     }),
     "PreToolUse",
   );
-  assert.equal(sw?.decision, "ask", JSON.stringify(sw));
-  const cmd = String(
-    (sw?.overwrite as Record<string, unknown> | undefined)?.CommandLine,
-  );
-  assert.ok(cmd.includes("worktree add"), cmd);
+  assert.equal(sw?.decision, "deny", JSON.stringify(sw));
+  assert.ok(String(sw?.reason).includes("worktree add"), String(sw?.reason));
 });
 
 test("Antigravity: another live session's worktree is refused, naming it", () => {

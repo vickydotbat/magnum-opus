@@ -5,8 +5,7 @@
 //   PreToolUse: refreshes the session's lease, then judges run_command with
 //     the command guard and a file tool's write with the write guard. It
 //     answers {"decision":"deny"} with the reason, or {"decision":"ask"},
-//     which leaves the call to Antigravity's own permission flow, with an
-//     overwrite when the command guard rewrote a branch change.
+//     which leaves the call to Antigravity's own permission flow.
 // Antigravity has no session end, so nothing here frees a worktree: the lease
 // ends when the agent's process ends or idles past its time to live.
 import { resolve } from "node:path";
@@ -53,15 +52,8 @@ function answer(event: Event): unknown {
     const dir = typeof args.Cwd === "string" && args.Cwd
       ? resolve(cwd, args.Cwd)
       : cwd;
-    const d = decide(args.CommandLine, dir, { who, ...opts });
+    const d = decide(args.CommandLine, dir, { who, rewrite: false, ...opts });
     if (d.kind === "refuse") return { decision: "deny", reason: d.message };
-    if (d.kind === "rewrite") {
-      return {
-        decision: "ask",
-        reason: d.message,
-        overwrite: { CommandLine: d.command },
-      };
-    }
     return PASS;
   }
   const field = (WRITES[tool] ?? []).find((f) =>

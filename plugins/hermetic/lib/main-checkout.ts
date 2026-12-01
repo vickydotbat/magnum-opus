@@ -22,6 +22,7 @@ export type Options = {
   who?: Holder;
   now?: number;
   deadline?: number;
+  rewrite?: boolean;
 };
 
 export type Decision =
@@ -372,6 +373,10 @@ function skipWrappers(words: Word[]): number {
         i++;
       }
       i++; // the duration
+    } else if (w === "rtk") {
+      i++;
+      while ((words[i]?.text ?? "").startsWith("-")) i++;
+      if (words[i]?.text === "proxy") i++;
     } else return i;
   }
 }
@@ -383,6 +388,7 @@ type GitCall = {
   sub: "switch" | "checkout";
   args: Word[];
   raw: boolean;
+  workTree?: string;
 };
 
 function gitCall(words: Word[], dir: string): GitCall | null {
@@ -390,8 +396,10 @@ function gitCall(words: Word[], dir: string): GitCall | null {
   if (basename(words[i]?.text ?? "") !== "git") return null;
   i++;
   let raw = false;
+  let workTree: string | undefined;
   for (; i < words.length; i++) {
-    const a = (words[i] as Word).text;
+    const w = words[i] as Word;
+    const a = w.text;
     if (a === "-C") {
       const p = words[++i];
       if (!p) return null;
@@ -399,16 +407,22 @@ function gitCall(words: Word[], dir: string): GitCall | null {
       dir = resolve(dir, p.text);
     } else if (a === "-c" || a === "--namespace" || a === "--config-env") i++;
     else if (a === "--git-dir" || a === "--work-tree") {
-      i++;
+      const p = words[++i];
       raw = true;
+      if (a === "--work-tree" && p && !p.expands) {
+        workTree = resolve(dir, p.text);
+      }
     } else if (a.startsWith("--git-dir=") || a.startsWith("--work-tree=")) {
       raw = true;
+      if (a.startsWith("--work-tree=") && !w.expands) {
+        workTree = resolve(dir, a.slice(12));
+      }
     } else if (a.startsWith("-")) continue;
     else break;
   }
   const sub = words[i]?.text;
   if (sub !== "switch" && sub !== "checkout") return null;
-  return { dir, sub, args: words.slice(i + 1), raw };
+  return { dir, sub, args: words.slice(i + 1), raw, workTree };
 }
 
 // The top of the main checkout that holds dir, or null when dir is in a
@@ -543,9 +557,13 @@ export function decide(
       continue;
     }
     // sh -c '<command>': decide on the inner command.
-    const shell = SHELLS.includes(basename(words[0]?.text ?? ""));
-    if (shell && /^-[a-z]*c$/.test(words[1]?.text ?? "") && words[2]) {
-      const inner = decide(words[2].text, dir, options);
+    const si = skipWrappers(words);
+    const shell = SHELLS.includes(basename(words[si]?.text ?? ""));
+    const innerArg = words[si + 2]?.text === "--"
+      ? words[si + 3]
+      : words[si + 2];
+    if (shell && /^-[a-z]*c$/.test(words[si + 1]?.text ?? "") && innerArg) {
+      const inner = decide(innerArg.text, dir, options);
       if (inner.kind === "refuse" && inner.barrier) return inner;
       if (inner.kind !== "pass") {
         return {
@@ -561,8 +579,9 @@ export function decide(
     const top = mainCheckout(call.dir);
     if (!top) {
       // A switch in a linked worktree changes that worktree's files.
+      const checkDirs = call.workTree ? [call.dir, call.workTree] : [call.dir];
       const stop = options.who &&
-        judge([call.dir], options as Options & { who: Holder });
+        judge(checkDirs, options as Options & { who: Holder });
       if (stop) return stop;
       continue;
     }
@@ -596,6 +615,12 @@ export function decide(
           top,
           "changes the branch inside a pipe, a background job or a subshell, which this guard cannot rewrite",
         ),
+      };
+    }
+    if (options.rewrite === false) {
+      return {
+        kind: "refuse",
+        message: steer(top, "changes the main checkout's branch"),
       };
     }
     const done = rewrite(top, ask, options);
@@ -679,6 +704,7 @@ const CHANGES_LAST = ["cp", "ln", "install", "rsync"];
 const CHANGES_AFTER_FIRST = ["chmod", "chown", "chgrp"];
 // Flags that take the next word as their value, by command.
 const VALUE_FLAGS: Record<string, string[]> = {
+  touch: ["-d", "--date", "-r", "--reference", "-t"],
   mkdir: ["-m", "--mode"],
   truncate: ["-s", "--size", "-r", "--reference"],
   install: ["-m", "--mode", "-o", "--owner", "-g", "--group", "-S", "--suffix"],
@@ -804,7 +830,9 @@ function targets(
       plain.push(...args.slice(j + 1));
       break;
     }
-    if (w.text === "-t" || w.text === "--target-directory") {
+    if (
+      (w.text === "-t" && cmd !== "touch") || w.text === "--target-directory"
+    ) {
       folder = args[++j];
     } else if (w.text.startsWith("--target-directory=")) {
       folder = { ...w, text: w.text.slice(19) };
