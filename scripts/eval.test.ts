@@ -2417,7 +2417,16 @@ test("Variant ablation: a case with no variants, or a variants list that is not 
   });
   assert.equal(none.code, 2, none.out);
   assert.match(none.stderr, /note-to-plan.*variants/, none.out);
-  for (const bad of ["[only]", "[a, a]", "[a, b, c]", "[a, 'B C']"]) {
+  for (
+    const bad of [
+      "[only]",
+      "[a, a]",
+      "[a, b, c]",
+      "[a, 'B C']",
+      "[2, 1]",
+      "['2', '1']",
+    ]
+  ) {
     const badRoot = createTempPluginsRoot();
     writeSyntheticCase(badRoot, "demo", "grp", "bad-var", {
       caseYaml:

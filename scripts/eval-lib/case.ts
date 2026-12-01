@@ -226,10 +226,10 @@ function parseCaseYaml(caseDir: string, evalsDir: string) {
       );
       if (
         variants.length !== 2 || variants[0] === variants[1] ||
-        !variants.every((v) => /^[a-z0-9-]+$/.test(v))
+        !variants.every((v) => /^[a-z][a-z0-9-]*$/.test(v))
       ) {
         throw new Error(
-          `${label}: 'context.variants' must list two different names of lowercase letters, digits and dashes`,
+          `${label}: 'context.variants' must list two different names that start with a lowercase letter and hold only lowercase letters, digits and dashes`,
         );
       }
     }
