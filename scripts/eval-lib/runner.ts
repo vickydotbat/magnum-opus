@@ -426,6 +426,55 @@ async function runSingleCase(
   }
 }
 
+// The exact one-sided 95% (Clopper-Pearson) upper bound on the failure rate,
+// given failed failures in runs runs: the highest rate under which seeing so
+// few failures still has at least a 5% chance.
+export function failureRateUpperBound(failed: number, runs: number): number {
+  if (runs <= 0 || failed >= runs) return 1;
+  const atMost = (p: number): number => {
+    let term = Math.pow(1 - p, runs);
+    let sum = term;
+    for (let i = 1; i <= failed; i++) {
+      term *= ((runs - i + 1) / i) * (p / (1 - p));
+      sum += term;
+    }
+    return sum;
+  };
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < 60; i++) {
+    const mid = (lo + hi) / 2;
+    if (atMost(mid) > 0.05) lo = mid;
+    else hi = mid;
+  }
+  return hi;
+}
+
+export function outcomeCounts(runs: RunReport[]) {
+  const inconclusive = runs.filter((r) => r.infraFailure).length;
+  const passed = runs.filter((r) => r.passed).length;
+  const failed = runs.length - passed - inconclusive;
+  const conclusive = passed + failed;
+  return {
+    passed,
+    failed,
+    inconclusive,
+    failure_rate_upper_95: conclusive > 0
+      ? failureRateUpperBound(failed, conclusive)
+      : null,
+  };
+}
+
+function formatOutcomes(name: string, label: string, runs: RunReport[]) {
+  const o = outcomeCounts(runs);
+  const bound = o.failure_rate_upper_95 === null
+    ? "no conclusive run"
+    : `at most ${
+      Math.round(o.failure_rate_upper_95 * 100)
+    }% of runs fail (95% confidence)`;
+  return `[${name}] ${label}${runs.length} runs: ${o.passed} passed, ${o.failed} failed, ${o.inconclusive} inconclusive; ${bound}`;
+}
+
 function summarizeArm(runs: RunReport[]) {
   const passedCount = runs.filter((r) => r.passed).length;
   const passRate = runs.length > 0 ? passedCount / runs.length : 0;
@@ -436,6 +485,7 @@ function summarizeArm(runs: RunReport[]) {
     passedCount,
     passed: runs.length > 0 && passedCount === runs.length,
     pass_rate: passRate,
+    outcomes: outcomeCounts(runs),
     mean_score: meanScore,
     runs: runs.map((r) => ({
       run: r.run,
@@ -594,6 +644,7 @@ export async function runCli(argv: string[]): Promise<number> {
         );
       }
     }
+    console.log(formatOutcomes(evalCase.name, label, reports));
     return reports;
   };
 

@@ -17,6 +17,7 @@ import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { failureRateUpperBound } from "./eval-lib/runner.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const evalScript = join(root, "scripts", "eval");
@@ -42,6 +43,7 @@ if (judge) {
   emit({ type: "result", subtype: "success", is_error: false, result: "", structured_output: { pass: true, reason: "judged" } });
   process.exit(0);
 }
+if (scenario === "slow") await new Promise((r) => setTimeout(r, 5000));
 const prompt = String(JSON.parse(stdin.trim().split("\\n")[0]).message.content);
 const at = args.indexOf("--plugin-dir");
 const plugins = scenario === "no-plugin" || at < 0 ? [] : [{ name: "demo", path: args[at + 1] }];
@@ -170,4 +172,78 @@ test("Slice 5: --judge harness under --harness claude votes through claude with 
     assert.equal(after1(v.args, "--tools"), "");
     assert.equal(after1(v.args, "--setting-sources"), "project,local");
   }
+});
+
+const slowDir = join(box, "plugins-slow");
+{
+  const d = join(slowDir, "demo", "evals", "build", "slow");
+  mkdirSync(join(d, "graders"), { recursive: true });
+  writeFileSync(join(slowDir, "demo", "README.md"), "demo\n");
+  writeFileSync(join(d, "case.yaml"), 'schema_version: "2"\nname: slow\n');
+  writeFileSync(
+    join(d, "prompt.md"),
+    "---\nmax_turns: 5\ntimeout_seconds: 1\nskill: build\ncapabilities: [shell]\n---\n\nwrite out.txt\n",
+  );
+  writeFileSync(
+    join(d, "graders", "out-written.md"),
+    "---\ntype: regex\ntarget: { source: file, path: out.txt }\npattern: 'done'\n---\n",
+  );
+}
+
+function runMany(scenario: string, runs: number, pluginsDir = plugins) {
+  const res = join(box, `res-many-${scenario}-${runs}`);
+  const r = spawnSync(
+    evalScript,
+    [
+      "--harness",
+      "claude",
+      "--plugin",
+      "demo",
+      "--case",
+      "build/" + (pluginsDir === plugins ? "writes-out" : "slow"),
+      "--runs",
+      String(runs),
+      "--results-dir",
+      res,
+    ],
+    {
+      encoding: "utf8",
+      timeout: 240_000,
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH ?? ""}`,
+        MO_EVAL_PLUGINS_DIR: pluginsDir,
+        FAKE_CLAUDE_SCENARIO: scenario,
+      },
+    },
+  );
+  return { code: r.status, out: (r.stdout ?? "") + (r.stderr ?? "") };
+}
+
+test("Slice 6: 10 runs with 0 failures report that at most 26% of runs fail", () => {
+  const r = runMany("ok", 10);
+  assert.equal(r.code, 0, r.out);
+  assert.match(
+    r.out,
+    /\[writes-out\] 10 runs: 10 passed, 0 failed, 0 inconclusive; at most 26% of runs fail \(95% confidence\)/,
+    r.out,
+  );
+});
+
+test("Slice 6: a timed-out run counts as inconclusive, not as a pass or a failure", () => {
+  const r = runMany("slow", 2, slowDir);
+  assert.notEqual(r.code, 0, r.out);
+  assert.match(
+    r.out,
+    /\[slow\] 2 runs: 0 passed, 0 failed, 2 inconclusive/,
+    r.out,
+  );
+});
+
+test("Slice 6: the bound is the exact one-sided 95% binomial bound", () => {
+  assert.ok(Math.abs(failureRateUpperBound(0, 10) - 0.2589) < 0.001);
+  assert.ok(failureRateUpperBound(0, 28) > 0.1);
+  assert.ok(failureRateUpperBound(0, 29) < 0.1);
+  assert.ok(Math.abs(failureRateUpperBound(1, 46) - 0.1) < 0.005);
+  assert.equal(failureRateUpperBound(3, 3), 1);
 });
