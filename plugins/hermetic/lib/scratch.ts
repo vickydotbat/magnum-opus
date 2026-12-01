@@ -86,7 +86,10 @@ export function start(
     const mark = join(dir, MARK);
     if (!existsSync(mark)) writeFileSync(mark, "");
     if (envFile) {
-      const line = `export TMPDIR=${quote(dir)}`;
+      // Only where the shell can write it: a sandbox may mount it read-only.
+      const line = `if [ -w ${quote(dir)} ]; then export TMPDIR=${
+        quote(dir)
+      }; fi`;
       const now = existsSync(envFile) ? readFileSync(envFile, "utf8") : "";
       if (!now.split("\n").includes(line)) {
         appendFileSync(

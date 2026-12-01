@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -189,6 +190,27 @@ test("a session folder that is a link, or a temp root with a space, is handled s
     env: { PATH: process.env.PATH ?? "" },
   });
   assert.equal(dirname(r.stdout.trim()), join(spaced, "s1"));
+});
+
+test("where the shell cannot write the session's folder, as under a sandbox, TMPDIR stays as it was and mktemp works", () => {
+  const tmp = tmpRoot();
+  const envFile = join(scratch, `env${n++}`);
+  claudeStart(tmp, envFile, "s1");
+  chmodSync(join(tmp, "s1"), 0o500);
+  const r = spawnSync("sh", [
+    "-c",
+    `. "$1" && mktemp && echo "$TMPDIR"`,
+    "sh",
+    envFile,
+  ], {
+    encoding: "utf8",
+    env: { PATH: process.env.PATH ?? "", TMPDIR: tmp },
+  });
+  chmodSync(join(tmp, "s1"), 0o700);
+  assert.equal(r.status, 0, r.stderr);
+  const [made, dir] = r.stdout.trim().split("\n");
+  assert.equal(dirname(made ?? ""), tmp);
+  assert.equal(dir, tmp);
 });
 
 test("a session id that is not one folder name makes nothing and refuses nothing", () => {
