@@ -46,18 +46,21 @@ type Send = { src: string; dst: string };
 
 // Options of git push that take the next word as their value.
 const VALUED = ["-o", "--push-option", "--repo", "--receive-pack", "--exec"];
-// Options after which nothing this check reads is pushed.
+// Long options after which nothing this check reads is pushed. git takes
+// any unambiguous prefix of one, such as --del.
 const SKIP = [
-  "-d",
   "--delete",
   "--all",
   "--branches",
   "--mirror",
-  "-n",
   "--dry-run",
-  "-h",
   "--help",
 ];
+// Short ones, alone or bundled, as in -nf.
+const SKIP_SHORT = /^-[a-zA-Z]*[dnh]/;
+const skips = (a: string) =>
+  (/^-[a-zA-Z]+$/.test(a) && SKIP_SHORT.test(a)) ||
+  (/^--[a-z-]{3,}$/.test(a) && SKIP.some((o) => o.startsWith(a)));
 
 // What one git push sends to origin, or null when it sends no branch this
 // check can read.
@@ -68,7 +71,7 @@ function sends(args: Word[], dir: string): Send[] | null {
   for (let i = 0; i < args.length; i++) {
     const w = args[i] as Word;
     const a = w.text;
-    if (SKIP.includes(a)) return null;
+    if (skips(a)) return null;
     if (a === "--tags" || a === "--follow-tags") {
       tags = tags || a === "--tags";
       continue;
@@ -94,7 +97,8 @@ function sends(args: Word[], dir: string): Send[] | null {
   }
   const current = git(dir, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
   const branch = current.ok ? current.out : "";
-  let remote = pos.shift() ?? repo;
+  // With --repo, every word after the options is a refspec.
+  let remote = repo ?? pos.shift();
   if (remote?.expands) return null;
   const remoteName = remote?.text ??
     (git(dir, ["config", `branch.${branch}.pushRemote`]).out ||
@@ -245,6 +249,8 @@ function steer(
     );
   const ours = names(sha);
   const both = [...names(tip)].filter((f) => ours.has(f));
+  const current = git(dir, ["symbolic-ref", "--quiet", "--short", "HEAD"]).out;
+  const here = s.src === "HEAD" || s.src === "@" || s.src === current;
   const remoteTip = git(dir, [
     "rev-parse",
     "--verify",
@@ -262,7 +268,12 @@ function steer(
       }.`
       : "Disjoint: no shared file.",
     `Bring the branch up to date by what landed, then push again. What landed owns the form; the branch owns its behaviour.`,
-    `1. Take a backup: git branch hermetic-backup/${s.dst} ${sha.slice(0, 12)}`,
+    ...(here ? [] : [
+      `0. ${s.src} is not checked out here. Run these steps in a worktree on it: git worktree add .worktrees/${s.src} ${s.src}, then cd there.`,
+    ]),
+    `1. Take a backup: git branch -f hermetic-backup/${s.dst} ${
+      sha.slice(0, 12)
+    }`,
     `2. git rebase ${base}, resolving each conflict in ${base}'s form, never reverting a landed change.`,
     `3. Search the branch's own diff, git diff ${base}...HEAD, for each name or form the landed commits retired, and move it to the new one.`,
     `4. Run the repo's checks again.`,

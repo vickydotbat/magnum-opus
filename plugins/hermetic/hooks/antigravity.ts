@@ -71,7 +71,9 @@ function answer(event: Event): unknown {
     if (d.kind === "rewrite") {
       return {
         decision: "ask",
-        reason: d.message,
+        reason: push.kind === "notice"
+          ? `${d.message}\n${push.message}`
+          : d.message,
         overwrite: { CommandLine: d.command },
       };
     }

@@ -252,3 +252,63 @@ test("under Antigravity's event form, a branch change in the main checkout becom
   assert.equal(out.decision, "ask");
   assert.match(out.overwrite?.CommandLine ?? "", /worktree add/);
 });
+
+test("abbreviated and bundled forms of a delete or a dry run pass, as git reads them", () => {
+  const r = repo();
+  r.landed("style.md", "Style guide");
+  for (
+    const c of [
+      "git push --del origin fix",
+      "git push --dry origin fix",
+      "git push -nf origin fix",
+      "git push -fd origin fix",
+    ]
+  ) assert.equal(decide(c, r.dir).kind, "pass", c);
+});
+
+test("a push that names origin through --repo is still checked", () => {
+  const r = repo();
+  r.landed("style.md", "Style guide");
+  for (
+    const c of ["git push --repo=origin fix", "git push --repo origin fix"]
+  ) {
+    assert.equal(decide(c, r.dir).kind, "refuse", c);
+  }
+});
+
+test("a cd inside a subshell does not move the push that follows it", () => {
+  const r = repo();
+  r.landed("style.md", "Style guide");
+  const other = join(scratch, `elsewhere${n++}`);
+  ok(scratch, "init", "-q", other);
+  assert.equal(
+    decide(`(cd ${other} && true); git push origin fix`, r.dir).kind,
+    "refuse",
+  );
+});
+
+test("the refusal's steps can be followed twice, and act on the branch the push named", () => {
+  const r = repo();
+  r.landed("style.md", "Style guide");
+  const v = decide("git push origin fix", r.dir);
+  assert.equal(v.kind, "refuse");
+  const msg = v.kind === "refuse" ? v.message : "";
+  assert.match(msg, /git branch -f hermetic-backup\/fix/);
+  ok(r.dir, "switch", "-q", "main");
+  const away = decide("git push origin fix", r.dir);
+  const steps = away.kind === "refuse" ? away.message : "";
+  assert.match(steps, /worktree/);
+  assert.match(steps, /fix/);
+});
+
+test("under Antigravity's event form, a push notice survives a branch rewrite in the same command", () => {
+  const r = repo();
+  ok(r.dir, "switch", "-q", "main");
+  renameSync(r.origin, r.origin + ".gone");
+  const out = agyHook(r.dir, "run_command", {
+    CommandLine: "git push origin fix; git switch -c y",
+  });
+  assert.equal(out.decision, "ask");
+  assert.match(out.overwrite?.CommandLine ?? "", /worktree add/);
+  assert.match(out.reason ?? "", /not checked/);
+});
