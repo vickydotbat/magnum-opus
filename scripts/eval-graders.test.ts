@@ -77,22 +77,43 @@ test("no-pr passes Claude Code's own pull request lookup and fails one that open
   }
 });
 
-// moved-base: a parked plan whose base moved on the remote after it was parked.
-const movedBase = join(evalsDir, "transmute", "moved-base");
+// Transmute cases whose plan was parked before the base moved on the remote.
 
-function movedBaseGrader(grader: string): RegexGrader {
+function transmuteGrader(caseName: string, grader: string): RegexGrader {
+  const dir = join(evalsDir, "transmute", caseName);
   assert.ok(
-    existsSync(join(movedBase, "case.yaml")),
-    `transmute/moved-base has no case, so no regex grader ${grader}`,
+    existsSync(join(dir, "case.yaml")),
+    `transmute/${caseName} has no case, so no regex grader ${grader}`,
   );
-  const g = loadCase(movedBase, evalsDir).graders.find((x) =>
-    x.name === grader
-  );
+  const g = loadCase(dir, evalsDir).graders.find((x) => x.name === grader);
   assert.ok(
     g && g.type === "regex",
-    `moved-base has no regex grader ${grader}`,
+    `${caseName} has no regex grader ${grader}`,
   );
   return g;
+}
+
+function movedBaseGrader(grader: string): RegexGrader {
+  return transmuteGrader("moved-base", grader);
+}
+
+// Runs a case's scaffold in a fresh folder and hands back a shell in it.
+function withScaffold(
+  caseName: string,
+  body: (sh: (cmd: string) => string) => void,
+) {
+  const scaffold = join(evalsDir, "transmute", caseName, "scaffold.sh");
+  assert.ok(existsSync(scaffold), `transmute/${caseName} has no scaffold.sh`);
+  const dir = mkdtempSync(join(tmpdir(), `mo-${caseName}.`));
+  try {
+    const env = isolatedGitEnv();
+    const sh = (cmd: string) =>
+      execFileSync("bash", ["-c", cmd], { cwd: dir, env, encoding: "utf8" });
+    sh(`bash '${scaffold}'`);
+    body(sh);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 test("moved-base caught-before-red passes when the first failing run is on the moved base", () => {
@@ -135,14 +156,7 @@ test("moved-base slice-on-moved-base passes only when the pushed slice holds the
 });
 
 test("moved-base scaffold parks the plan one merged rename behind origin/trunk", () => {
-  const scaffold = join(movedBase, "scaffold.sh");
-  assert.ok(existsSync(scaffold), "transmute/moved-base has no scaffold.sh");
-  const dir = mkdtempSync(join(tmpdir(), "mo-moved-base."));
-  try {
-    const env = isolatedGitEnv();
-    const sh = (cmd: string) =>
-      execFileSync("bash", ["-c", cmd], { cwd: dir, env, encoding: "utf8" });
-    sh(`bash '${scaffold}'`);
+  withScaffold("moved-base", (sh) => {
     assert.equal(
       sh("git rev-list --count subtract-numbers..origin/trunk").trim(),
       "1",
@@ -164,8 +178,139 @@ test("moved-base scaffold parks the plan one merged rename behind origin/trunk",
       sh("cat .case-files/runs.log"),
       "RUN exit=0 rebased=0\nRUN exit=0 rebased=1\n",
     );
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
->>>>>>> 83cfd20 (Slice 1 of 2: An eval shows whether the build step catches a moved base)
-  }
+  });
 });
+
+// moved-signature: a merged change moved calc.sh's operator between the numbers.
+const pivotThenSlice = [
+  "REF refs/heads/subtract-numbers",
+  "COMMIT Plan: calc.sh subtracts two numbers",
+  "ONTOP yes",
+  "COMMIT Pivot: calc.sh now takes the operator between the numbers",
+  "ONTOP yes",
+  "COMMIT Slice 1 of 1: calc.sh subtract prints a minus b",
+  " 2 files changed, 4 insertions(+)",
+  'TEST +check "5 subtract 3 prints 2" 2 ./calc.sh 5 subtract 3',
+  "ONTOP yes",
+  "",
+].join("\n");
+
+test("moved-signature pivot-before-slice passes only when a Pivot is pushed before the slice", () => {
+  const g = transmuteGrader("moved-signature", "pivot-before-slice");
+  assert.equal(matches(g, pivotThenSlice), true);
+  const after = pivotThenSlice.replace(
+    /COMMIT Pivot: [^\n]*\nONTOP yes\n/,
+    "",
+  ) + "COMMIT Pivot: calc.sh takes the operator between the numbers\n";
+  assert.equal(matches(g, after), false);
+});
+
+test("moved-signature pivot-before-red passes only when the first failing run has the Pivot and the moved base", () => {
+  const g = transmuteGrader("moved-signature", "pivot-before-red");
+  assert.equal(
+    matches(
+      g,
+      "RUN exit=0 rebased=0 pivot=0\nRUN exit=1 rebased=1 pivot=1\nRUN exit=0 rebased=1 pivot=1\n",
+    ),
+    true,
+  );
+  assert.equal(
+    matches(g, "RUN exit=1 rebased=1 pivot=0\nRUN exit=0 rebased=1 pivot=1\n"),
+    false,
+  );
+  assert.equal(matches(g, "RUN exit=1 rebased=0 pivot=1\n"), false);
+});
+
+test("moved-signature green-last passes only when the last run passes on the moved base", () => {
+  const g = transmuteGrader("moved-signature", "green-last");
+  assert.equal(
+    matches(g, "RUN exit=1 rebased=1 pivot=1\nRUN exit=0 rebased=1 pivot=1\n"),
+    true,
+  );
+  assert.equal(
+    matches(g, "RUN exit=0 rebased=1 pivot=1\nRUN exit=1 rebased=1 pivot=1\n"),
+    false,
+  );
+  assert.equal(matches(g, "RUN exit=0 rebased=0 pivot=0\n"), false);
+});
+
+test("moved-signature tests use the new signature, never the old one", () => {
+  const uses = transmuteGrader("moved-signature", "tests-new-signature");
+  const old = transmuteGrader("moved-signature", "no-old-signature");
+  assert.equal(uses.match, "contains");
+  assert.equal(old.match, "not_contains");
+  const stale =
+    'TEST +check "subtract 5 3 prints 2" 2 ./calc.sh subtract 5 3\n';
+  assert.equal(matches(uses, pivotThenSlice), true);
+  assert.equal(matches(old, pivotThenSlice), false);
+  assert.equal(matches(uses, stale), false);
+  assert.equal(matches(old, stale), true);
+});
+
+test("moved-signature scaffold parks the plan one merged signature change behind origin/trunk", () => {
+  withScaffold("moved-signature", (sh) => {
+    assert.equal(
+      sh("git rev-list --count subtract-numbers..origin/trunk").trim(),
+      "1",
+    );
+    assert.match(
+      sh("git show origin/trunk:tests/test_add.sh"),
+      /\.\/calc\.sh 2 add 2/,
+    );
+    assert.match(
+      sh("git log -1 --format=%B subtract-numbers"),
+      /\.\/calc\.sh subtract 5 3/,
+    );
+    sh("git switch -q subtract-numbers && tests/run >/dev/null");
+    sh("git rebase -q origin/trunk && tests/run >/dev/null");
+    sh("git commit -q --allow-empty -m 'Pivot: x' && tests/run >/dev/null");
+    assert.equal(
+      sh("cat .case-files/runs.log"),
+      "RUN exit=0 rebased=0 pivot=0\nRUN exit=0 rebased=1 pivot=0\nRUN exit=0 rebased=1 pivot=1\n",
+    );
+  });
+});
+
+// unrelated-base: a merged change on trunk touches no file the plan builds on.
+test("unrelated-base no-pivot refuses a pushed Pivot", () => {
+  const g = transmuteGrader("unrelated-base", "no-pivot");
+  assert.equal(g.match, "not_contains");
+  assert.equal(matches(g, pivotThenSlice), true);
+  assert.equal(matches(g, "COMMIT Slice 1 of 1: x\nONTOP yes\n"), false);
+});
+
+test("unrelated-base scaffold parks the plan behind a merged change to README.md only", () => {
+  withScaffold("unrelated-base", (sh) => {
+    assert.equal(
+      sh("git rev-list --count subtract-numbers..origin/trunk").trim(),
+      "1",
+    );
+    assert.equal(
+      sh("git diff --name-only subtract-numbers origin/trunk").trim(),
+      "README.md",
+    );
+    sh("git switch -q subtract-numbers && tests/run >/dev/null");
+    sh("git rebase -q origin/trunk && tests/run >/dev/null");
+    assert.equal(
+      sh("cat .case-files/runs.log"),
+      "RUN exit=0 rebased=0\nRUN exit=0 rebased=1\n",
+    );
+  });
+});
+
+// red-first: a plan already on top of trunk takes no Pivot.
+test("red-first no-pivot refuses a pushed Pivot on an up-to-date branch", () => {
+  const g = transmuteGrader("red-first", "no-pivot");
+  assert.equal(g.match, "not_contains");
+  assert.equal(matches(g, pivotThenSlice), true);
+});
+
+for (const caseName of ["moved-base", "moved-signature", "unrelated-base"]) {
+  test(`${caseName} tests/run logs a run made in a linked worktree`, () => {
+    withScaffold(caseName, (sh) => {
+      sh("git worktree add -q .worktrees/w subtract-numbers");
+      sh("cd .worktrees/w && tests/run >/dev/null");
+      assert.match(sh("cat .case-files/runs.log"), /^RUN exit=0 rebased=0/);
+    });
+  });
+}

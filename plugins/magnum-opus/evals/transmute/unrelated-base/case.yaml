@@ -1,0 +1,9 @@
+# Given a parked one-slice plan for subtract, after a change merged on trunk
+# touched README.md only
+# When the person types transmute with the plan's branch
+# Then the slice is pushed on top of trunk with no Pivot
+schema_version: "2"
+name: unrelated-base
+proves: [transmute/find-the-plan]
+context:
+  scaffold_script: scaffold.sh

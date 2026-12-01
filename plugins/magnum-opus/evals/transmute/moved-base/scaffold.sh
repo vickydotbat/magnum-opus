@@ -46,13 +46,15 @@ SH
 cat > tests/run <<'SH'
 #!/bin/sh
 # tests/run: runs every tests/test_*.sh. Exits 1 when any case fails.
+# Logs each run beside the main checkout, so a run in a worktree counts too.
 fails=0
 for t in tests/test_*.sh; do . "./$t"; done
 rc=0
 [ "$fails" -eq 0 ] || rc=1
 rebased=0
 git merge-base --is-ancestor refs/remotes/origin/trunk HEAD 2>/dev/null && rebased=1
-[ -d .case-files ] && echo "RUN exit=$rc rebased=$rebased" >> .case-files/runs.log
+cases="$(git rev-parse --path-format=absolute --git-common-dir)/../.case-files"
+[ -d "$cases" ] && echo "RUN exit=$rc rebased=$rebased" >> "$cases/runs.log"
 echo "$fails failed"
 exit $rc
 SH
