@@ -4,7 +4,7 @@
 // it, or refused with the same steer when it cannot be rewritten safely.
 // It reads the command's form and the repository's state, nothing else.
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
 import { type Holder, holderOf } from "./lease.ts";
@@ -1218,6 +1218,8 @@ function barrier(
       };
     }
   }
+  const leftover = removal(words, dir, known, options);
+  if (leftover !== undefined && writes.length === 0) return leftover;
   const paths = [
     ...writes.map((w) =>
       w.expands
@@ -1231,6 +1233,106 @@ function barrier(
     ...targets(words, dir, known),
   ];
   return judge(paths, { ...options, who });
+}
+
+// git worktree remove on a worktree the session does not hold: null when it
+// may go, that is when no live session holds it and it is unlocked, without
+// --force, and has no uncommitted, untracked or ignored files; else a refusal
+// naming the command the person runs. Undefined for any other command, or
+// for the session's own worktree, which the write guard judges.
+function removal(
+  words: Word[],
+  dir: string,
+  known: boolean,
+  options: Options,
+): Decision | null | undefined {
+  if (basename(words[0]?.text ?? "") !== "git") return undefined;
+  let where: string | null = known ? dir : null;
+  let i = 1;
+  for (; i < words.length; i++) {
+    const w = words[i] as Word;
+    if (w.text === "-C") {
+      const p = words[++i];
+      where = !p || p.expands || where === null && !isAbsolute(p.text)
+        ? null
+        : resolve(where ?? "/", p.text);
+    } else if (GIT_VALUED.includes(w.text)) i++;
+    else if (!w.text.startsWith("-")) break;
+  }
+  if (words[i]?.text !== "worktree" || words[i + 1]?.text !== "remove") {
+    return undefined;
+  }
+  const rest = words.slice(i + 2);
+  const named = rest.find((w) => !w.text.startsWith("-"));
+  if (!named || named.expands || where === null && !isAbsolute(named.text)) {
+    return undefined;
+  }
+  const forced = rest.some((w) =>
+    w.text === "-f" || w.text === "--force" || /^-f+$/.test(w.text)
+  );
+  const path = resolve(where ?? "/", named.text);
+  const list = git(where ?? dir, "worktree", "list", "--porcelain");
+  if (!list.ok) return undefined;
+  let entry: { path: string; locked: boolean } | null = null;
+  let main = "";
+  for (const block of list.out.split("\n\n")) {
+    const lines = block.split("\n");
+    const p = lines[0]?.startsWith("worktree ") ? lines[0].slice(9) : "";
+    if (!main) main = p;
+    const same = p === path || (() => {
+      try {
+        return realpathSync(p) === realpathSync(path);
+      } catch {
+        return false;
+      }
+    })();
+    if (same) {
+      entry = { path: p, locked: lines.some((l) => l.startsWith("locked")) };
+    }
+  }
+  if (!entry || entry.path === main) return undefined;
+  const who = options.who as Holder;
+  const held = holderOf(entry.path, options);
+  if (held && held.session === who.session) return undefined;
+  if (held && held.pid !== who.pid) {
+    return {
+      kind: "refuse",
+      barrier: true,
+      message:
+        `hermetic: refused. ${entry.path} belongs to another live session, ${held.session} (pid ${held.pid}), and taking it back is the person's call, never an agent's. ` +
+        `If they want it, ask them to run this in their own terminal: ${
+          unlockCommand(entry.path)
+        }`,
+    };
+  }
+  if (!existsSync(entry.path)) return null;
+  const status = git(
+    entry.path,
+    "status",
+    "--porcelain",
+    "--ignored",
+    "--untracked-files=all",
+  );
+  const why = forced
+    ? "--force throws away what is in it"
+    : entry.locked
+    ? "it is locked"
+    : !status.ok
+    ? "git cannot read its state"
+    : status.out
+    ? "it holds uncommitted, untracked or ignored files"
+    : "";
+  if (!why) return null;
+  const force = entry.locked ? "--force --force" : "--force";
+  return {
+    kind: "refuse",
+    barrier: true,
+    message:
+      `hermetic: refused. An agent removes only a clean leftover worktree, and ${entry.path} is not one: ${why}. ` +
+      `Removing it is the person's call. If they want it gone, ask them to run this in their own terminal: git -C ${
+        quote(main)
+      } worktree remove ${force} ${quote(entry.path)}`,
+  };
 }
 
 function rewrite(

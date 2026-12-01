@@ -1,7 +1,7 @@
 // Checks hermetic's main-checkout hook against real repos: a branch change in
 // the main checkout becomes a worktree, and everything else passes.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -17,6 +17,7 @@ import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { claim } from "../plugins/hermetic/lib/lease.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const plugin = join(root, "plugins", "hermetic");
@@ -698,4 +699,76 @@ test("Slice 4: a session started in a temp fixture still gets the worktree on gi
   const w = hookOn(fixture, "touch y.txt", "Bash", "s4b").hookSpecificOutput;
   assert.equal(w?.permissionDecision, "deny");
   assert.match(w?.permissionDecisionReason ?? "", /main checkout/);
+});
+
+// A main checkout, the session's own worktree .worktrees/w, which it has
+// claimed, and a clean leftover worktree .worktrees/old.
+function leftover(session: string) {
+  const top = repo();
+  ok(top, "worktree", "add", "-q", "-b", "w", join(".worktrees", "w"));
+  ok(top, "worktree", "add", "-q", "-b", "old", join(".worktrees", "old"));
+  const wt = join(top, ".worktrees", "w");
+  assert.deepEqual(hookOn(wt, "touch claimed.txt", "Bash", session), {});
+  return { top, wt, old: join(top, ".worktrees", "old") };
+}
+
+test("Slice 5: a session removes a clean leftover worktree no live session holds", () => {
+  const { wt, old } = leftover("s5a");
+  const cmd = `git worktree remove ${old}`;
+  assert.deepEqual(hookOn(wt, cmd, "Bash", "s5a"), {}, cmd);
+  const r = shell(wt, cmd);
+  assert.equal(r.status, 0, r.out);
+  assert.ok(!existsSync(old));
+});
+
+test("Slice 5: a leftover with work in it, locked, held or forced is refused, naming the person's command", () => {
+  const cases: [string, (l: ReturnType<typeof leftover>) => string, RegExp][] =
+    [
+      ["untracked", (l) => {
+        writeFileSync(join(l.old, "new.txt"), "x\n");
+        return `git worktree remove ${l.old}`;
+      }, /worktree remove --force/],
+      ["ignored", (l) => {
+        writeFileSync(join(l.top, ".git", "info", "exclude"), "*.log\n");
+        writeFileSync(join(l.old, "run.log"), "x\n");
+        return `git worktree remove ${l.old}`;
+      }, /worktree remove --force/],
+      ["uncommitted", (l) => {
+        writeFileSync(join(l.old, "README.md"), "changed\n");
+        return `git worktree remove ${l.old}`;
+      }, /worktree remove --force/],
+      ["locked", (l) => {
+        ok(l.top, "worktree", "lock", l.old);
+        return `git worktree remove ${l.old}`;
+      }, /worktree remove --force --force/],
+      [
+        "forced",
+        (l) => `git worktree remove --force ${l.old}`,
+        /worktree remove --force/,
+      ],
+      ["held", (l) => {
+        const c = spawn("sleep", ["120"], { stdio: "ignore" });
+        after(() => c.kill("SIGKILL"));
+        assert.equal(
+          claim(l.old, { session: "other-live", pid: c.pid as number }).kind,
+          "claimed",
+        );
+        return `git worktree remove ${l.old}`;
+      }, /lease\.ts unlock/],
+    ];
+  for (const [name, setUp, steer] of cases) {
+    const l = leftover(`s5-${name}`);
+    const cmd = setUp(l);
+    const out = hookOn(l.wt, cmd, "Bash", `s5-${name}`).hookSpecificOutput;
+    assert.equal(out?.permissionDecision, "deny", name);
+    assert.match(out?.permissionDecisionReason ?? "", steer, name);
+    assert.ok(existsSync(l.old), name);
+  }
+});
+
+test("Slice 5: a leftover worktree already missing on disk may be removed", () => {
+  const l = leftover("s5-missing");
+  rmSync(l.old, { recursive: true, force: true });
+  const cmd = `git worktree remove ${l.old}`;
+  assert.deepEqual(hookOn(l.wt, cmd, "Bash", "s5-missing"), {}, cmd);
 });
