@@ -85,6 +85,16 @@ for (const runtime of runtimes) {
   });
 }
 
+test("Fix: under LC_ALL=C a passing suite still prints only the summary", {
+  skip: !runtimes.includes("node"),
+}, () => {
+  assert.equal(nested, false, "scripts/test ran this file again");
+  const pass = runTests("node", [passFile], { LC_ALL: "C", LANG: "C" });
+  assert.equal(pass.code, 0, pass.out);
+  assert.doesNotMatch(pass.stdout, /quiet-one|quiet-two/, pass.stdout);
+  assert.match(pass.stdout, /pass[^\n]*\b3\b/, pass.stdout);
+});
+
 test("Slice 3: plan-page tests pass with a broken global git config and GIT_CONFIG_PARAMETERS set", () => {
   assert.equal(nested, false, "scripts/test ran this file again");
   const broken = join(box, "broken.gitconfig");

@@ -23,7 +23,7 @@ case "$MO_RUNTIME" in
     out=$(mktemp)
     trap 'rm -f "$out"' EXIT
     if node --test --test-reporter=spec "$@" >"$out" 2>&1; then
-      grep -E '^. (tests|pass|fail|duration_ms) ' "$out" || cat "$out"
+      grep -E '^[^ ]+ (tests|pass|fail|duration_ms) ' "$out" || cat "$out"
     else
       cat "$out"
       exit 1
