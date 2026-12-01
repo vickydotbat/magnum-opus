@@ -5,19 +5,30 @@
 // It reads the command's form and the repository's state, nothing else.
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
+import { type Holder, holderOf } from "./lease.ts";
+import { guard, unlockCommand } from "./write-guard.ts";
 import { sweep } from "./sweep.ts";
 
 // What the agent's own coding agent offers when its shell cannot write a
 // worktree, as under Claude Code's sandbox: the words that name its worktree
 // tool.
-export type Options = { worktreeTool?: string };
+// who: the session the command runs for. With it, a command that changes
+// files outside the session's own worktree is refused as the write guard
+// refuses a write; without it, only a branch change is judged.
+export type Options = {
+  worktreeTool?: string;
+  who?: Holder;
+  now?: number;
+  deadline?: number;
+  rewrite?: boolean;
+};
 
 export type Decision =
   | { kind: "pass" }
   | { kind: "rewrite"; command: string; message: string }
-  | { kind: "refuse"; message: string };
+  | { kind: "refuse"; message: string; barrier?: true };
 
 const PASS: Decision = { kind: "pass" };
 const FOLDER = ".worktrees";
@@ -39,12 +50,12 @@ export const quote = (s: string) =>
 export type Word = { text: string; expands: boolean; at: number };
 // One simple command: its words, the separator after it, and where it ends
 // in the source, so a rewrite can keep the rest of the command as written.
+// writes holds the files its output redirects open for writing.
 export type Segment = {
   words: Word[];
   sepAfter: string;
   end: number;
-  // Each redirect's operator, such as > or 2>>, and its target.
-  redirects?: { op: string; target: Word }[];
+  writes: Word[];
 };
 
 const SEPS = ["&&", "||", ";;", "|&", ";", "|", "&", "\n", "(", ")"];
@@ -55,17 +66,17 @@ const SEPS = ["&&", "||", ";;", "|&", ";", "|", "&", "\n", "(", ")"];
 export function segments(src: string): Segment[] | null {
   const out: Segment[] = [];
   let words: Word[] = [];
+  let writes: Word[] = [];
   let end = 0;
   const heredocs: { tag: string; tabs: boolean }[] = [];
-  let redirects: { op: string; target: Word }[] = [];
   const close = (sep: string) => {
-    // An opening bracket is kept even with no words before it, so a command
-    // after it is known to run in a subshell.
-    if (words.length || redirects.length || sep === "(") {
-      out.push({ words, sepAfter: sep, end, redirects });
+    // An opening or closing bracket is kept even with no words before it, so
+    // a subshell's cd starts and ends at the right segment.
+    if (words.length || writes.length || sep === "(" || sep === ")") {
+      out.push({ words, sepAfter: sep, end, writes });
     }
     words = [];
-    redirects = [];
+    writes = [];
   };
   let i = 0;
   while (i < src.length) {
@@ -100,7 +111,9 @@ export function segments(src: string): Segment[] | null {
       i += redirect[0].length;
       const target = readWord(src, i);
       if (!target) return null;
-      redirects.push({ op: redirect[1] ?? "", target: target.word });
+      const op = redirect[1] ?? "";
+      const dup = /[<>]&$/.test(op) && /^(\d+|-)$/.test(target.word.text);
+      if (op.includes(">") && !dup) writes.push(target.word);
       i = target.next;
       end = i;
       continue;
@@ -133,6 +146,39 @@ export function segments(src: string): Segment[] | null {
   return out;
 }
 
+// Scans from $( to its matching ), respecting quotes and escapes inside.
+// Returns the index of the closing ), or -1 when unclosed.
+export function scanSubst(src: string, at: number): number {
+  let depth = 0;
+  for (let i = at + 1; i < src.length; i++) {
+    const c = src[i];
+    if (c === "'") {
+      const end = src.indexOf("'", i + 1);
+      if (end < 0) return -1;
+      i = end;
+    } else if (c === '"') {
+      i++;
+      while (i < src.length && src[i] !== '"') {
+        if (src[i] === "\\" && i + 1 < src.length) i++;
+        else if (src[i] === "$" && src[i + 1] === "(") {
+          const end = scanSubst(src, i);
+          if (end < 0) return -1;
+          i = end;
+        }
+        i++;
+      }
+      if (i >= src.length) return -1;
+    } else if (c === "\\" && i + 1 < src.length) {
+      i++;
+    } else if (c === "(") {
+      depth++;
+    } else if (c === ")" && --depth === 0) {
+      return i;
+    }
+  }
+  return -1;
+}
+
 function readWord(
   src: string,
   i: number,
@@ -151,9 +197,19 @@ function readWord(
     } else if (d === '"') {
       i++;
       while (i < src.length && src[i] !== '"') {
-        if (src[i] === "\\" && i + 1 < src.length) i++;
-        else if (src[i] === "$" || src[i] === "`") expands = true;
-        text += src[i];
+        if (src[i] === "\\" && i + 1 < src.length) {
+          i++;
+          text += src[i];
+        } else if (src[i] === "$" && src[i + 1] === "(") {
+          expands = true;
+          const close = scanSubst(src, i);
+          if (close < 0) return null;
+          text += src.slice(i, close + 1);
+          i = close;
+        } else {
+          if (src[i] === "$" || src[i] === "`") expands = true;
+          text += src[i];
+        }
         i++;
       }
       if (i >= src.length) return null;
@@ -162,6 +218,16 @@ function readWord(
       if (src[i + 1] !== "\n") text += src[i + 1] ?? "";
       i += 2;
     } else {
+      const home = process.env.HOME;
+      if (
+        d === "~" && i === first && home &&
+        (i + 1 >= src.length || `/ \t\n;|&()<>`.includes(src[i + 1] ?? ""))
+      ) {
+        // ~ and ~/x are the home folder's, as the shell reads them.
+        text += home;
+        i++;
+        continue;
+      }
       if ("$`*?[".includes(d) || (d === "~" && i === first)) expands = true;
       if (d === "`") {
         // A backtick substitution can hold spaces too.
@@ -171,13 +237,10 @@ function readWord(
         i = close;
       } else if (d === "$" && src[i + 1] === "(") {
         // A command substitution can hold spaces: take it whole.
-        let depth = 0;
-        for (; i < src.length; i++) {
-          text += src[i];
-          if (src[i] === "(") depth++;
-          if (src[i] === ")" && --depth === 0) break;
-        }
-        if (i >= src.length) return null;
+        const close = scanSubst(src, i);
+        if (close < 0) return null;
+        text += src.slice(i, close + 1);
+        i = close;
       } else text += d;
       i++;
     }
@@ -389,6 +452,7 @@ export type GitCall = {
   sub: string;
   args: Word[];
   raw: boolean;
+  workTree?: string;
 };
 
 export function gitCall(
@@ -400,8 +464,10 @@ export function gitCall(
   if (basename(words[i]?.text ?? "") !== "git") return null;
   i++;
   let raw = false;
+  let workTree: string | undefined;
   for (; i < words.length; i++) {
-    const a = (words[i] as Word).text;
+    const w = words[i] as Word;
+    const a = w.text;
     if (a === "-C") {
       const p = words[++i];
       if (!p) return null;
@@ -409,16 +475,22 @@ export function gitCall(
       dir = resolve(dir, p.text);
     } else if (a === "-c" || a === "--namespace" || a === "--config-env") i++;
     else if (a === "--git-dir" || a === "--work-tree") {
-      i++;
+      const p = words[++i];
       raw = true;
+      if (a === "--work-tree" && p && !p.expands) {
+        workTree = resolve(dir, p.text);
+      }
     } else if (a.startsWith("--git-dir=") || a.startsWith("--work-tree=")) {
       raw = true;
+      if (a.startsWith("--work-tree=") && !w.expands) {
+        workTree = resolve(dir, a.slice(12));
+      }
     } else if (a.startsWith("-")) continue;
     else break;
   }
   const sub = words[i]?.text;
   if (!sub || !subs.includes(sub)) return null;
-  return { dir, sub, args: words.slice(i + 1), raw };
+  return { dir, sub, args: words.slice(i + 1), raw, workTree };
 }
 
 // The top of the main checkout that holds dir, or null when dir is in a
@@ -524,17 +596,88 @@ export const SHELLS = ["sh", "bash", "dash", "zsh"];
 // or rtk run -c '<string>'; null for any other command.
 export function shellString(words: Word[]): string | null {
   const i = skipWrappers(words);
-  const [a, b, c] = words.slice(i);
+  const [a, b, c, d] = words.slice(i);
   if (
-    a && b && SHELLS.includes(basename(a.text)) && /^-[a-z]*c$/.test(b.text)
-  ) return c?.text ?? null;
-  if (
-    a && b && RTK_C.includes(a.text) &&
-    words.slice(0, i).some((w) => w.text === "run")
+    a && b && SHELLS.includes(basename(a.text)) &&
+    /^-[a-z]*c[a-z]*$/.test(b.text)
   ) {
-    return b.text;
+    return (c?.text === "--" ? d?.text : c?.text) ?? null;
+  }
+  if (a && b && RTK_C.includes(a.text)) {
+    const rtk = words.slice(0, i).findIndex((w) => w.text === "rtk");
+    const after = rtk >= 0
+      ? words.slice(rtk + 1, i).find((w) => !w.text.startsWith("-"))
+      : undefined;
+    if (after?.text === "run") {
+      return (b.text === "--" ? c?.text : b.text) ?? null;
+    }
   }
   return null;
+}
+
+export type DirState = {
+  dir: string;
+  known: boolean;
+  chained: boolean;
+  stack: (string | null)[];
+  subshells: { dir: string; known: boolean }[];
+};
+
+export const initDir = (cwd: string): DirState => ({
+  dir: cwd,
+  known: true,
+  chained: true,
+  stack: [],
+  subshells: [],
+});
+
+export function enterSeg(state: DirState, prevSep: string): void {
+  if (!CHAIN.includes(prevSep)) state.chained = false;
+  if (prevSep === "(") {
+    state.subshells.push({ dir: state.dir, known: state.known });
+  }
+  if (prevSep === ")") {
+    ({ dir: state.dir, known: state.known } = state.subshells.pop() ??
+      { dir: state.dir, known: state.known });
+  }
+}
+
+// Updates state for cd, pushd or popd; returns true when words was one.
+export function stepDir(state: DirState, words: Word[]): boolean {
+  if (words[0]?.text === "popd" && words.length === 1) {
+    const back = state.stack.pop();
+    if (back === undefined || back === null) {
+      state.chained = false;
+      state.known = false;
+    } else {
+      state.dir = back;
+      state.known = true;
+    }
+    return true;
+  }
+  if (words[0]?.text === "pushd") {
+    state.stack.push(state.known ? state.dir : null);
+  }
+  if (
+    (words[0]?.text === "cd" || words[0]?.text === "pushd") &&
+    words.length <= 2
+  ) {
+    const p = words[1];
+    if (p && !p.expands && p.text !== "-") {
+      const to = state.known || isAbsolute(p.text)
+        ? resolve(state.dir, p.text)
+        : null;
+      if (to !== null && existsSync(to)) {
+        state.dir = to; // a cd that fails leaves the folder as it was
+        state.known = true;
+      }
+    } else {
+      state.chained = false;
+      state.known = false;
+    }
+    return true;
+  }
+  return false;
 }
 export const KEYWORDS = [
   "{",
@@ -570,27 +713,26 @@ export function decide(
       }
       : PASS;
   }
-  let dir = cwd;
-  let chained = true; // every command so far runs before this one, in this shell
+  const state = initDir(cwd);
   for (const [index, seg] of segs.entries()) {
     const prevSep = index > 0 ? segs[index - 1]?.sepAfter ?? "" : "";
-    if (!CHAIN.includes(prevSep)) chained = false;
+    enterSeg(state, prevSep);
+    const { dir, known, chained } = state;
     let k = 0;
     while (KEYWORDS.includes(seg.words[k]?.text ?? "")) k++;
     const words = seg.words.slice(k);
-    if (!words.length) continue;
-    if (words[0]?.text === "cd" && words.length <= 2) {
-      const p = words[1];
-      if (p && !p.expands && p.text !== "-") {
-        const to = resolve(dir, p.text);
-        if (existsSync(to)) dir = to; // a cd that fails leaves the folder as it was
-      } else chained = false;
-      continue;
+    if (options.who) {
+      const stop = barrier(seg.writes, words, dir, known, options);
+      if (stop) return stop;
     }
+    if (!words.length) continue;
+    if (stepDir(state, words)) continue;
     // sh -c '<command>': decide on the inner command.
-    const inner = shellString(words);
-    if (inner !== null) {
-      if (decide(inner, dir, options).kind !== "pass") {
+    const innerCmd = shellString(words);
+    if (innerCmd !== null) {
+      const inner = decide(innerCmd, dir, options);
+      if (inner.kind === "refuse" && inner.barrier) return inner;
+      if (inner.kind !== "pass") {
         return {
           kind: "refuse",
           message:
@@ -602,13 +744,29 @@ export function decide(
     const call = gitCall(words, dir);
     if (!call) continue;
     const top = mainCheckout(call.dir);
-    if (!top) continue;
+    if (!top) {
+      // A switch in a linked worktree changes that worktree's files.
+      const checkDirs = call.workTree ? [call.dir, call.workTree] : [call.dir];
+      const stop = options.who &&
+        judge(checkDirs, options as Options & { who: Holder });
+      if (stop) return stop;
+      continue;
+    }
     const ask = readArgs(
       call.sub as "switch" | "checkout",
       call.args,
       call.dir,
     );
-    if (ask.kind === "none") continue;
+    if (ask.kind === "none") {
+      // git checkout <paths> restores files in the main checkout.
+      const restores = call.sub === "checkout" &&
+        !call.args.some((w) => w.text === "-h" || w.text === "--help") &&
+        call.args.some((w) => w.text === "--" || !w.text.startsWith("-"));
+      const stop = restores && options.who &&
+        judge([call.dir], options as Options & { who: Holder });
+      if (stop) return stop;
+      continue;
+    }
     if (call.raw) {
       return {
         kind: "refuse",
@@ -630,6 +788,12 @@ export function decide(
         ),
       };
     }
+    if (options.rewrite === false) {
+      return {
+        kind: "refuse",
+        message: steer(top, "changes the main checkout's branch"),
+      };
+    }
     const done = rewrite(top, ask, options);
     if (done.kind !== "rewrite") return done;
     const start = (words[0] as Word).at;
@@ -640,6 +804,348 @@ export function decide(
     };
   }
   return PASS;
+}
+
+// The command guard: the files a simple command changes, judged as the write
+// guard judges a write. Each name below is a command whose targets it reads
+// from its words; any other command passes, as do targets the shell expands.
+const READS_ONLY_GIT = [
+  "status",
+  "log",
+  "diff",
+  "show",
+  "rev-parse",
+  "fetch",
+  "ls-files",
+  "ls-remote",
+  "ls-tree",
+  "grep",
+  "blame",
+  "describe",
+  "shortlog",
+  "reflog",
+  "cat-file",
+  "show-ref",
+  "for-each-ref",
+  "check-ignore",
+  "check-ref-format",
+  "merge-base",
+  "rev-list",
+  "help",
+  "version",
+  "var",
+  "config",
+  "remote",
+  "branch",
+  "tag",
+  "push",
+  "notes",
+  "gc",
+  "prune",
+  "count-objects",
+  "fsck",
+  "archive",
+  "bundle",
+  "clone",
+  "init",
+  "name-rev",
+  "whatchanged",
+  "range-diff",
+  "cherry",
+  "verify-commit",
+  "verify-tag",
+  "switch",
+  "checkout",
+];
+// Commands that change every path they name.
+const CHANGES_ALL = [
+  "rm",
+  "rmdir",
+  "unlink",
+  "touch",
+  "mkdir",
+  "truncate",
+  "shred",
+  "tee",
+  "mv",
+];
+// Commands that change only the last path they name, or their -t folder.
+const CHANGES_LAST = ["cp", "ln", "install", "rsync"];
+// Commands whose first word after the flags is a mode or an owner.
+const CHANGES_AFTER_FIRST = ["chmod", "chown", "chgrp"];
+// Flags that take the next word as their value, by command.
+const VALUE_FLAGS: Record<string, string[]> = {
+  touch: ["-d", "--date", "-r", "--reference", "-t"],
+  mkdir: ["-m", "--mode"],
+  truncate: ["-s", "--size", "-r", "--reference"],
+  install: ["-m", "--mode", "-o", "--owner", "-g", "--group", "-S", "--suffix"],
+  cp: ["-S", "--suffix"],
+  mv: ["-S", "--suffix"],
+  ln: ["-S", "--suffix"],
+  shred: ["-n", "--iterations", "-s", "--size"],
+  rsync: ["-e", "--rsh", "--exclude", "--include", "--filter", "-f"],
+  sed: ["-e", "--expression", "-f", "--file", "-l", "--line-length"],
+};
+
+function targets(
+  words: Word[],
+  dir: string,
+  known: boolean,
+): string[] {
+  const at = (w: Word | undefined): string | null => {
+    if (!w || w.expands) return null;
+    if (isAbsolute(w.text)) return w.text;
+    return known ? resolve(dir, w.text) : null;
+  };
+  const i = skipWrappers(words);
+  const cmd = basename(words[i]?.text ?? "");
+  const args = words.slice(i + 1);
+  if (cmd === "git") {
+    // GIT_WORK_TREE before git names the worktree it changes.
+    const env = words.slice(0, i).findLast((w) =>
+      w.text.startsWith("GIT_WORK_TREE=")
+    );
+    const tree = env ? at({ ...env, text: env.text.slice(14) }) : undefined;
+    if (tree === null) return [];
+    return gitTargets(args, dir, known, tree);
+  }
+  if (cmd === "find") {
+    // find -delete, or -exec with a command that changes what it names,
+    // changes under each folder it starts from.
+    const changes = args.some((w, j) =>
+      w.text === "-delete" ||
+      (["-exec", "-execdir", "-ok", "-okdir"].includes(w.text) &&
+        CHANGES_ALL.includes(basename(args[j + 1]?.text ?? "")))
+    );
+    if (!changes) return [];
+    let j = 0;
+    while (["-H", "-L", "-P"].includes(args[j]?.text ?? "")) j++;
+    const starts: Word[] = [];
+    for (; j < args.length; j++) {
+      const t = (args[j] as Word).text;
+      if (t.startsWith("-") || t === "(" || t === "!") break;
+      starts.push(args[j] as Word);
+    }
+    const from = starts.length
+      ? starts
+      : [{ text: ".", expands: false, at: 0 }];
+    return from.map(at).filter((p): p is string => p !== null);
+  }
+  if (cmd === "tar" || cmd === "unzip" || cmd === "patch") {
+    // Each writes into its -C, -d or --directory folder, or else here.
+    const flag = cmd === "tar" ? "-C" : "-d";
+    let into: Word = { text: ".", expands: false, at: 0 };
+    let reads = false;
+    for (let j = 0; j < args.length; j++) {
+      const w = args[j] as Word;
+      if (w.text === flag || w.text === "--directory") {
+        into = args[++j] ?? into;
+      } else if (w.text.startsWith("--directory=")) {
+        into = { ...w, text: w.text.slice(12) };
+      } else if (cmd === "tar" && j === 0 && !w.text.startsWith("-")) {
+        reads = !w.text.includes("x"); // tar xf: the old form's first word
+      } else if (cmd === "tar" && /^-[a-zA-Z]*$/.test(w.text)) {
+        if (/[ctr]/.test(w.text) && !w.text.includes("x")) reads = true;
+      } else if (cmd === "tar" && /^--(create|list|append)$/.test(w.text)) {
+        reads = true;
+      } else if (cmd === "unzip" && /^-[a-zA-Z]*[ltvz]/.test(w.text)) {
+        reads = true;
+      } else if (cmd === "patch" && w.text === "--dry-run") reads = true;
+    }
+    if (reads) return [];
+    const p = at(into);
+    return p === null ? [] : [p];
+  }
+  if (cmd === "perl") {
+    // perl -i changes the files it reads; its script is -e's value or the
+    // first word.
+    let inPlace = false;
+    let script = false;
+    const plain: Word[] = [];
+    for (let j = 0; j < args.length; j++) {
+      const t = (args[j] as Word).text;
+      if (t === "--") {
+        plain.push(...args.slice(j + 1));
+        break;
+      }
+      if (!t.startsWith("-") || t === "-") {
+        plain.push(args[j] as Word);
+        continue;
+      }
+      for (const ch of t.slice(1)) {
+        if (ch === "i") {
+          inPlace = true;
+          break; // the rest of the word is the backup's suffix
+        }
+        if (ch === "e" || ch === "E") {
+          script = true;
+          j++;
+          break;
+        }
+      }
+    }
+    if (!inPlace) return [];
+    return (script ? plain : plain.slice(1)).map(at).filter((p): p is string =>
+      p !== null
+    );
+  }
+  // The words that are not flags, and the -t folder if there is one.
+  const values = VALUE_FLAGS[cmd] ?? [];
+  const plain: Word[] = [];
+  let folder: Word | undefined;
+  let script = false; // sed's script came through -e or -f
+  let inPlace = false;
+  for (let j = 0; j < args.length; j++) {
+    const w = args[j] as Word;
+    if (w.text === "--") {
+      plain.push(...args.slice(j + 1));
+      break;
+    }
+    if (
+      (w.text === "-t" && cmd !== "touch") || w.text === "--target-directory"
+    ) {
+      folder = args[++j];
+    } else if (w.text.startsWith("--target-directory=")) {
+      folder = { ...w, text: w.text.slice(19) };
+    } else if (values.includes(w.text)) {
+      if (
+        cmd === "sed" && ["-e", "--expression", "-f", "--file"].includes(w.text)
+      ) {
+        script = true;
+      }
+      j++;
+    } else if (w.text.startsWith("-") && w.text !== "-") {
+      if (
+        cmd === "sed" &&
+        (/^-[a-zA-Z]*i/.test(w.text) || w.text.startsWith("--in-place"))
+      ) {
+        inPlace = true;
+      }
+      if (cmd === "sed" && /^(-e|-f|--expression=|--file=)/.test(w.text)) {
+        script = true;
+      }
+    } else plain.push(w);
+  }
+  let named: (Word | undefined)[] = [];
+  if (CHANGES_ALL.includes(cmd)) {
+    named = folder && cmd === "mv" ? [...plain, folder] : plain;
+  } else if (CHANGES_LAST.includes(cmd)) {
+    named = folder
+      ? [folder]
+      : plain.length > 1
+      ? [plain[plain.length - 1]]
+      : [];
+  } else if (CHANGES_AFTER_FIRST.includes(cmd)) named = plain.slice(1);
+  else if (cmd === "sed" && inPlace) named = script ? plain : plain.slice(1);
+  else if (cmd === "dd") {
+    named = args.filter((w) => w.text.startsWith("of=")).map((w) => ({
+      ...w,
+      text: w.text.slice(3),
+    }));
+  }
+  return named.map(at).filter((p): p is string => p !== null);
+}
+
+// The folders a git command changes: its worktree, unless it only reads, or
+// the worktree git worktree remove or move names.
+function gitTargets(
+  args: Word[],
+  dir: string,
+  known: boolean,
+  tree?: string,
+): string[] {
+  let where: string | null = known ? dir : null;
+  let i = 0;
+  for (; i < args.length; i++) {
+    const w = args[i] as Word;
+    if (w.text === "-C") {
+      const p = args[++i];
+      if (!p || p.expands) where = null;
+      else if (isAbsolute(p.text)) where = p.text;
+      else where = where === null ? null : resolve(where, p.text);
+    } else if (w.text === "--work-tree" || w.text === "--git-dir") {
+      const p = args[++i];
+      if (w.text === "--work-tree") {
+        where = !p || p.expands ? null : resolve(where ?? "/", p.text);
+      }
+    } else if (w.text.startsWith("--work-tree=")) {
+      const p = w.text.slice(12);
+      where = w.expands ? null : resolve(where ?? "/", p);
+    } else if (
+      w.text === "-c" || w.text === "--namespace" || w.text === "--config-env"
+    ) i++;
+    else if (!w.text.startsWith("-")) break;
+  }
+  const sub = args[i]?.text ?? "";
+  const verb = args[i + 1]?.text ?? "";
+  if (sub === "stash" && ["list", "show"].includes(verb)) return [];
+  if (sub === "submodule" && ["status", "summary"].includes(verb)) return [];
+  if (sub === "worktree") {
+    const verb = args[i + 1]?.text ?? "";
+    if (verb !== "remove" && verb !== "move") return [];
+    const p = args.slice(i + 2).find((w) => !w.text.startsWith("-"));
+    if (!p || p.expands || where === null && !isAbsolute(p.text)) return [];
+    return [resolve(where ?? "/", p.text)];
+  }
+  if (!sub || READS_ONLY_GIT.includes(sub)) return [];
+  if (tree) return [tree];
+  return where === null ? [] : [where];
+}
+
+function judge(
+  paths: string[],
+  options: Options & { who: Holder },
+): Decision | null {
+  for (const p of paths) {
+    const v = guard(p, options.who, options);
+    if (v.kind === "deny") {
+      return { kind: "refuse", message: v.message, barrier: true };
+    }
+  }
+  return null;
+}
+
+// What one simple command may not do for this session: change files outside
+// its own worktree, or take a worktree back from another live session.
+function barrier(
+  writes: Word[],
+  words: Word[],
+  dir: string,
+  known: boolean,
+  options: Options,
+): Decision | null {
+  const who = options.who as Holder;
+  const j = words.findIndex((w, k) =>
+    basename(w.text) === "lease.ts" && words[k + 1]?.text === "unlock"
+  );
+  const path = j >= 0 ? words[j + 2] : undefined;
+  if (path && !path.expands && (known || isAbsolute(path.text))) {
+    const held = holderOf(resolve(dir, path.text), options);
+    if (held && held.session !== who.session && held.pid !== who.pid) {
+      return {
+        kind: "refuse",
+        barrier: true,
+        message:
+          `hermetic: refused. ${held.worktree} belongs to another live session, ${held.session} (pid ${held.pid}), and taking it back is the person's call, never an agent's. ` +
+          `If they want it, ask them to run this in their own terminal: ${
+            unlockCommand(held.worktree)
+          }`,
+      };
+    }
+  }
+  const paths = [
+    ...writes.map((w) =>
+      w.expands
+        ? null
+        : isAbsolute(w.text)
+        ? w.text
+        : known
+        ? resolve(dir, w.text)
+        : null
+    ).filter((p): p is string => p !== null),
+    ...targets(words, dir, known),
+  ];
+  return judge(paths, { ...options, who });
 }
 
 function rewrite(
@@ -667,7 +1173,21 @@ function rewrite(
   // a stack's parent, so it stays as git would take it.
   let fresh = "";
   if (ask.kind === "new" && (!ask.track || ask.track === "--no-track")) {
-    const d = freshDefault(top, Date.now() + FETCH_MS);
+    const head = git(
+      top,
+      "symbolic-ref",
+      "--quiet",
+      "--short",
+      "refs/remotes/origin/HEAD",
+    );
+    const knownName = head.ok && head.out.startsWith("origin/")
+      ? head.out.slice(7)
+      : "";
+    const mightFetch = !knownName ||
+      (ask.start
+        ? ask.start === knownName || ask.start === `origin/${knownName}`
+        : current === knownName);
+    const d = mightFetch ? freshDefault(top, Date.now() + FETCH_MS) : null;
     if (
       d && (ask.start ? ask.start === d.name : current === d.name) &&
       git(top, "rev-parse", "--verify", "--quiet", `${d.ref}^{commit}`).ok

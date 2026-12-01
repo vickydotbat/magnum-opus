@@ -249,12 +249,12 @@ test("under Antigravity's event form, a push of a branch that lacks origin/main'
   );
 });
 
-test("under Antigravity's event form, a branch change in the main checkout becomes a worktree", () => {
+test("under Antigravity's event form, a branch change in the main checkout is denied with a worktree steer", () => {
   const r = repo();
   ok(r.dir, "switch", "-q", "main");
   const out = agyHook(r.dir, "run_command", { CommandLine: "git switch -c x" });
-  assert.equal(out.decision, "ask");
-  assert.match(out.overwrite?.CommandLine ?? "", /worktree add/);
+  assert.equal(out.decision, "deny");
+  assert.match(out.reason ?? "", /worktree add/);
 });
 
 test("abbreviated and bundled forms of a delete or a dry run pass, as git reads them", () => {
@@ -351,14 +351,35 @@ test("a refusal for a push of a commit that is no branch can be followed as writ
   assert.equal(decide("git push origin HEAD:fix", wt).kind, "pass");
 });
 
-test("under Antigravity's event form, a push notice survives a branch rewrite in the same command", () => {
+test("under Antigravity's event form, a push notice is kept when the rest of the command passes", () => {
   const r = repo();
   ok(r.dir, "switch", "-q", "main");
   renameSync(r.origin, r.origin + ".gone");
   const out = agyHook(r.dir, "run_command", {
-    CommandLine: "git push origin fix; git switch -c y",
+    CommandLine: "git push origin fix; git status",
   });
   assert.equal(out.decision, "ask");
-  assert.match(out.overwrite?.CommandLine ?? "", /worktree add/);
   assert.match(out.reason ?? "", /not checked/);
+});
+
+test("wrapped, quoted, bundled -o, subshell-adjacent and multi-repo pushes are still caught", () => {
+  const r = repo();
+  r.landed("style.md", "Style guide");
+  const offline = repo();
+  renameSync(offline.origin, offline.origin + ".gone");
+  for (
+    const [c, cwd] of [
+      ["sh -c -- 'git push origin fix'", r.dir],
+      ["rtk run -c -- 'git push origin fix'", r.dir],
+      ["git p\\ush origin fix", r.dir],
+      ["git 'pu'sh origin fix", r.dir],
+      ["git push -fo opt origin fix", r.dir],
+      [`(ls); cd ${r.dir} && git push`, offline.dir],
+      [`git -C ${offline.dir} push && git -C ${r.dir} push`, offline.dir],
+      ["echo $(grep '(' f) && git push origin fix", r.dir],
+      ['echo "$(echo "a b" && git push origin fix)"', r.dir],
+    ]
+  ) {
+    assert.equal(decide(c as string, cwd as string).kind, "refuse", c);
+  }
 });

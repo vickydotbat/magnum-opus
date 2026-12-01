@@ -7,18 +7,21 @@
 // a push it cannot read pass.
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { join } from "node:path";
 import process from "node:process";
 import {
-  CHAIN,
+  enterSeg,
   FETCH_MS,
   freshDefault,
   gitCall,
+  initDir,
   KEYWORDS,
   quote,
+  scanSubst,
   segments,
   shellString,
   skipWrappers,
+  stepDir,
   type Word,
 } from "./main-checkout.ts";
 
@@ -85,7 +88,7 @@ function sends(args: Word[], dir: string): Send[] | null {
       repo = { ...w, text: a.slice(7) };
       continue;
     }
-    if (VALUED.includes(a)) {
+    if (VALUED.includes(a) || /^-[a-zA-Z]*o$/.test(a)) {
       i++;
       continue;
     }
@@ -143,6 +146,25 @@ function sends(args: Word[], dir: string): Send[] | null {
   return out;
 }
 
+// The commands inside each $( ) and backtick substitution of a word.
+function innerSubsts(text: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "`") {
+      const end = text.indexOf("`", i + 1);
+      if (end < 0) break;
+      out.push(text.slice(i + 1, end));
+      i = end;
+    } else if (text[i] === "$" && text[i + 1] === "(") {
+      const end = scanSubst(text, i);
+      if (end < 0) break;
+      out.push(text.slice(i + 2, end));
+      i = end;
+    }
+  }
+  return out;
+}
+
 // The pushes a command runs, with the folder each runs in.
 function pushes(
   command: string,
@@ -152,30 +174,31 @@ function pushes(
   const segs = segments(command);
   if (!segs) return [];
   const out: { dir: string; args: Word[] }[] = [];
-  let dir = cwd;
-  let chained = true;
+  const state = initDir(cwd);
   for (const [index, seg] of segs.entries()) {
     const prevSep = index > 0 ? segs[index - 1]?.sepAfter ?? "" : "";
-    if (!CHAIN.includes(prevSep)) chained = false;
+    enterSeg(state, prevSep);
+    if (depth < 4) {
+      for (const w of seg.words) {
+        if (!w.expands) continue;
+        for (const c of innerSubsts(w.text)) {
+          out.push(...pushes(c, state.dir, depth + 1));
+        }
+      }
+    }
     let k = 0;
     while (KEYWORDS.includes(seg.words[k]?.text ?? "")) k++;
     const words = seg.words.slice(k);
     if (!words.length) continue;
-    if (words[0]?.text === "cd" && words.length <= 2) {
-      const p = words[1];
-      if (p && !p.expands && p.text !== "-" && chained) {
-        const to = resolve(dir, p.text);
-        if (existsSync(to)) dir = to;
-      }
-      continue;
-    }
+    if (stepDir(state, words)) continue;
     const inner = shellString(words);
     if (inner !== null) {
-      if (depth < 4) out.push(...pushes(inner, dir, depth + 1));
+      if (depth < 4) out.push(...pushes(inner, state.dir, depth + 1));
       continue;
     }
-    const call = gitCall(words.slice(skipWrappers(words)), dir, ["push"]);
+    const call = gitCall(words.slice(skipWrappers(words)), state.dir, ["push"]);
     if (!call || call.raw) continue;
+    if (!state.known && call.dir === state.dir) continue;
     out.push({ dir: call.dir, args: call.args });
   }
   return out;
@@ -188,9 +211,9 @@ export function decide(
   cwd: string,
   options: { fetchMs?: number } = {},
 ): Verdict {
-  if (!/\bpush\b/.test(command)) return PASS;
   const deadline = Date.now() + (options.fetchMs ?? FETCH_MS);
   const fetched = new Map<string, { name: string; ref: string }>();
+  let firstNotice: Verdict | null = null;
   for (const p of pushes(command, cwd)) {
     if (!existsSync(p.dir)) continue;
     const list = sends(p.args, p.dir);
@@ -203,9 +226,13 @@ export function decide(
     let d = fetched.get(p.dir);
     if (!d) {
       const f = freshDefault(p.dir, deadline);
-      if (!f) return notChecked(`${REMOTE} could not be reached`);
+      if (!f) {
+        firstNotice ??= notChecked(`${REMOTE} could not be reached`);
+        continue;
+      }
       if (!f.fetched) {
-        return notChecked(`${REMOTE} could not be reached in time`);
+        firstNotice ??= notChecked(`${REMOTE} could not be reached in time`);
+        continue;
       }
       d = f;
       fetched.set(p.dir, d);
@@ -213,7 +240,10 @@ export function decide(
     const main = d.name;
     const tracking = d.ref;
     const tip = git(p.dir, ["rev-parse", "--verify", "--quiet", tracking]).out;
-    if (!tip) return notChecked(`${REMOTE} has no ${main}`);
+    if (!tip) {
+      firstNotice ??= notChecked(`${REMOTE} has no ${main}`);
+      continue;
+    }
     for (const s of list) {
       if (s.dst === main) continue;
       const sha =
@@ -226,37 +256,57 @@ export function decide(
       return { kind: "refuse", message: steer(p.dir, s, main, fork, tip, sha) };
     }
   }
-  return PASS;
+  return firstNotice ?? PASS;
 }
 
 // Where to run the steps for a push of a branch other than the checked-out
 // one: the worktree that has it, or a new one beside the others.
-function workOn(dir: string, src: string, sha: string): string {
+function workOn(
+  dir: string,
+  src: string,
+  sha: string,
+): { step: string; tempWt?: string } {
   const name = src.replace(/^refs\/heads\//, "");
-  const common =
-    git(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).out;
-  const top = common ? dirname(common) : dir;
-  if (!git(dir, ["show-ref", "--verify", "--quiet", `refs/heads/${name}`]).ok) {
-    const path = join(top, ".worktrees", `push-${sha.slice(0, 12)}`);
-    return `${src} is not a branch. Run these steps in a worktree on it: git worktree add --detach ${
-      quote(path)
-    } ${sha.slice(0, 12)}, then cd ${quote(path)}.`;
-  }
+  let mainWt = "";
   let path = "";
   let at = "";
   for (
     const line of git(dir, ["worktree", "list", "--porcelain"]).out.split("\n")
   ) {
-    if (line.startsWith("worktree ")) at = line.slice(9);
+    if (line.startsWith("worktree ")) {
+      at = line.slice(9);
+      if (!mainWt) mainWt = at;
+    }
     if (line === `branch refs/heads/${name}`) path = at;
   }
+  const top = mainWt || dir;
+  const isBranch =
+    git(dir, ["show-ref", "--verify", "--quiet", `refs/heads/${name}`]).ok;
+  if (!isBranch || path === mainWt) {
+    const wt = join(top, ".worktrees", `push-${sha.slice(0, 12)}`);
+    const why = !isBranch
+      ? `${src} is not a branch`
+      : `${name} is checked out in the main checkout`;
+    return {
+      step:
+        `${why}. Run these steps in a worktree on it: git worktree add --detach ${
+          quote(wt)
+        } ${sha.slice(0, 12)}, then cd ${quote(wt)}.`,
+      tempWt: wt,
+    };
+  }
   return path
-    ? `${name} is checked out in ${path}. Run these steps there: cd ${
-      quote(path)
-    }.`
-    : `${name} is not checked out. Run these steps in a worktree on it: git worktree add ${
-      quote(join(top, ".worktrees", name))
-    } ${name}, then cd ${quote(join(top, ".worktrees", name))}.`;
+    ? {
+      step: `${name} is checked out in ${path}. Run these steps there: cd ${
+        quote(path)
+      }.`,
+    }
+    : {
+      step:
+        `${name} is not checked out. Run these steps in a worktree on it: git worktree add ${
+          quote(join(top, ".worktrees", name))
+        } ${name}, then cd ${quote(join(top, ".worktrees", name))}.`,
+    };
 }
 
 function steer(
@@ -281,8 +331,13 @@ function steer(
   const ours = names(sha);
   const both = [...names(tip)].filter((f) => ours.has(f));
   const current = git(dir, ["symbolic-ref", "--quiet", "--short", "HEAD"]).out;
-  const here = s.src === "HEAD" || s.src === "@" || s.src === current;
-  const first = here ? [] : [`0. ${workOn(dir, s.src, sha)}`];
+  const here = s.src === "HEAD" || s.src === "@" ||
+    s.src.replace(/^refs\/heads\//, "") === current;
+  const w = here ? null : workOn(dir, s.src, sha);
+  const first = w ? [`0. ${w.step}`] : [];
+  const cleanup = w?.tempWt
+    ? ` && cd ${quote(dir)} && git worktree remove ${quote(w.tempWt)}`
+    : "";
   const remoteTip = git(dir, [
     "rev-parse",
     "--verify",
@@ -308,7 +363,7 @@ function steer(
     `3. Search the branch's own diff, git diff ${base}...HEAD, for each name or form the landed commits retired, and move it to the new one.`,
     `4. Run the repo's checks again.`,
     `5. git push --force-with-lease=${s.dst}:${remoteTip} ${REMOTE} HEAD:${s.dst}`,
-    `6. git branch -D hermetic-backup/${s.dst}`,
+    `6. git branch -D hermetic-backup/${s.dst}${cleanup}`,
     `If the branch's behaviour needs something the landed commits removed, git reset --hard to the backup and report what blocks it instead of pushing.`,
   ].join("\n");
 }

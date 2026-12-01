@@ -1,19 +1,32 @@
 // Antigravity adapter for hermetic: one script for each hook event, named by
 // its first argument, so it answers in the event's own form even when the
 // event cannot be read.
-//   SessionStart: sweeps the landed worktrees, and answers {}.
-//   SessionStart also makes the conversation's scratch folder.
-//   PreToolUse: judges a file write with the scratch check, and run_command
-//     with the scratch, main-checkout and push checks.
-//     It answers {"decision":"deny"} with the reason, or {"decision":"ask"},
-//     which leaves the call to Antigravity's own permission flow, with an
-//     overwrite when the main-checkout check rewrote a branch change.
+//   SessionStart: makes the conversation's scratch folder, sweeps the landed
+//     worktrees, and answers {}.
+//   PreToolUse: refreshes the session's lease, then judges run_command with
+//     the scratch, push and command guards, and a file tool's write with the
+//     scratch and write guards. It answers {"decision":"deny"} with the
+//     reason, or {"decision":"ask"}, which leaves the call to Antigravity's
+//     own permission flow.
+// Antigravity has no session end, so nothing here frees a worktree: the lease
+// ends when the agent's process ends or idles past its time to live.
 import { resolve } from "node:path";
 import process from "node:process";
+import { agentPid, heartbeat } from "../lib/lease.ts";
 import { decide as mainCheckout } from "../lib/main-checkout.ts";
 import { decide as pushBehind } from "../lib/push-behind.ts";
 import { judgeCommand, judgePath, start } from "../lib/scratch.ts";
 import { sweep } from "../lib/sweep.ts";
+import { guard } from "../lib/write-guard.ts";
+
+// The file tools, by the argument that names the file they write.
+const WRITES: Record<string, string[]> = {
+  write_to_file: ["TargetFile"],
+  replace_file_content: ["TargetFile"],
+  multi_replace_file_content: ["TargetFile"],
+  write_file: ["Path", "AbsolutePath"],
+  edit_file: ["Path", "AbsolutePath"],
+};
 
 type Event = {
   conversationId?: unknown;
@@ -21,24 +34,15 @@ type Event = {
   toolCall?: { name?: unknown; args?: Record<string, unknown> };
 };
 
-// Antigravity's tools that write a file, each naming it in TargetFile.
-const FILE_TOOLS = [
-  "write_to_file",
-  "replace_file_content",
-  "multi_replace_file_content",
-];
-
 const name = process.argv[2] ?? "";
 const PASS = name === "PreToolUse" ? { decision: "ask" } : {};
 
 function answer(event: Event): unknown {
   const cwd = typeof event.cwd === "string" ? event.cwd : process.cwd();
-  const ctx = {
-    session: typeof event.conversationId === "string"
-      ? event.conversationId
-      : "",
-    tmp: process.env.TMPDIR,
-  };
+  const session = typeof event.conversationId === "string"
+    ? event.conversationId
+    : "";
+  const ctx = { session, tmp: process.env.TMPDIR };
   if (name === "SessionStart") {
     start(ctx.session, ctx.tmp);
     // The hook has 30 s; the sweep stops by 25 s.
@@ -46,13 +50,12 @@ function answer(event: Event): unknown {
     return PASS;
   }
   if (name !== "PreToolUse") return PASS;
+  const who = session ? { session, pid: agentPid() } : undefined;
+  const opts = { deadline: Date.now() + 8000 };
   const tool = String(event.toolCall?.name ?? "");
   const args = event.toolCall?.args ?? {};
-  if (FILE_TOOLS.includes(tool) && typeof args.TargetFile === "string") {
-    const v = judgePath(args.TargetFile, cwd, ctx);
-    if (v.kind === "refuse") return { decision: "deny", reason: v.message };
-  }
   if (tool === "run_command" && typeof args.CommandLine === "string") {
+    if (who) heartbeat(who, opts);
     const dir = typeof args.Cwd === "string" && args.Cwd
       ? resolve(cwd, args.Cwd)
       : cwd;
@@ -65,23 +68,31 @@ function answer(event: Event): unknown {
       return { decision: "deny", reason: push.message };
     }
     const d = mainCheckout(args.CommandLine, dir, {
-      worktreeTool: "a worktree your coding agent can write",
+      ...(who ? { who } : {}),
+      rewrite: false,
+      ...opts,
     });
     if (d.kind === "refuse") return { decision: "deny", reason: d.message };
-    if (d.kind === "rewrite") {
-      return {
-        decision: "ask",
-        reason: push.kind === "notice"
-          ? `${d.message}\n${push.message}`
-          : d.message,
-        overwrite: { CommandLine: d.command },
-      };
-    }
     if (push.kind === "notice") {
       return { decision: "ask", reason: push.message };
     }
+    return PASS;
   }
-  return PASS;
+  const field = (WRITES[tool] ?? []).find((f) =>
+    typeof args[f] === "string" && args[f]
+  );
+  if (!field) {
+    if (who) heartbeat(who, opts);
+    return PASS;
+  }
+  const target = resolve(cwd, args[field] as string);
+  const scratch = judgePath(target, cwd, ctx);
+  if (scratch.kind === "refuse") {
+    return { decision: "deny", reason: scratch.message };
+  }
+  if (!who) return PASS;
+  const v = guard(target, who, opts);
+  return v.kind === "deny" ? { decision: "deny", reason: v.message } : PASS;
 }
 
 let out: unknown = PASS;

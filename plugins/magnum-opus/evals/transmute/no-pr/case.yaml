@@ -1,0 +1,9 @@
+# Given a parked one-slice plan and a stand-in gh on PATH
+# When the person types transmute with the plan's branch
+# Then the slice commit is pushed and gh sees no pull request command
+schema_version: "2"
+name: no-pr
+proves: [transmute/commit-the-slice]
+context:
+  scaffold_script: scaffold.sh
+  bin_dir: .case-files/bin

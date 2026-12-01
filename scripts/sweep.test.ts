@@ -17,6 +17,7 @@ import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { claim } from "../plugins/hermetic/lib/lease.ts";
 import { sweep } from "../plugins/hermetic/lib/sweep.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -27,6 +28,8 @@ const guardHook = join(plugin, "hooks", "main-checkout.ts");
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), "hermetic-sweep.")));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
+// Leases, should any code under test take one, live under scratch.
+process.env.XDG_STATE_HOME = join(scratch, "state");
 const emptyConfig = join(scratch, "gitconfig");
 writeFileSync(emptyConfig, "");
 const env = {
@@ -457,3 +460,48 @@ test("an ended session's worktree that is not landed stays, and stays locked", (
     /locked claude session fix/,
   );
 });
+
+// A worktree a hermetic session leased, which locks it in git with the
+// reason "hermetic lease <session> (pid <id> start <time>)".
+function leasedWorktree(r: Repo, name: string, pid: number) {
+  const wt = worktree(r, name);
+  assert.equal(claim(wt, { session: `s-${name}`, pid }).kind, "claimed");
+  assert.match(
+    ok(r.dir, "worktree", "list", "--porcelain"),
+    /locked hermetic lease /,
+  );
+  age(wt);
+  return wt;
+}
+
+test("a landed worktree whose hermetic lease has ended goes", () => {
+  const r = repo();
+  const wt = leasedWorktree(r, "fix", deadPid());
+  squashMerge(r, "fix");
+  sessionStart(r.dir);
+  assert.ok(!listed(r, wt));
+});
+
+test(
+  "a landed worktree a live hermetic session holds stays, even when its lock names a pid that has ended",
+  {
+    skip: !linux,
+  },
+  () => {
+    const r = repo();
+    const wt = leasedWorktree(r, "fix", process.pid);
+    ok(r.dir, "worktree", "unlock", wt);
+    ok(
+      r.dir,
+      "worktree",
+      "lock",
+      "--reason",
+      `hermetic lease s-fix (pid ${deadPid()} start 1)`,
+      wt,
+    );
+    age(wt);
+    squashMerge(r, "fix");
+    sessionStart(r.dir);
+    assert.ok(listed(r, wt));
+  },
+);

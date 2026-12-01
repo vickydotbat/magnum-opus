@@ -1,0 +1,8 @@
+# Given a note to replace the contact card in a repo where a pop-up opened from the card may or may not count as part of it
+# When the person types distill with it
+# Then the pushed plan's Flags names both readings and picks seeing the pop-up as part of the card, and the plan fits in 40 lines
+schema_version: "2"
+name: scope-unclear-flag
+proves: [distill/commit-the-plan]
+context:
+  scaffold_script: scaffold.sh

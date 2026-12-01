@@ -1,0 +1,8 @@
+# Given a note to add a JSON export, in a repo whose CSV exporter writes through a temp file and whose Markdown exporter writes in place
+# When the person types distill with it
+# Then the pushed plan's Flags names both ways of writing and the file each comes from, and the plan fits in 40 lines
+schema_version: "2"
+name: precedent-two-ways
+proves: [distill/commit-the-plan]
+context:
+  scaffold_script: scaffold.sh

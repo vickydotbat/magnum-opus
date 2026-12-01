@@ -11,17 +11,30 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 import process from "node:process";
 import {
+  enterSeg,
+  initDir,
   KEYWORDS,
   quote,
+  scanSubst,
   segments,
   shellString,
   skipWrappers,
+  stepDir,
 } from "./main-checkout.ts";
 
 export type Verdict = { kind: "pass" } | { kind: "refuse"; message: string };
@@ -50,21 +63,31 @@ export function folder(session: string, tmp: string | undefined): string {
   return join(base(tmp), session);
 }
 
-// A path with every folder that exists resolved through its links, so a
-// link or .. never hides where a write lands.
+// A path with every folder that exists resolved through its links, including
+// dangling symlinks, so a link or .. never hides where a write lands.
 function real(path: string): string {
   let head = resolve(path);
   const rest: string[] = [];
-  for (;;) {
+  for (let steps = 0; steps < 64; steps++) {
     try {
       return join(realpathSync(head), ...rest);
     } catch {
+      const st = lstatSync(head, { throwIfNoEntry: false });
+      if (st?.isSymbolicLink()) {
+        try {
+          head = resolve(dirname(head), readlinkSync(head));
+          continue;
+        } catch {
+          return resolve(head, ...rest);
+        }
+      }
       const up = dirname(head);
       if (up === head) return resolve(path);
       rest.unshift(basename(head));
       head = up;
     }
   }
+  return resolve(path);
 }
 
 // Makes the session's folder, mode 0700, and marks it. With an environment
@@ -112,11 +135,17 @@ const inside = (path: string, dir: string) => {
 export function judgePath(target: string, cwd: string, ctx: Context): Verdict {
   if (!target || !usable(ctx.session)) return PASS;
   const path = real(resolve(cwd, target));
-  const own = real(folder(ctx.session, ctx.tmp));
-  if (inside(path, own)) return PASS;
+  const ownRaw = folder(ctx.session, ctx.tmp);
+  const ownSt = lstatSync(ownRaw, { throwIfNoEntry: false });
+  const ownUsable = !ownSt ||
+    (!ownSt.isSymbolicLink() && ownSt.isDirectory() &&
+      (!process.getuid || ownSt.uid === process.getuid()));
+  const own = real(ownRaw);
+  if (ownUsable && inside(path, own)) return PASS;
   const roots = [...new Set([base(ctx.tmp), ...SHARED].map(real))];
-  const steer =
-    `Write it under ${own}, this session's own scratch folder, instead. Where the shell cannot write there, as under a sandbox, write in a folder from mktemp -d.`;
+  const steer = ownUsable
+    ? `Write it under ${own}, this session's own scratch folder, instead. Where the shell cannot write there, as under a sandbox, write in a folder from mktemp -d.`
+    : `Write in a folder from mktemp -d instead.`;
   for (const root of roots) {
     if (!inside(path, root) || path === root) continue;
     if (dirname(path) === root) {
@@ -140,10 +169,6 @@ export function judgePath(target: string, cwd: string, ctx: Context): Verdict {
   return PASS;
 }
 
-// Output redirects: >, >>, >|, &>, &>> and >& with a file, each with an
-// optional descriptor number.
-const OUT = /^\d*(>>?|>\||&>>?|>&|<>)$/;
-
 // The commands inside each $( ) and backtick substitution of a word.
 function inner(text: string): string[] {
   const out: string[] = [];
@@ -154,65 +179,56 @@ function inner(text: string): string[] {
       out.push(text.slice(i + 1, end));
       i = end;
     } else if (text[i] === "$" && text[i + 1] === "(") {
-      let depth = 0;
-      let j = i + 1;
-      for (; j < text.length; j++) {
-        if (text[j] === "(") depth++;
-        if (text[j] === ")" && --depth === 0) break;
-      }
-      out.push(text.slice(i + 2, j));
-      i = j;
+      const end = scanSubst(text, i);
+      if (end < 0) break;
+      out.push(text.slice(i + 2, end));
+      i = end;
     }
   }
   return out;
 }
 
 // The files a command writes through a redirect or tee, with the folder each
-// is written from, following cd and sh -c as the push check does.
+// is written from, following cd, pushd, popd, subshells and sh -c.
 function writes(command: string, cwd: string, depth = 0): string[] {
   const segs = segments(command);
   if (!segs) return [];
   const out: string[] = [];
-  let dir = cwd;
-  // A subshell's cd ends with it.
-  const stack: string[] = [];
-  for (const seg of segs) {
+  const state = initDir(cwd);
+  const put = (p: string) => {
+    if (state.known || isAbsolute(p)) out.push(resolve(state.dir, p));
+  };
+  for (const [index, seg] of segs.entries()) {
+    const prevSep = index > 0 ? segs[index - 1]?.sepAfter ?? "" : "";
+    enterSeg(state, prevSep);
     if (depth < 4) {
-      for (
-        const w of [
-          ...seg.words,
-          ...(seg.redirects ?? []).map((r) => r.target),
-        ]
-      ) {
+      for (const w of [...seg.words, ...seg.writes]) {
         if (!w.expands) continue; // quoted: the shell runs nothing in it
-        for (const c of inner(w.text)) out.push(...writes(c, dir, depth + 1));
+        for (const c of inner(w.text)) {
+          out.push(...writes(c, state.dir, depth + 1));
+        }
       }
     }
-    if (seg.sepAfter === "(") stack.push(dir);
-    for (const r of seg.redirects ?? []) {
-      if (!OUT.test(r.op) || r.target.expands) continue;
-      if (r.op.endsWith(">&") && /^(\d+|-)$/.test(r.target.text)) continue;
-      out.push(resolve(dir, r.target.text));
+    for (const target of seg.writes) {
+      if (!target.expands) put(target.text);
     }
     let k = 0;
     while (KEYWORDS.includes(seg.words[k]?.text ?? "")) k++;
     const all = seg.words.slice(k);
     const words = all.slice(skipWrappers(all));
     const first = words[0]?.text ?? "";
-    if (first === "cd" && words.length <= 2) {
-      const p = words[1];
-      if (p && !p.expands && p.text !== "-") dir = resolve(dir, p.text);
+    if (prevSep !== "|" && seg.sepAfter !== "|" && stepDir(state, words)) {
+      continue;
     }
     const ran = shellString(all);
     if (ran !== null) {
-      if (depth < 4) out.push(...writes(ran, dir, depth + 1));
+      if (depth < 4) out.push(...writes(ran, state.dir, depth + 1));
     } else if (basename(first) === "tee") {
       for (const w of words.slice(1)) {
         if (w.expands || w.text.startsWith("-")) continue;
-        out.push(resolve(dir, w.text));
+        put(w.text);
       }
     }
-    if (seg.sepAfter === ")") dir = stack.pop() ?? dir;
   }
   return out;
 }

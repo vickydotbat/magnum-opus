@@ -336,3 +336,35 @@ test("a write inside a command substitution, or an open for read and write, is r
     );
   }
 });
+
+test("wrapped, subshell-newline, failed-cd and symlink escapes are caught", () => {
+  const tmp = tmpRoot();
+  const ctx = { session: "s1", tmp };
+  const s2 = start("s2", tmp) as string;
+  assert.equal(
+    judgeCommand(`sh -c -- 'echo x > ${tmp}/a'`, scratch, ctx).kind,
+    "refuse",
+  );
+  assert.equal(
+    judgeCommand(`echo $(grep '(' f) > ${tmp}/a`, scratch, ctx).kind,
+    "refuse",
+  );
+  assert.equal(
+    judgeCommand(`(cd ${tmp}\n); echo x > plan.txt`, scratch, ctx).kind,
+    "pass",
+  );
+  assert.equal(
+    judgeCommand(`cd ${tmp}/does-not-exist; echo x > a.txt`, tmp, ctx).kind,
+    "refuse",
+  );
+  // A dangling symlink inside s1's folder pointing straight into tmp is refused.
+  const s1 = start("s1", tmp) as string;
+  symlinkSync(join(tmp, "escaped"), join(s1, "dangling"));
+  assert.equal(judgePath(join(s1, "dangling"), scratch, ctx).kind, "refuse");
+  // A pre-existing symlink at the session's folder pointing to s2 is refused.
+  symlinkSync(s2, join(tmp, "bad"));
+  assert.equal(
+    judgePath(join(s2, "file.txt"), scratch, { session: "bad", tmp }).kind,
+    "refuse",
+  );
+});

@@ -30,6 +30,16 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/lib/run-ts\" --hook \"${CLAUDE_PLUGIN_ROOT}/hooks/write-guard.ts\"",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "SessionStart": [
@@ -43,6 +53,17 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/lib/run-ts\" --hook \"${CLAUDE_PLUGIN_ROOT}/hooks/scratch.ts\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/lib/run-ts\" --hook \"${CLAUDE_PLUGIN_ROOT}/hooks/session-end.ts\"",
             "timeout": 10
           }
         ]

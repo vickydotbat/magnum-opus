@@ -31,7 +31,8 @@ A **plan** is one screen: the purpose, the slices, the flags, what is not done, 
    1. <what a user can watch work after this slice>
 
    Flags:
-   - <a choice hard to undo>: <your pick>, because <reason>; against it: <the other side's best point>.
+   - <a choice hard to undo, or an unclear scope>: <your pick>, because <reason>; against it: <the other side's best point>.
+   - <a choice the repo makes two ways>: <pick> over <rejected>, because <reason>; as in <pick's file>, not <rejected's file>.
 
    Not doing: <what is out of scope>.
 
@@ -48,7 +49,7 @@ A **plan** is one screen: the purpose, the slices, the flags, what is not done, 
    PLAN
    ```
 
-   One screen: the whole body fits in 40 lines. Each slice has an example, and each example is one behaviour seen from outside: its observer is a person, another program, a file or a command's output, never an internal. For the risks, assume the work shipped and failed, and write each reason as a `Foreseen:` line with its guard. Write `None unknown: <why>` when nothing is open. A slice with no property, or with one any build passes, writes `none: <why>`. Plain words: the message names no typed skill and holds no working state. A flag is a choice the note and the repo leave open and that is hard to undo, with your pick. A choice the note or the repo already answers goes into a slice as settled, never into a flag or a question. Settle the details that answer implies too, and write each pick into the slice: for a format the note names, take its standard or its library's default for encoding, byte-order mark and line endings; take columns from the data the repo already has. Done when `git show --stat HEAD` shows the `Plan:` title and no files.
+   Body fits in 40 lines. Give each part of what the user sees as one feature its own slice; `Not doing` names only what the user excluded or would tell apart from the ask. When it is unclear whether a part counts as the same feature, flag both readings and pick including it. Each slice has an outside-visible example (person, program, file or output, never an internal). Assume it shipped and failed; list each reason as `Foreseen:` with its guard, and `None unknown: <why>` if nothing is open. A slice with no property, or one any build passes, writes `none: <why>`. Plain words: no typed skill, no working state. Flag only these, each with your pick: a hard-to-undo choice the note and repo leave open, an unclear scope, and a choice the repo makes two ways, in the second form. Settle what either already answers in a slice, never as a flag or question — including implied details: for a named format, take standard or library defaults (encoding, byte-order mark, line endings) and columns from the repo's data. Done when `git show --stat HEAD` shows the `Plan:` title and no files.
 4. **Red-team it**: before the push, start a fresh agent, never yourself or a fork, and give it only the note and the plan's body. Ask how the work could ship and still fail. Fold each finding into the plan as an example or a `Foreseen:` line with `git commit --amend --allow-empty -F -`. When no agent can start, add `Foreseen: no separate agent reviewed this plan; guarded by the pull request's review.` Done when the plan holds the findings or that line, and `git log -1 --format=format:%b | wc -l` prints 40 or fewer.
 5. **Park it**, once, after the red team: `git push -u origin <name>`. Done when `git ls-remote origin <name>` prints the commit.
 6. **Hand over**: tell the person the plan is parked, and give them the view command, filled in with the base and the branch, with how many examples the plan holds, and quote the example that proves each flag's pick:

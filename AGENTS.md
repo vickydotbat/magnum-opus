@@ -81,7 +81,7 @@ Push after each commit. Never squash by hand on a forge that squash-merges, as t
 
 ## Pull requests
 
-Open the pull request as a draft once the first slice is pushed. Fill `.github/pull_request_template.md`. The body is a short summary that stands alone as the squash commit's message. It never holds working state.
+Open the pull request only when the person asks for one, or in `seal`, the finish step, once every slice is pushed. Fill `.github/pull_request_template.md`. The body is a short summary that stands alone as the squash commit's message. It never holds working state. The `approved-stops` and `no-pr` eval cases prove this.
 
 ## Checks
 
@@ -94,7 +94,7 @@ Run eval cases only through `scripts/eval`, a portable TypeScript runner targeti
 ADR-0002 holds the rule. To add one:
 
 1. Write it as `.ts` with `node:` imports. A hook goes in `plugins/magnum-opus/hooks/`, and a repo script in `scripts/`.
-2. Run it through the launcher. A hook's command in `hooks/hooks.json` is `"${CLAUDE_PLUGIN_ROOT}/lib/run-ts" --hook "${CLAUDE_PLUGIN_ROOT}/hooks/<name>.ts"`. A repo script gets a sh file that runs `plugins/magnum-opus/lib/run-ts` on it, as `scripts/eval` does.
+2. Run it through the launcher. A hook's command in `hooks/hooks.json` is `"${CLAUDE_PLUGIN_ROOT}/lib/run-ts" --hook "${CLAUDE_PLUGIN_ROOT}/hooks/<name>.ts"`. In a plugin's root `hooks.json`, which Antigravity runs from the plugin folder, it is `"./lib/run-ts" --hook "./hooks/<name>.ts"`, with any arguments after it. A repo script gets a sh file that runs `plugins/magnum-opus/lib/run-ts` on it, as `scripts/eval` does.
 3. Test it in `scripts/<name>.test.ts` with `node:test`.
 
 Done when `scripts/check` exits 0.
