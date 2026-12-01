@@ -12,6 +12,7 @@ import {
   createCommandJudgeAdapter,
   createHarnessJudgeAdapter,
   type JudgeAdapter,
+  preflightJudge,
   Semaphore,
 } from "./judge.ts";
 import { ProcessTracker, spawnManaged } from "./process.ts";
@@ -513,6 +514,19 @@ export async function runCli(argv: string[]): Promise<number> {
   const tracker = new ProcessTracker(options.keepTemp);
   tracker.installSignals();
   const semaphore = new Semaphore(options.judgeConcurrency);
+
+  const needsJudge = matched.some((c) =>
+    c.graders.some((g) => g.type === "llm")
+  );
+  if (needsJudge) {
+    const preflight = await preflightJudge(judge, tracker);
+    if (!preflight.ok) {
+      console.error(
+        `scripts/eval: judge preflight failed: ${preflight.reason}`,
+      );
+      return 1;
+    }
+  }
 
   const runArm = async (
     evalCase: EvalCase,

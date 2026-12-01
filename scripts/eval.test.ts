@@ -103,6 +103,12 @@ if (args.includes("--json-schema")) {
     });
     process.exit(0);
   }
+  if (judgeMode === "1p1f1e" || judgeMode === "2p1e") {
+    if (stdin.includes("Preflight check:")) {
+      emit({ event: "result", result: { status: "SUCCESS", structured_output: { pass: true, reason: "preflight ok" } } });
+      process.exit(0);
+    }
+  }
   let voteNum = 1;
   const counterDir = process.env.FAKE_AGY_JUDGE_COUNTER;
   if (counterDir) {
@@ -1262,15 +1268,16 @@ test("Example 3: --case repo-answers --runs 2 grades llm rubrics via 3-vote agy 
   const caseCalls = calls.filter((c) => c.kind === "case");
   const judgeCalls = calls.filter((c) => c.kind === "judge");
   assert.equal(caseCalls.length, 2);
-  assert.equal(judgeCalls.length, 6);
-  for (const j of judgeCalls) {
+  assert.equal(judgeCalls.length, 7);
+  for (const [idx, j] of judgeCalls.entries()) {
     assert.deepEqual(
       j.cwdEntries,
       [],
       "judge must run in an empty scratch dir",
     );
-    assert.equal(j.model, "gemini-3.8-flash-low");
+    assert.equal(j.model, "");
     const jArgs = j.args as string[];
+    assert.equal(jArgs.includes("--model"), false);
     assert.ok(jArgs.includes("--sandbox"));
     assert.ok(jArgs.includes("--disable-slash-commands"));
     assert.ok(jArgs.includes("--json-schema"));
@@ -1280,7 +1287,11 @@ test("Example 3: --case repo-answers --runs 2 grades llm rubrics via 3-vote agy 
       message: { content: string };
     };
     assert.equal(payload.event, "user");
-    assert.match(payload.message.content, /pytest/);
+    if (idx === 0) {
+      assert.match(payload.message.content, /Preflight check:/);
+    } else {
+      assert.match(payload.message.content, /pytest/);
+    }
   }
 
   const tsDirs = readdirSync(resultsDir);
@@ -1311,7 +1322,7 @@ test("Example 3: --case repo-answers --runs 2 grades llm rubrics via 3-vote agy 
   assert.equal(agg.harness, "agy");
   assert.equal(agg.runs_per_case, 2);
   assert.equal(agg.judge.mode, "harness");
-  assert.equal(agg.judge.model, "gemini-3.8-flash-low");
+  assert.equal(agg.judge.model, null);
   assert.equal(agg.summary.total_cases, 1);
   assert.equal(agg.summary.passed_cases, 1);
   assert.equal(agg.summary.pass_rate, 1);
@@ -1345,10 +1356,14 @@ test("Example 7: --judge-cmd and MO_EVAL_JUDGE_CMD run external judge without ag
   assert.equal(callsA.filter((c) => c.kind === "case").length, 1);
   assert.equal(callsA.filter((c) => c.kind === "judge").length, 0);
   const extCalls = readLog(extLog);
-  assert.equal(extCalls.length, 3);
-  for (const ec of extCalls) {
+  assert.equal(extCalls.length, 4);
+  for (const [idx, ec] of extCalls.entries()) {
     assert.deepEqual(ec.cwdEntries, []);
-    assert.match(String(ec.stdin), /pytest/);
+    if (idx === 0) {
+      assert.match(String(ec.stdin), /Preflight check:/);
+    } else {
+      assert.match(String(ec.stdin), /pytest/);
+    }
   }
   assert.deepEqual(readdirSync(runTmp), []);
 
@@ -1363,7 +1378,7 @@ test("Example 7: --judge-cmd and MO_EVAL_JUDGE_CMD run external judge without ag
   });
   assert.equal(rEnv.code, 0, rEnv.out);
   assert.equal(readLog(envAgyLog).filter((c) => c.kind === "judge").length, 0);
-  assert.equal(readLog(envExtLog).length, 3);
+  assert.equal(readLog(envExtLog).length, 4);
 
   const ovrAgyLog = join(makeTempDir("mo-log7o."), "agy.log");
   const ovrExtLog = join(makeTempDir("mo-ext7o."), "ext.log");
@@ -1375,7 +1390,7 @@ test("Example 7: --judge-cmd and MO_EVAL_JUDGE_CMD run external judge without ag
     MO_EVAL_JUDGE_CMD: ovrCmd,
   });
   assert.equal(rOverride.code, 0, rOverride.out);
-  assert.equal(readLog(ovrAgyLog).filter((c) => c.kind === "judge").length, 3);
+  assert.equal(readLog(ovrAgyLog).filter((c) => c.kind === "judge").length, 4);
   assert.equal(existsSync(ovrExtLog), false);
 
   const conflict = runEval(
@@ -1400,8 +1415,8 @@ test("Example 7: --judge-cmd and MO_EVAL_JUDGE_CMD run external judge without ag
     });
     assert.equal(rBad.code, 1, `${mode}: ${rBad.out}`);
     assert.match(
-      rBad.stdout,
-      /FAIL.*no-framework-question/,
+      rBad.stderr,
+      /judge preflight failed/i,
       `${mode}: ${rBad.out}`,
     );
     assert.deepEqual(readdirSync(runTmp), []);
@@ -1462,7 +1477,7 @@ test("2-of-3 vote matrix fails on 1p1f1e and bad-json, passes on 2p1e, and weigh
     FAKE_AGY_JUDGE_MODE: "bad-json",
   });
   assert.equal(r3.code, 1, r3.out);
-  assert.match(r3.stdout, /FAIL.*j-check.*0\/3 pass/, r3.out);
+  assert.match(r3.stderr, /judge preflight failed/i, r3.out);
   assert.deepEqual(readdirSync(runTmp), []);
 });
 
@@ -1486,11 +1501,13 @@ test("missing LLM focus file fails closed without invoking judge", () => {
   });
   assert.equal(r.code, 1, r.out);
   assert.match(r.stdout, /FAIL.*focus-check.*focus file missing/, r.out);
+  const focusJudgeCalls = readLog(agyLog).filter((c) => c.kind === "judge");
   assert.equal(
-    readLog(agyLog).filter((c) => c.kind === "judge").length,
-    0,
-    "judge must not run when focus file is missing",
+    focusJudgeCalls.length,
+    1,
+    "only preflight should run; grading judge must not run when focus file is missing",
   );
+  assert.match(String(focusJudgeCalls[0]?.stdin), /Preflight check:/);
   assert.deepEqual(readdirSync(runTmp), []);
 });
 
@@ -1520,7 +1537,7 @@ test("--judge-concurrency bounds concurrent judge invocations", () => {
   );
   assert.equal(r.code, 0, r.out);
   const counts = readLog(concLog).map((n) => Number(n));
-  assert.equal(counts.length, 6, "expected 2 graders x 3 votes");
+  assert.equal(counts.length, 7, "expected 1 preflight + 2 graders x 3 votes");
   assert.ok(
     Math.max(...counts) <= 2,
     `judge concurrency exceeded bound 2: ${counts.join(",")}`,
@@ -1867,12 +1884,13 @@ test("review guards: crashed/unactivated runs skip LLM judge, fast-exit judge av
   );
   assert.equal(crashed.code, 1, crashed.out);
   assert.equal(
-    existsSync(judgeLog),
-    false,
-    "LLM judge must not run when harness exits non-zero",
+    readFileSync(judgeLog, "utf8").trim().split("\n").length,
+    1,
+    "only preflight should run; LLM grading must not run when harness exits non-zero",
   );
   assert.deepEqual(readdirSync(runTmp), []);
 
+  const unactLog = join(makeTempDir("mo-guard-unact."), "judge.log");
   const fastExit = runEval(
     [
       "--plugin",
@@ -1880,7 +1898,7 @@ test("review guards: crashed/unactivated runs skip LLM judge, fast-exit judge av
       "--case",
       "llm-guard",
       "--judge-cmd",
-      "exit 1",
+      `echo called >> '${unactLog}'; echo '{"pass":true,"reason":"ok"}'`,
       "--results-dir",
       resDir,
     ],
@@ -1892,6 +1910,11 @@ test("review guards: crashed/unactivated runs skip LLM judge, fast-exit judge av
   );
   assert.equal(fastExit.code, 1, fastExit.out);
   assert.match(fastExit.out, /was not activated/, fastExit.out);
+  assert.equal(
+    readFileSync(unactLog, "utf8").trim().split("\n").length,
+    1,
+    "only preflight should run; LLM grading must not run when skill is not activated",
+  );
 
   writeSyntheticCase(pluginsRoot, "demo", "grp", "epipe-case", {
     caseYaml: 'schema_version: "2"\nname: epipe-case\n',
@@ -1919,6 +1942,127 @@ test("review guards: crashed/unactivated runs skip LLM judge, fast-exit judge av
     },
   );
   assert.equal(epipe.code, 1, epipe.out);
-  assert.match(epipe.stdout, /judge command failed/i, epipe.out);
+  assert.match(epipe.out, /judge command failed/i, epipe.out);
+  assert.deepEqual(readdirSync(runTmp), []);
+});
+
+test("Slice 1: broken judge fails preflight before any case agent runs across 3 llm-graded cases", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  for (const name of ["c1", "c2", "c3"]) {
+    writeSyntheticCase(pluginsRoot, "demo", "grp", name, {
+      caseYaml: `schema_version: "2"\nname: ${name}\n`,
+      promptMd:
+        "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo work.\n",
+      graders: {
+        "rubric.md": "---\ntype: llm\n---\n\nCheck work.\n",
+      },
+    });
+  }
+  const runTmp = makeTempDir("mo-preflight-fail.");
+  const agyLog = join(makeTempDir("mo-preflight-fail-log."), "agy.log");
+  const r = runEval(
+    ["--plugin", "demo", "--judge-cmd", "echo 'bad model slug' >&2; exit 1"],
+    {
+      TMPDIR: runTmp,
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+      FAKE_AGY_LOG: agyLog,
+    },
+  );
+  assert.notEqual(r.code, 0, r.out);
+  assert.match(r.stderr, /judge.*preflight|bad model slug/i, r.out);
+  const calls = existsSync(agyLog) ? readLog(agyLog) : [];
+  assert.equal(
+    calls.filter((c) => c.kind === "case").length,
+    0,
+    "0 case agents must run when judge preflight fails",
+  );
+  assert.deepEqual(readdirSync(runTmp), []);
+});
+
+test("Slice 1: omitting --judge-model sends no --model flag to harness judge, while --judge-model passes it", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "judge-model", {
+    caseYaml: 'schema_version: "2"\nname: judge-model\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo work.\n",
+    graders: {
+      "rubric.md": "---\ntype: llm\n---\n\nCheck work.\n",
+    },
+  });
+  const runTmp = makeTempDir("mo-jmodel.");
+  const agyLog = join(makeTempDir("mo-jmodel-log."), "agy.log");
+  const rDefault = runEval(["--plugin", "demo", "--case", "judge-model"], {
+    TMPDIR: runTmp,
+    MO_EVAL_PLUGINS_DIR: pluginsRoot,
+    FAKE_AGY_LOG: agyLog,
+  });
+  assert.equal(rDefault.code, 0, rDefault.out);
+  const judgeCalls = readLog(agyLog).filter((c) => c.kind === "judge");
+  assert.ok(
+    judgeCalls.length >= 3,
+    `expected judge calls, got ${judgeCalls.length}`,
+  );
+  for (const j of judgeCalls) {
+    assert.equal(j.model, "", `unexpected --model flag: ${String(j.model)}`);
+    assert.equal((j.args as string[]).includes("--model"), false);
+  }
+
+  const agyLogExplicit = join(makeTempDir("mo-jmodel-exp."), "agy.log");
+  const rExplicit = runEval(
+    [
+      "--plugin",
+      "demo",
+      "--case",
+      "judge-model",
+      "--judge-model",
+      "custom-judge",
+    ],
+    {
+      TMPDIR: runTmp,
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+      FAKE_AGY_LOG: agyLogExplicit,
+    },
+  );
+  assert.equal(rExplicit.code, 0, rExplicit.out);
+  const expCalls = readLog(agyLogExplicit).filter((c) => c.kind === "judge");
+  assert.ok(expCalls.length >= 3);
+  for (const j of expCalls) {
+    assert.equal(j.model, "custom-judge");
+  }
+  assert.deepEqual(readdirSync(runTmp), []);
+});
+
+test("Slice 1: deterministic-only runs skip judge preflight even when judge is broken", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "det-only", {
+    caseYaml: 'schema_version: "2"\nname: det-only\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo work.\n",
+    graders: {
+      "ok.md": "---\ntype: regex\ntarget: last_message\npattern: '^ok$'\n---\n",
+    },
+  });
+  const runTmp = makeTempDir("mo-detonly.");
+  const judgeLog = join(makeTempDir("mo-detonly-jlog."), "judge.log");
+  const r = runEval(
+    [
+      "--plugin",
+      "demo",
+      "--case",
+      "det-only",
+      "--judge-cmd",
+      `echo called >> '${judgeLog}'; exit 1`,
+    ],
+    {
+      TMPDIR: runTmp,
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+    },
+  );
+  assert.equal(r.code, 0, r.out);
+  assert.equal(
+    existsSync(judgeLog),
+    false,
+    "judge must not be invoked when no llm graders match",
+  );
   assert.deepEqual(readdirSync(runTmp), []);
 });

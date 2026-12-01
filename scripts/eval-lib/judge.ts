@@ -83,7 +83,7 @@ export function parseJudgeVerdict(raw: unknown): JudgeVote {
 
 export function createHarnessJudgeAdapter(
   adapter: HarnessAdapter,
-  model: string,
+  model?: string,
 ): JudgeAdapter {
   return {
     mode: "harness",
@@ -97,6 +97,25 @@ export function createHarnessJudgeAdapter(
       });
     },
   };
+}
+
+const PREFLIGHT_PROMPT =
+  'Preflight check: reply with JSON {"pass": true, "reason": "ready"}.';
+
+export async function preflightJudge(
+  judge: JudgeAdapter,
+  tracker: ProcessTracker,
+  timeoutSeconds = 30,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const vote = await judge.vote({
+    prompt: PREFLIGHT_PROMPT,
+    timeoutSeconds,
+    tracker,
+  });
+  if (vote.status === "error") {
+    return { ok: false, reason: vote.reason };
+  }
+  return { ok: true };
 }
 
 export function createCommandJudgeAdapter(command: string): JudgeAdapter {

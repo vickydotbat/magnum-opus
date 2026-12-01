@@ -324,7 +324,6 @@ function shellQuote(arg: string): string {
 
 export const agyAdapter: HarnessAdapter = {
   name: "agy",
-  defaultJudgeModel: "gemini-3.8-flash-low",
 
   checkPluginCompatibility(pluginDir: string, pluginName: string): void {
     if (
@@ -446,8 +445,7 @@ export const agyAdapter: HarnessAdapter = {
         "stream-json",
         "--output-format",
         "stream-json",
-        "--model",
-        opts.model,
+        ...(opts.model ? ["--model", opts.model] : []),
         "--json-schema",
         JUDGE_JSON_SCHEMA,
         "--dangerously-skip-permissions",
