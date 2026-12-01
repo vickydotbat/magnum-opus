@@ -260,6 +260,8 @@ test("a shell write into a shared temp folder is refused, and a read, a descript
       "sh -c 'echo x > T/a'",
       "timeout 5 sh -c 'echo x >T/a'",
       "rtk proxy sh -c 'echo x > T/a'",
+      "rtk err sh -c 'echo x > T/a'",
+      "rtk run -c 'echo x > T/a'",
     ]
   ) {
     assert.equal(judgeCommand(t(c), scratch, ctx).kind, "refuse", c);

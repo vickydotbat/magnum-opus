@@ -335,6 +335,9 @@ function readArgs(
   return { kind: "none" }; // a path, or a name git refuses itself
 }
 
+const RTK_RUNS = ["proxy", "err", "test", "summary", "run"];
+const RTK_C = ["-c", "--command"];
+
 // Words that run the command after them: env, time, timeout, rtk and the like.
 export function skipWrappers(words: Word[]): number {
   let i = 0;
@@ -345,10 +348,19 @@ export function skipWrappers(words: Word[]): number {
       i++;
       while ((words[i]?.text ?? "").startsWith("-")) i++;
     } else if (w === "rtk") {
-      // A command proxy: rtk <command> and rtk proxy <command> run <command>.
+      // A command proxy: rtk <command>, and rtk proxy, err, test, summary or
+      // run <command>, run <command>. rtk run -c <string> stops at the -c, so
+      // shellString reads it as sh -c.
       i++;
       while ((words[i]?.text ?? "").startsWith("-")) i++;
-      if (words[i]?.text === "proxy") i++;
+      const sub = words[i]?.text ?? "";
+      if (RTK_RUNS.includes(sub)) i++;
+      if (sub === "run") {
+        while ((words[i]?.text ?? "").startsWith("-")) {
+          if (RTK_C.includes(words[i]?.text ?? "")) return i;
+          i++;
+        }
+      }
     } else if (w === "env" || w === "nice") {
       i++;
       while ((words[i]?.text ?? "").startsWith("-")) {
@@ -507,6 +519,23 @@ const steer = (top: string, why: string) =>
   `or git worktree add ${FOLDER}/<name> <name> for one that exists, then cd into ${FOLDER}/<name> and work there.`;
 
 export const SHELLS = ["sh", "bash", "dash", "zsh"];
+
+// The string a shell runs for this command, past any wrapper: sh -c '<string>'
+// or rtk run -c '<string>'; null for any other command.
+export function shellString(words: Word[]): string | null {
+  const i = skipWrappers(words);
+  const [a, b, c] = words.slice(i);
+  if (
+    a && b && SHELLS.includes(basename(a.text)) && /^-[a-z]*c$/.test(b.text)
+  ) return c?.text ?? null;
+  if (
+    a && b && RTK_C.includes(a.text) &&
+    words.slice(0, i).some((w) => w.text === "run")
+  ) {
+    return b.text;
+  }
+  return null;
+}
 export const KEYWORDS = [
   "{",
   "}",
@@ -559,9 +588,9 @@ export function decide(
       continue;
     }
     // sh -c '<command>': decide on the inner command.
-    const shell = SHELLS.includes(basename(words[0]?.text ?? ""));
-    if (shell && /^-[a-z]*c$/.test(words[1]?.text ?? "") && words[2]) {
-      if (decide(words[2].text, dir, options).kind !== "pass") {
+    const inner = shellString(words);
+    if (inner !== null) {
+      if (decide(inner, dir, options).kind !== "pass") {
         return {
           kind: "refuse",
           message:

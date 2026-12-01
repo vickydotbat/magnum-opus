@@ -7,7 +7,7 @@
 // a push it cannot read pass.
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import {
   CHAIN,
@@ -17,7 +17,7 @@ import {
   KEYWORDS,
   quote,
   segments,
-  SHELLS,
+  shellString,
   skipWrappers,
   type Word,
 } from "./main-checkout.ts";
@@ -169,9 +169,9 @@ function pushes(
       }
       continue;
     }
-    const shell = SHELLS.includes(basename(words[0]?.text ?? ""));
-    if (shell && /^-[a-z]*c$/.test(words[1]?.text ?? "") && words[2]) {
-      if (depth < 4) out.push(...pushes(words[2].text, dir, depth + 1));
+    const inner = shellString(words);
+    if (inner !== null) {
+      if (depth < 4) out.push(...pushes(inner, dir, depth + 1));
       continue;
     }
     const call = gitCall(words.slice(skipWrappers(words)), dir, ["push"]);

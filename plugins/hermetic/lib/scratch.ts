@@ -20,7 +20,7 @@ import {
   KEYWORDS,
   quote,
   segments,
-  SHELLS,
+  shellString,
   skipWrappers,
 } from "./main-checkout.ts";
 
@@ -203,11 +203,9 @@ function writes(command: string, cwd: string, depth = 0): string[] {
       const p = words[1];
       if (p && !p.expands && p.text !== "-") dir = resolve(dir, p.text);
     }
-    if (
-      SHELLS.includes(basename(first)) &&
-      /^-[a-z]*c$/.test(words[1]?.text ?? "") && words[2]
-    ) {
-      if (depth < 4) out.push(...writes(words[2].text, dir, depth + 1));
+    const ran = shellString(all);
+    if (ran !== null) {
+      if (depth < 4) out.push(...writes(ran, dir, depth + 1));
     } else if (basename(first) === "tee") {
       for (const w of words.slice(1)) {
         if (w.expands || w.text.startsWith("-")) continue;
