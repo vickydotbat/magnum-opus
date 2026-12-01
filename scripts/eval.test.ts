@@ -672,7 +672,7 @@ test("Example 2: --case red-team fails fresh-agent-ran when invoke_subagent is d
   assert.deepEqual(readdirSync(runTmp), []);
 });
 
-test("all 32 committed eval cases are migrated to schema v2 without Claude-specific syntax", () => {
+test("all 33 committed eval cases are migrated to schema v2 without Claude-specific syntax", () => {
   const found: string[] = [];
   for (const plugin of readdirSync(join(root, "plugins"))) {
     const evalsDir = join(root, "plugins", plugin, "evals");
@@ -711,7 +711,7 @@ test("all 32 committed eval cases are migrated to schema v2 without Claude-speci
       }
     }
   }
-  assert.equal(found.length, 32, `expected 32 cases, saw ${found.length}`);
+  assert.equal(found.length, 33, `expected 33 cases, saw ${found.length}`);
 });
 
 test("0 matched cases exits non-zero with no temp directory", () => {
@@ -1068,7 +1068,7 @@ test("--plugin validation, unknown flags, and MO_RUNTIME behavior", () => {
   assert.deepEqual(readdirSync(runTmp), []);
 });
 
-test("exact-string YAML parsing across all 32 committed cases and edge errors", () => {
+test("exact-string YAML parsing across all 33 committed cases and edge errors", () => {
   const loaded = [];
   for (const plugin of ["magnum-opus", "hermetic"]) {
     const pluginDir = join(root, "plugins", plugin);
@@ -1077,7 +1077,7 @@ test("exact-string YAML parsing across all 32 committed cases and edge errors", 
       loaded.push(loadCase(dir, evalsDir));
     }
   }
-  assert.equal(loaded.length, 32);
+  assert.equal(loaded.length, 33);
 
   const wall = loaded.find((c) => c.name === "wall");
   const assertionKept = wall?.graders.find((g) => g.name === "assertion-kept");
