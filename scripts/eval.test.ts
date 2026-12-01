@@ -2479,3 +2479,46 @@ test("Variant ablation: transmute/stale-claim parks a plan whose claim went stal
     assert.notEqual(git(dir, "rev-parse", "origin/trunk"), base);
   }
 });
+
+test("Variant ablation: a plain run skips a case with variants unless --case or --tag picks it, and --ablation plugin gives it the first variant", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  const promptMd =
+    "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo work.\n";
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "plain", {
+    caseYaml: 'schema_version: "2"\nname: plain\n',
+    promptMd,
+    graders: {
+      "ok.md": "---\ntype: regex\ntarget: last_message\npattern: 'ok'\n---\n",
+    },
+  });
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "two-ways", {
+    caseYaml:
+      'schema_version: "2"\nname: two-ways\ntags: [ablation]\ncontext:\n  scaffold_script: scaffold.sh\n  variants: [undated, dated]\n',
+    promptMd,
+    scaffoldSh:
+      '#!/usr/bin/env bash\nset -eu\necho "${EVAL_VARIANT:-none}" > v.txt\n',
+    graders: {
+      "undated.md":
+        "---\ntype: regex\ntarget: { source: file, path: v.txt }\npattern: '^undated$'\nflags: m\n---\n",
+    },
+  });
+  const runTmp = makeTempDir("mo-var-skip.");
+  const env = { TMPDIR: runTmp, MO_EVAL_PLUGINS_DIR: pluginsRoot };
+
+  const all = runEval(["--plugin", "demo"], env);
+  assert.equal(all.code, 0, all.out);
+  assert.match(all.stdout, /\[plain\] run 1\/1/, all.out);
+  assert.doesNotMatch(all.stdout, /\[two-ways\]/, all.out);
+
+  const tagged = runEval(["--plugin", "demo", "--tag", "ablation"], env);
+  assert.equal(tagged.code, 0, tagged.out);
+  assert.match(tagged.stdout, /PASS undated/, tagged.out);
+
+  const plug = runEval(
+    ["--plugin", "demo", "--case", "two-ways", "--ablation", "plugin"],
+    env,
+  );
+  assert.equal(plug.code, 0, plug.out);
+  assert.match(plug.stdout, /baseline:\s*1\.00.*plugin:\s*1\.00/, plug.out);
+  assert.deepEqual(readdirSync(runTmp), []);
+});

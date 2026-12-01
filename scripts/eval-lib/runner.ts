@@ -686,6 +686,14 @@ export async function runCli(
     if (tagFilter.size > 0 && !c.tags.some((t) => tagFilter.has(t))) {
       return false;
     }
+    // A case with variants measures two arms against each other, so a run
+    // that picks no case or tag leaves it to --ablation variant.
+    if (
+      c.variants !== undefined && options.ablation !== "variant" &&
+      caseFilter.size === 0 && tagFilter.size === 0
+    ) {
+      return false;
+    }
     return true;
   });
 
@@ -772,8 +780,8 @@ export async function runCli(
   const armsFor = (c: EvalCase): [ArmSpec, ArmSpec] | undefined => {
     if (options.ablation === "plugin") {
       return [
-        { key: "baseline", mode: "disabled" },
-        { key: "plugin", mode: "working-tree" },
+        { key: "baseline", mode: "disabled", variant: c.variants?.[0] },
+        { key: "plugin", mode: "working-tree", variant: c.variants?.[0] },
       ];
     }
     if (options.ablation === "variant") {
