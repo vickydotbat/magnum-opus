@@ -187,6 +187,26 @@ test("a Red or a Fix in the active slice shows as its latest status", () => {
   assert.doesNotMatch(markdown(fix), /Red 1 of 2/);
 });
 
+test("a Fix after a slice's commit, before the next slice's Red, gives the next slice no status", () => {
+  const p = foldPlan([
+    twoSlices,
+    { subject: "Slice 1 of 2: A", body: "" },
+    { subject: "Fix: slice 1 left a typo", body: "" },
+  ]);
+  assert.doesNotMatch(markdown(p), /\n {3}- /);
+  assert.doesNotMatch(html(p), /class="status"/);
+});
+
+test("a Red numbered for another slice gives the active slice no status", () => {
+  const p = foldPlan([
+    twoSlices,
+    { subject: "Slice 1 of 2: A", body: "" },
+    { subject: "Red 1 of 2: A again", body: "" },
+  ]);
+  assert.doesNotMatch(markdown(p), /\n {3}- /);
+  assert.doesNotMatch(html(p), /class="status"/);
+});
+
 test("a blocker from before the last slice stays with that slice, not the next", () => {
   const p = foldPlan([
     twoSlices,

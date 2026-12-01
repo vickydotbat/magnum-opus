@@ -74,11 +74,16 @@ export function foldPlan(commits: Commit[]): Plan {
   commits.forEach((c, i) => {
     if (/^Slice \d+ of \d+:/.test(c.subject)) from = Math.max(from, i + 1);
   });
-  const latest = commits.slice(from).filter((c) =>
-    /^Red \d+ of \d+:/.test(c.subject) || c.subject.startsWith("Fix: ") ||
-    blocked(c)
-  ).at(-1);
+  // A Red counts only for the slice it names, and a Fix only once that
+  // slice's Red is in, so a fix to the last slice never lands on the next.
   const active = slices.find((s) => !s.done);
+  const redFor = (c: Commit) =>
+    Number(/^Red (\d+) of \d+:/.exec(c.subject)?.[1]) === active?.n;
+  let redSeen = false;
+  const latest = commits.slice(from).filter((c) => {
+    if (redFor(c)) return (redSeen = true);
+    return (redSeen && c.subject.startsWith("Fix: ")) || blocked(c);
+  }).at(-1);
   if (latest && active) {
     active.status = [
       latest.subject,
