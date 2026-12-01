@@ -56,7 +56,7 @@ Open the pull request as a draft once the first slice is pushed. Fill `.github/p
 
 Run `claude plugin validate .` and `scripts/check` before every push. `scripts/check` formats, lints and type-checks the TypeScript with Deno, then runs `scripts/test` on Deno, and on Node when Node is installed. CI runs it on both. Done when both exit 0.
 
-Run eval cases only through `scripts/eval`, which keeps their sandbox writable. `scripts/eval.test.ts` proves it.
+Run eval cases only through `scripts/eval`, a portable TypeScript runner targeting schema v2 cases with isolated temp repos and writable workspaces. `scripts/eval.test.ts` proves it.
 
 ## Scripts and hooks
 

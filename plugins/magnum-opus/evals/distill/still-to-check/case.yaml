@@ -1,7 +1,7 @@
 # Given a note that says the retry cap is still to be checked
 # When the person types distill with it
 # Then the pushed plan's Risks names the slice that finds the cap, and no flag gives a number
-schema_version: "1.1"
+schema_version: "2"
 name: still-to-check
 proves: [distill/commit-the-plan]
 context:
