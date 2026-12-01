@@ -116,7 +116,7 @@ export function judgePath(target: string, cwd: string, ctx: Context): Verdict {
   if (inside(path, own)) return PASS;
   const roots = [...new Set([base(ctx.tmp), ...SHARED].map(real))];
   const steer =
-    `Write it under ${own}, this session's own scratch folder, instead.`;
+    `Write it under ${own}, this session's own scratch folder, instead. Where the shell cannot write there, as under a sandbox, write in a folder from mktemp -d.`;
   for (const root of roots) {
     if (!inside(path, root) || path === root) continue;
     if (dirname(path) === root) {

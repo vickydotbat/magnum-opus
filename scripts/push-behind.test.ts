@@ -317,6 +317,36 @@ test("the refusal's steps, followed as written, bring the named branch up to dat
   assert.equal(decide("git push origin fix", r.dir).kind, "pass");
 });
 
+test("a refusal for a push of a commit that is no branch can be followed as written", () => {
+  const r = repo();
+  r.landed("style.md", "Style guide");
+  ok(r.dir, "switch", "-q", "main");
+  const sha = spawnSync("git", ["rev-parse", "fix"], {
+    cwd: r.dir,
+    env,
+    encoding: "utf8",
+  }).stdout.trim();
+  const v = decide(`git push origin ${sha}:fix`, r.dir);
+  const msg = v.kind === "refuse" ? v.message : "";
+  const step = (n: number) => {
+    const line = msg.split("\n").find((l) => l.startsWith(n + ". ")) ?? "";
+    return /git [^,]*?(?=\.?$|, )/.exec(line)?.[0] ?? "";
+  };
+  const sh = (cwd: string, cmd: string) => {
+    const x = spawnSync("sh", ["-c", cmd], { cwd, env, encoding: "utf8" });
+    assert.equal(x.status, 0, cmd + "\n" + x.stdout + x.stderr);
+  };
+  const add = /(git worktree add --detach \S+ \S+), then cd (\S+)\./.exec(msg);
+  assert.ok(add, msg);
+  sh(r.dir, add[1] as string);
+  const wt = add[2] as string;
+  sh(wt, step(1));
+  sh(wt, "git rebase -q origin/main");
+  sh(wt, step(5));
+  sh(wt, step(6));
+  assert.equal(decide("git push origin HEAD:fix", wt).kind, "pass");
+});
+
 test("under Antigravity's event form, a push notice survives a branch rewrite in the same command", () => {
   const r = repo();
   ok(r.dir, "switch", "-q", "main");

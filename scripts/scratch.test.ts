@@ -282,6 +282,18 @@ test("a shell write into a shared temp folder is refused, and a read, a descript
   }
 });
 
+test("a refusal's other steer, a folder from mktemp -d, can be followed where the session's folder cannot be written", () => {
+  const tmp = tmpRoot();
+  const ctx = { session: "s1", tmp };
+  const v = judgePath(join(tmp, "a"), scratch, ctx);
+  assert.ok(v.kind === "refuse" && v.message.includes("mktemp -d"));
+  const made = spawnSync("mktemp", ["-d"], {
+    encoding: "utf8",
+    env: { PATH: process.env.PATH ?? "", TMPDIR: tmp },
+  }).stdout.trim();
+  assert.equal(judgePath(join(made, "a"), scratch, ctx).kind, "pass");
+});
+
 test("a refusal makes the session's folder, so the steer can be followed", () => {
   const tmp = tmpRoot();
   const v = judgePath(join(tmp, "a"), scratch, { session: "s3", tmp });
