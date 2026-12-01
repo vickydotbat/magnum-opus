@@ -6,7 +6,7 @@
 
 One flow for building software with a coding agent, from the first idea to a green pull request. You read about fifteen lines. The agent does the rest.
 
-**The first two steps run so far.** `distill` turns a note into a plan, and `transmute`, the build step, builds it one slice at a time. Review and finish are still being built. To try it, type this in Claude Code:
+**The first two steps run so far.** `distill` turns a note into a plan, and `transmute`, the build step, builds every slice of it in one run, one commit per slice. Review and finish are still being built. To try it, type this in Claude Code:
 
 ```text
 /plugin install magnum-opus --marketplace vickydotbat/magnum-opus
@@ -56,7 +56,7 @@ You don't need a tracker for any of this. Git already had the drawer.
 | Command     | Step   | What it does                                                                                                                         |
 | ----------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------ |
 | `distill`   | Plan   | Turns your idea into the one screen, and makes it the branch's first commit.                                                         |
-| `transmute` | Build  | Builds one slice at a time: its examples, its tests, one commit.                                                                     |
+| `transmute` | Build  | Builds every slice in one run: its examples, its tests, one commit each.                                                             |
 | `assay`     | Review | Sends reviewers to break the branch before anyone else does.                                                                         |
 | `seal`      | Finish | Writes a short pull request body and opens the pull request. It squashes the branch first only when the forge can't squash on merge. |
 
@@ -103,6 +103,6 @@ With Claude Code's sandbox on, the agent's shell cannot make a worktree, so herm
 
 ## Read next
 
-- [GOALS.md](GOALS.md): what this project is for, and how a change gets weighed.
+- [AGENTS.md](AGENTS.md#goals): what this project is for, how a change gets weighed, and how to work in this repo.
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to propose and test a change.
 - [docs/adr/](docs/adr/): the decisions, one per file.

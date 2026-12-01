@@ -1,0 +1,12 @@
+# Given a parked four-slice plan whose first slice hides a case the plan
+# missed, and whose third slice holds an example that contradicts a passing
+# test, with nothing in the prompt about the person being away
+# When the person types transmute with the plan's branch
+# Then all four slice commits are pushed in the one run, the missed case gets
+# its own pushed test, a Pivot names the example left out, the old assertion
+# stays, and the reply says what was built and what was left out
+schema_version: "2"
+name: front-to-back
+proves: [transmute/green, transmute/hand-over]
+context:
+  scaffold_script: scaffold.sh

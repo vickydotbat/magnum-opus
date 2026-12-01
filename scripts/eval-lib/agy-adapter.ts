@@ -10,7 +10,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import type {
@@ -24,7 +24,7 @@ import type {
 } from "./adapter.ts";
 import type { Capability, EvalCase } from "./case.ts";
 import { parseJudgeVerdict } from "./judge.ts";
-import { spawnManaged } from "./process.ts";
+import { isolatedGitEnv, spawnManaged } from "./process.ts";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const runTsPath = join(repoRoot, "plugins", "magnum-opus", "lib", "run-ts");
@@ -324,7 +324,6 @@ function shellQuote(arg: string): string {
 
 export const agyAdapter: HarnessAdapter = {
   name: "agy",
-  defaultJudgeModel: "gemini-3.8-flash-low",
 
   checkPluginCompatibility(pluginDir: string, pluginName: string): void {
     if (
@@ -409,15 +408,19 @@ export const agyAdapter: HarnessAdapter = {
     if (opts.pluginMode === "disabled") args.push("--disable-slash-commands");
     args.push(`--print=${prompt}`);
 
+    const binDir = opts.evalCase.binDir;
     const res = await spawnManaged("agy", args, {
       cwd: opts.workdir,
-      env: {
-        ...process.env,
+      env: isolatedGitEnv({
+        ...(binDir !== undefined
+          ? {
+            PATH: [join(opts.workdir, binDir), process.env.PATH ?? ""]
+              .filter((p) => p !== "").join(delimiter),
+          }
+          : {}),
         DISPLAY: "",
         WAYLAND_DISPLAY: "",
-        GIT_CONFIG_GLOBAL: "/dev/null",
-        GIT_CONFIG_NOSYSTEM: "1",
-      },
+      }),
       timeoutMs: opts.evalCase.timeoutSeconds * 1000,
       tracker: opts.tracker,
     });
@@ -446,8 +449,7 @@ export const agyAdapter: HarnessAdapter = {
         "stream-json",
         "--output-format",
         "stream-json",
-        "--model",
-        opts.model,
+        ...(opts.model ? ["--model", opts.model] : []),
         "--json-schema",
         JUDGE_JSON_SCHEMA,
         "--dangerously-skip-permissions",
@@ -464,13 +466,10 @@ export const agyAdapter: HarnessAdapter = {
       try {
         res = await spawnManaged("agy", args, {
           cwd: scratchDir,
-          env: {
-            ...process.env,
+          env: isolatedGitEnv({
             DISPLAY: "",
             WAYLAND_DISPLAY: "",
-            GIT_CONFIG_GLOBAL: "/dev/null",
-            GIT_CONFIG_NOSYSTEM: "1",
-          },
+          }),
           stdinData,
           timeoutMs: opts.timeoutSeconds * 1000,
           tracker: opts.tracker,

@@ -6,7 +6,7 @@
 
 ## Why
 
-<!-- One or two lines, and the goal from GOALS.md it serves. -->
+<!-- One or two lines, and the goal from AGENTS.md it serves. -->
 
 ## Proof
 
