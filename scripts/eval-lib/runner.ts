@@ -6,6 +6,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import type { HarnessAdapter, PluginMode } from "./adapter.ts";
 import { agyAdapter } from "./agy-adapter.ts";
+import { claudeAdapter } from "./claude-adapter.ts";
 import { discoverCases, type EvalCase, loadCase } from "./case.ts";
 import { gradeCaseRun, type GraderResult } from "./graders.ts";
 import {
@@ -209,12 +210,13 @@ function resolveJudge(
 
 function getAdapter(name: string): HarnessAdapter {
   if (name === "agy") return agyAdapter;
-  throw new Error(`unknown harness '${name}' (supported: agy)`);
+  if (name === "claude") return claudeAdapter;
+  throw new Error(`unknown harness '${name}' (supported: agy, claude)`);
 }
 
 function printUsage(): void {
   console.log(
-    "usage: scripts/eval [--plugin <name>] [--case <name>] [--tag <tag>] [--harness agy] [--model <slug>] [--runs <n>] [--judge harness|cmd] [--judge-model <slug>] [--judge-cmd <cmd>] [--judge-concurrency <n>] [--ablation plugin|none] [--results-dir <dir>] [--keep-temp]",
+    "usage: scripts/eval [--plugin <name>] [--case <name>] [--tag <tag>] [--harness agy|claude] [--model <slug>] [--runs <n>] [--judge harness|cmd] [--judge-model <slug>] [--judge-cmd <cmd>] [--judge-concurrency <n>] [--ablation plugin|none] [--results-dir <dir>] [--keep-temp]",
   );
 }
 
