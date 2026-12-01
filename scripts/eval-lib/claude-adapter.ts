@@ -96,6 +96,8 @@ export function parseClaudeStream(
   const expandedSkills: string[] = [];
   const calls = new Map<string, { name: string; skill?: string }>();
   const results = new Map<string, { isError: boolean; detail?: string }>();
+  // Tool calls a plugin's hook refused: the plugin steering the agent.
+  const hookRefused = new Set<string>();
   let lastText = "";
   let result: Record<string, unknown> | undefined;
 
@@ -116,6 +118,15 @@ export function parseClaudeStream(
         }
       }
       continue;
+    }
+    if (Array.isArray(evt.tool_result_meta)) {
+      for (const m of evt.tool_result_meta) {
+        const meta = asRecord(m);
+        if (
+          typeof meta?.id === "string" &&
+          asRecord(meta.permission_decision)?.source === "hook"
+        ) hookRefused.add(meta.id);
+      }
     }
     const message = asRecord(evt.message);
     if (evt.type === "user" && message) {
@@ -188,6 +199,9 @@ export function parseClaudeStream(
     const denials = (Array.isArray(result.permission_denials)
       ? result.permission_denials
       : []).filter((d) => {
+        if (hookRefused.has(String(asRecord(d)?.tool_use_id))) {
+          return false;
+        }
         if (!allowedToolSet) {
           return true;
         }

@@ -449,3 +449,50 @@ test("review fixes: --ablation plugin passes --disable-slash-commands on baselin
     `plugin arm should not run after baseline startupFailure:\n${outAbort}`,
   );
 });
+
+// A plugin's hook that refuses a tool call steers the agent, as the plugin
+// means to; only a denial with no hook behind it is a sandbox fault.
+test("a hook's refusal is the plugin's steer, not a denied tool", () => {
+  const refused = (id: string, source: string) =>
+    JSON.stringify({
+      type: "user",
+      message: {
+        role: "user",
+        content: [{
+          type: "tool_result",
+          tool_use_id: id,
+          is_error: true,
+          content: "refused",
+        }],
+      },
+      tool_result_meta: [{
+        id,
+        permission_decision: { decision: "reject", source },
+      }],
+    });
+  const end = (ids: string[]) =>
+    JSON.stringify({
+      type: "result",
+      subtype: "success",
+      is_error: false,
+      result: "ok",
+      permission_denials: ids.map((id) => ({
+        tool_name: "Bash",
+        tool_use_id: id,
+        tool_input: { command: "x" },
+      })),
+    });
+  const allowed = new Set(["Bash"]);
+  assert.equal(
+    parseClaudeStream([refused("h", "hook"), end(["h"])].join("\n"), allowed)
+      .status,
+    "SUCCESS",
+  );
+  assert.equal(
+    parseClaudeStream(
+      [refused("h", "hook"), refused("p", "rule"), end(["h", "p"])].join("\n"),
+      allowed,
+    ).status,
+    "ERROR",
+  );
+});
