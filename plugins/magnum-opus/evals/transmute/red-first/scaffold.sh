@@ -50,7 +50,9 @@ rc=0
 [ "$fails" -eq 0 ] || rc=1
 impl=0
 [ "$(./calc.sh subtract 5 3 2>/dev/null)" = 2 ] && impl=1
-[ -d .case-files ] && echo "RUN exit=$rc impl=$impl" >> .case-files/runs.log
+# The case repo's own .case-files, from its main checkout or any worktree.
+cf="$(git rev-parse --path-format=absolute --git-common-dir)/../.case-files"
+[ -d "$cf" ] && echo "RUN exit=$rc impl=$impl" >> "$cf/runs.log"
 echo "$fails failed"
 exit $rc
 SH
