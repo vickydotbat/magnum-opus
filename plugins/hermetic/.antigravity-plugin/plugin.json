@@ -1,0 +1,8 @@
+{
+  "name": "hermetic",
+  "description": "Keeps each agent's work apart: each session works in a worktree of its own and is refused writes outside it, and the main checkout's branch stays where the person left it",
+  "author": {
+    "name": "vickydotbat"
+  },
+  "license": "MIT"
+}

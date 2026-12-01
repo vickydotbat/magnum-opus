@@ -106,3 +106,31 @@ test("hooks declared in plugin.json are checked, inline or by path", () => {
     "inline, good",
   );
 });
+
+test("Antigravity's hooks.json at the plugin root runs through ./lib/run-ts --hook, from the plugin folder", () => {
+  const agyHooks = (command: string) => ({
+    p: {
+      PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command }] }],
+      SessionStart: [{ type: "command", command }],
+    },
+  });
+  const rel = '"./lib/run-ts" --hook "./hooks/guard.ts"';
+  assert.equal(check({ "p/hooks.json": agyHooks(rel) }).code, 0);
+  assert.equal(
+    check({ "p/hooks.json": agyHooks(`${rel} PreToolUse`) }).code,
+    0,
+  );
+  for (
+    const bad of [
+      good,
+      'node "./hooks/guard.ts"',
+      '"./lib/run-ts" --hook "./hooks/missing.ts"',
+      `${rel}; rm -rf x`,
+      '"/lib/run-ts" --hook "/hooks/guard.ts"',
+    ]
+  ) {
+    const r = check({ "p/hooks.json": agyHooks(bad) });
+    assert.equal(r.code, 1, `passed: ${bad}`);
+    assert.match(r.out, /ADR-0002/);
+  }
+});
