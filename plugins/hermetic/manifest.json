@@ -1,6 +1,6 @@
 {
   "name": "hermetic",
-  "description": "Keeps each agent's work apart: a new branch gets its own worktree, and the main checkout's branch stays where the person left it",
+  "description": "Keeps each agent's work apart: a new branch gets its own worktree, the main checkout's branch stays where the person left it, and a branch that lacks what landed on the default branch is not pushed",
   "author": {
     "name": "vickydotbat"
   },

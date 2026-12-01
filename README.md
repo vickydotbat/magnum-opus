@@ -94,7 +94,14 @@ A companion to the magnum-opus flow. The flow keeps each piece of work on its ow
 /plugin install hermetic --marketplace vickydotbat/magnum-opus
 ```
 
+Or in Antigravity:
+
+```text
+agy plugin install https://github.com/vickydotbat/magnum-opus/tree/main/plugins/hermetic
+```
+
 - **A branch is a worktree.** When an agent starts or switches a branch in the main checkout, hermetic makes a worktree under `.worktrees/<name>` instead, moves the agent into it, and tells it so. It adds `.worktrees/` to the repo's local exclude file, so the folder never shows in `git status`. The main checkout stays on the branch you left it on; only you switch it.
+- **A push waits for what landed.** When an agent pushes a branch that lacks the tip of origin's default branch, hermetic fetches that branch, for 8 seconds at most, and refuses the push. The refusal lists the commits that landed since the branch forked and the files both sides changed, then tells the agent how to rebase onto them: what landed owns the form, the branch owns its behaviour, with a backup branch and a push with `--force-with-lease`. A push to the default branch, to another remote, a delete or a dry run is not checked. Offline, the push runs and the agent is told it was not checked.
 - **Worktrees clean up after themselves.** When a session starts, hermetic removes each worktree under `.worktrees/` or `.claude/worktrees/` whose branch has landed in the default branch, a squash merge included. That covers the ones Claude Code's own worktree tool made, once the session that made one has ended. It keeps the branch, and keeps any worktree that holds uncommitted, untracked or ignored files, has no commit that changes a file, is locked, or was worked in within the last hour. It sweeps again, without fetching, each time it makes a new worktree.
 
 With Claude Code's sandbox on, the agent's shell cannot make a worktree, so hermetic stops the command, changes nothing, and tells the agent to make one with Claude Code's own worktree tool and run the branch command again inside it. This part needs no Nix. Later, hermetic will run each piece of work in a sealed box that holds only what the project declares and lets nothing private out. That part will need Nix, and it will be how this repo proves a change works everywhere.

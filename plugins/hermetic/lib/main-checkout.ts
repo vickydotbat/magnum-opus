@@ -35,17 +35,17 @@ export const quote = (s: string) =>
 
 // A shell word, flagged when the shell would expand any part of it, with
 // where it starts in the source.
-type Word = { text: string; expands: boolean; at: number };
+export type Word = { text: string; expands: boolean; at: number };
 // One simple command: its words, the separator after it, and where it ends
 // in the source, so a rewrite can keep the rest of the command as written.
-type Segment = { words: Word[]; sepAfter: string; end: number };
+export type Segment = { words: Word[]; sepAfter: string; end: number };
 
 const SEPS = ["&&", "||", ";;", "|&", ";", "|", "&", "\n", "(", ")"];
 
 // Splits a command into simple commands. Heredoc bodies are skipped, and a
 // backslash before a newline joins the lines, as the shell does. Null when
 // a quote is left open.
-function segments(src: string): Segment[] | null {
+export function segments(src: string): Segment[] | null {
   const out: Segment[] = [];
   let words: Word[] = [];
   let end = 0;
@@ -318,7 +318,7 @@ function readArgs(
 }
 
 // Words that run the command after them: env, time, timeout and the like.
-function skipWrappers(words: Word[]): number {
+export function skipWrappers(words: Word[]): number {
   let i = 0;
   for (;;) {
     while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]?.text ?? "")) i++;
@@ -349,14 +349,18 @@ function skipWrappers(words: Word[]): number {
 
 // The folder git runs in for one segment, and the switch or checkout it asks
 // for, or null when the segment is not one.
-type GitCall = {
+export type GitCall = {
   dir: string;
-  sub: "switch" | "checkout";
+  sub: string;
   args: Word[];
   raw: boolean;
 };
 
-function gitCall(words: Word[], dir: string): GitCall | null {
+export function gitCall(
+  words: Word[],
+  dir: string,
+  subs = ["switch", "checkout"],
+): GitCall | null {
   let i = skipWrappers(words);
   if (basename(words[i]?.text ?? "") !== "git") return null;
   i++;
@@ -378,7 +382,7 @@ function gitCall(words: Word[], dir: string): GitCall | null {
     else break;
   }
   const sub = words[i]?.text;
-  if (sub !== "switch" && sub !== "checkout") return null;
+  if (!sub || !subs.includes(sub)) return null;
   return { dir, sub, args: words.slice(i + 1), raw };
 }
 
@@ -429,8 +433,8 @@ const steer = (top: string, why: string) =>
   `Each branch gets its own worktree: in ${top}, run git worktree add -b <name> ${FOLDER}/<name> <start> for a new branch, ` +
   `or git worktree add ${FOLDER}/<name> <name> for one that exists, then cd into ${FOLDER}/<name> and work there.`;
 
-const SHELLS = ["sh", "bash", "dash", "zsh"];
-const KEYWORDS = [
+export const SHELLS = ["sh", "bash", "dash", "zsh"];
+export const KEYWORDS = [
   "{",
   "}",
   "if",
@@ -443,7 +447,7 @@ const KEYWORDS = [
   "!",
 ];
 // Separators after which the next command runs in the same shell, in order.
-const CHAIN = ["", "&&", "||", ";", "\n"];
+export const CHAIN = ["", "&&", "||", ";", "\n"];
 
 const looksLikeSwitch = (s: string) =>
   /(^|[\s;&|(`]|\$\()(\S*\/)?git(\s+\S+)*\s+(checkout|switch)(\s|$)/.test(s);
@@ -497,7 +501,11 @@ export function decide(
     if (!call) continue;
     const top = mainCheckout(call.dir);
     if (!top) continue;
-    const ask = readArgs(call.sub, call.args, call.dir);
+    const ask = readArgs(
+      call.sub as "switch" | "checkout",
+      call.args,
+      call.dir,
+    );
     if (ask.kind === "none") continue;
     if (call.raw) {
       return {

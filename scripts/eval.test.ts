@@ -1812,12 +1812,24 @@ test("Example 5: agy-deny-hook enforces disallowed_capabilities and passes red-t
   assert.deepEqual(readdirSync(runTmp), []);
 });
 
-test("Example 6: --plugin hermetic refuses Claude-only hooks/hooks.json with zero temp folders", () => {
+test("Example 6: --plugin refuses a plugin with Claude-only hooks/hooks.json, with zero temp folders", () => {
   const runTmp = makeTempDir("mo-hermetic.");
   const logFile = join(makeTempDir("mo-hermetic-log."), "agy.log");
-  const r = runEval(["--plugin", "hermetic"], {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "claudeonly", "grp", "one", {
+    caseYaml: 'schema_version: "2"\nname: one\n',
+    promptMd: "---\nmax_turns: 5\ntimeout_seconds: 60\n---\n\nDo it.\n",
+    graders: {},
+  });
+  mkdirSync(join(pluginsRoot, "claudeonly", "hooks"), { recursive: true });
+  writeFileSync(
+    join(pluginsRoot, "claudeonly", "hooks", "hooks.json"),
+    JSON.stringify({ hooks: {} }) + "\n",
+  );
+  const r = runEval(["--plugin", "claudeonly"], {
     TMPDIR: runTmp,
     FAKE_AGY_LOG: logFile,
+    MO_EVAL_PLUGINS_DIR: pluginsRoot,
   });
   assert.equal(r.code, 2, r.out);
   assert.match(r.stderr, /hooks\/hooks\.json/i, r.out);

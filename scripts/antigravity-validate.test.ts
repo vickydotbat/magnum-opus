@@ -153,6 +153,29 @@ test("fails closed when agy prints invalid JSON", () => {
   }
 });
 
+test("hooks/hooks.json, which only Claude Code reads, may go unloaded beside a root hooks.json, and fails without one", () => {
+  const warn = JSON.stringify({
+    findings: [{
+      severity: "warning",
+      file: "hooks/hooks.json",
+      message:
+        "never loaded: plugin hooks are read only from hooks.json at the plugin root",
+    }],
+  });
+  const f = makeBox(`#!/bin/sh\necho '${warn}'\n`);
+  try {
+    const env = { ...process.env, PATH: `${f.bin}:${process.env.PATH ?? ""}` };
+    const without = runWith([f.plugins], env);
+    assert.equal(without.code, 1, without.out);
+    assert.match(without.out, /never loaded/);
+    writeFileSync(join(f.plugins, "demo", "hooks.json"), "{}\n");
+    const beside = runWith([f.plugins], env);
+    assert.equal(beside.code, 0, beside.out);
+  } finally {
+    f.cleanup();
+  }
+});
+
 const hasRealAgy = which("agy") !== undefined;
 
 test(
