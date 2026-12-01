@@ -32,6 +32,9 @@ export type HarnessRunOptions = {
   evalCase: EvalCase;
   pluginMode: PluginMode;
   model?: string;
+  // Every plugin folder to load beside pluginDir's, when a run loads several;
+  // then a plugin loaded from anywhere else fails the run.
+  pluginDirs?: string[];
   tracker: ProcessTracker;
 };
 

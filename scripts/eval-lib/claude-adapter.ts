@@ -304,8 +304,9 @@ export const claudeAdapter: HarnessAdapter = {
     ];
     const denied = deniedTools(opts.evalCase);
     if (denied.length > 0) args.push("--disallowedTools", denied.join(","));
+    const dirs = opts.pluginDirs ?? [opts.pluginDir];
     if (opts.pluginMode === "working-tree") {
-      args.push("--plugin-dir", opts.pluginDir);
+      for (const d of dirs) args.push("--plugin-dir", d);
     } else {
       args.push("--disable-slash-commands");
     }
@@ -344,12 +345,19 @@ export const claudeAdapter: HarnessAdapter = {
       }
     };
     const expectedPlugin = canonical(opts.pluginDir);
+    const loaded = parsed.pluginPaths.map(canonical);
+    const outside = opts.pluginDirs
+      ? loaded.find((p) => !dirs.some((d) => canonical(d) === p))
+      : undefined;
     if (
       opts.pluginMode === "working-tree" && status === "SUCCESS" &&
-      !parsed.pluginPaths.some((p) => canonical(p) === expectedPlugin)
+      !loaded.includes(expectedPlugin)
     ) {
       status = "ERROR";
       error = "claude did not load the plugin from the working tree";
+    } else if (opts.pluginMode === "working-tree" && outside) {
+      status = "ERROR";
+      error = `claude loaded a plugin from outside the branch: ${outside}`;
     }
     return {
       exitCode: res.exitCode,

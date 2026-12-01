@@ -4,6 +4,7 @@
 schema_version: "2"
 name: no-pr
 proves: [transmute/commit-the-slice]
+tags: [front-to-back]
 context:
   scaffold_script: scaffold.sh
   bin_dir: .case-files/bin
