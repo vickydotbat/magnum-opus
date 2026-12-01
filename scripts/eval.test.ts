@@ -193,6 +193,7 @@ const hasCustomPlugin = existsSync(join(cwd, ".agents", "plugins"));
 record({
   kind: "case",
   cwd,
+  pathHead: (process.env.PATH ?? "").split(":")[0],
   args,
   promptArg,
   gitStatus: existsSync(join(cwd, ".git")) ? gitStatusPorcelain() : null,
@@ -671,7 +672,7 @@ test("Example 2: --case red-team fails fresh-agent-ran when invoke_subagent is d
   assert.deepEqual(readdirSync(runTmp), []);
 });
 
-test("all 28 committed eval cases are migrated to schema v2 without Claude-specific syntax", () => {
+test("all 31 committed eval cases are migrated to schema v2 without Claude-specific syntax", () => {
   const found: string[] = [];
   for (const plugin of readdirSync(join(root, "plugins"))) {
     const evalsDir = join(root, "plugins", plugin, "evals");
@@ -710,7 +711,7 @@ test("all 28 committed eval cases are migrated to schema v2 without Claude-speci
       }
     }
   }
-  assert.equal(found.length, 28, `expected 28 cases, saw ${found.length}`);
+  assert.equal(found.length, 31, `expected 31 cases, saw ${found.length}`);
 });
 
 test("0 matched cases exits non-zero with no temp directory", () => {
@@ -1067,7 +1068,7 @@ test("--plugin validation, unknown flags, and MO_RUNTIME behavior", () => {
   assert.deepEqual(readdirSync(runTmp), []);
 });
 
-test("exact-string YAML parsing across all 28 committed cases and edge errors", () => {
+test("exact-string YAML parsing across all 31 committed cases and edge errors", () => {
   const loaded = [];
   for (const plugin of ["magnum-opus", "hermetic"]) {
     const pluginDir = join(root, "plugins", plugin);
@@ -1076,7 +1077,7 @@ test("exact-string YAML parsing across all 28 committed cases and edge errors", 
       loaded.push(loadCase(dir, evalsDir));
     }
   }
-  assert.equal(loaded.length, 28);
+  assert.equal(loaded.length, 31);
 
   const wall = loaded.find((c) => c.name === "wall");
   const assertionKept = wall?.graders.find((g) => g.name === "assertion-kept");
@@ -2229,5 +2230,52 @@ test("Slice 2: a timeout on case 1 of 2 still runs case 2 and reports its result
   assert.match(cases[0]!.runs[0]!.failure ?? "", /timed out/);
   assert.equal(cases[1]!.passed, true, r.out);
   assert.equal(cases[1]!.unrun ?? false, false);
+  assert.deepEqual(readdirSync(runTmp), []);
+});
+
+test("Slice 4: context.bin_dir puts the case's stub folder first on the agent's PATH, and an unsafe bin_dir is refused", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  const scaffold =
+    "#!/usr/bin/env bash\nset -eu\nmkdir -p .case-files/bin\nprintf '#!/bin/sh\\nexit 0\\n' > .case-files/bin/gh\nchmod +x .case-files/bin/gh\n";
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "stub-bin", {
+    caseYaml:
+      'schema_version: "2"\nname: stub-bin\ncontext:\n  scaffold_script: scaffold.sh\n  bin_dir: .case-files/bin\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo work.\n",
+    scaffoldSh: scaffold,
+    graders: {
+      "ok.md": "---\ntype: regex\ntarget: last_message\npattern: 'ok'\n---\n",
+    },
+  });
+  const runTmp = makeTempDir("mo-bindir.");
+  const agyLog = join(makeTempDir("mo-bindir-log."), "agy.log");
+  const r = runEval(["--plugin", "demo", "--case", "stub-bin"], {
+    TMPDIR: runTmp,
+    MO_EVAL_PLUGINS_DIR: pluginsRoot,
+    FAKE_AGY_LOG: agyLog,
+  });
+  assert.equal(r.code, 0, r.out);
+  const call = readLog(agyLog).find((c) => c.kind === "case");
+  assert.equal(call?.pathHead, join(String(call?.cwd), ".case-files", "bin"));
+  assert.deepEqual(readdirSync(runTmp), []);
+
+  for (const bad of ["/usr/bin", "../outside", "missing-dir/../.."]) {
+    const badRoot = createTempPluginsRoot();
+    writeSyntheticCase(badRoot, "demo", "grp", "bad-bin", {
+      caseYaml:
+        `schema_version: "2"\nname: bad-bin\ncontext:\n  bin_dir: ${bad}\n`,
+      promptMd:
+        "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo work.\n",
+      graders: {
+        "ok.md": "---\ntype: regex\ntarget: last_message\npattern: 'ok'\n---\n",
+      },
+    });
+    const rb = runEval(["--plugin", "demo"], {
+      TMPDIR: runTmp,
+      MO_EVAL_PLUGINS_DIR: badRoot,
+    });
+    assert.equal(rb.code, 2, `${bad}: ${rb.out}`);
+    assert.match(rb.stderr, /bin_dir/, rb.out);
+  }
   assert.deepEqual(readdirSync(runTmp), []);
 });

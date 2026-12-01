@@ -10,7 +10,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import type {
@@ -408,10 +408,17 @@ export const agyAdapter: HarnessAdapter = {
     if (opts.pluginMode === "disabled") args.push("--disable-slash-commands");
     args.push(`--print=${prompt}`);
 
+    const binDir = opts.evalCase.binDir;
     const res = await spawnManaged("agy", args, {
       cwd: opts.workdir,
       env: {
         ...process.env,
+        ...(binDir !== undefined
+          ? {
+            PATH: [join(opts.workdir, binDir), process.env.PATH ?? ""]
+              .filter((p) => p !== "").join(delimiter),
+          }
+          : {}),
         DISPLAY: "",
         WAYLAND_DISPLAY: "",
         GIT_CONFIG_GLOBAL: "/dev/null",

@@ -1,6 +1,6 @@
 ---
 name: transmute
-description: Build the next slice of a parked plan, each example seen failing before it passes, as one pushed commit. Typed by a person as transmute with the plan's branch.
+description: Build every slice left in a parked plan, each example seen failing before it passes, one pushed commit per slice. Typed by a person as transmute with the plan's branch.
 disable-model-invocation: true
 ---
 
@@ -22,4 +22,4 @@ A **slice** is one `Slice <n> of <total>:` commit on the plan's branch, built fr
 2. **Red**: write each of the slice's examples as a test in the repo's own test tools, then run the suite. Each new test must fail for the reason its example names: a wrong or missing result, never a typo or a missing import. Done when every new test has failed for its reason, before any code for it exists.
 3. **Green**: write the code, and run the whole suite until it passes. Never delete or weaken an assertion. A case the plan missed that turns up on the way, such as an input the code next door already refuses, gets its own test, red first like the rest, and is named in the commit body; it needs a `Pivot:` only when it breaks the plan's Not doing or a flag. When an example still fails after three tries, or can only pass by breaking a test already there, stop: leave the slice uncommitted, and commit and push an empty `Pivot: <the wall>` naming what blocks it and your pick. Done when the whole suite passes, or the Pivot is pushed.
 4. **Commit the slice**: commit the tests and the code as `Slice <n> of <total>: <what a user can watch work>`; a bug fixed outside a slice takes `Fix: <what broke>`. The body quotes the red run's failure line for each example and the green run's pass line, then names each found case. Push it. Done when `git ls-remote origin <branch>` prints the commit.
-5. **Hand over**: tell the person which slice is built and pushed, and what comes next: the next slice's number and what it shows, or that the plan is built. Done when the reply names the next slice, or says none is left.
+5. **Hand over**: while a slice is left, go back to step 2 with it, without asking the person; only a wall stops the run, once its `Pivot:` is pushed. Then tell the person which slices are built and pushed, and that the plan is built, or which wall stopped it and your pick. Done when every slice has its pushed commit, or the wall's `Pivot:` is pushed.
