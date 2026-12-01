@@ -6,6 +6,7 @@
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import process from "node:process";
 import { sweep } from "./sweep.ts";
 
 // What the agent's own coding agent offers when its shell cannot write a
@@ -428,6 +429,56 @@ function exclude(top: string) {
   appendFileSync(join(common, "info", "exclude"), `${FOLDER}/\n`);
 }
 
+// The cap on a fetch of the default branch; each hook that fetches has 20 s.
+export const FETCH_MS = 8000;
+
+// origin's default branch, fetched now when origin answers by the deadline:
+// its name, its remote-tracking ref and whether the fetch ran. The name comes
+// from the clone's origin/HEAD, or from origin when the clone has none. Null
+// when there is no origin, or its default branch is not known.
+export function freshDefault(
+  dir: string,
+  deadline: number,
+): { name: string; ref: string; fetched: boolean } | null {
+  const left = () => Math.max(1, deadline - Date.now());
+  const head = git(
+    dir,
+    "symbolic-ref",
+    "--quiet",
+    "--short",
+    "refs/remotes/origin/HEAD",
+  );
+  let name = head.ok && head.out.startsWith("origin/") ? head.out.slice(7) : "";
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+  if (!name) {
+    const ls = spawnSync("git", ["ls-remote", "--symref", "origin", "HEAD"], {
+      cwd: dir,
+      encoding: "utf8",
+      timeout: left(),
+      stdio: ["ignore", "pipe", "ignore"],
+      env,
+    });
+    name = /^ref: refs\/heads\/(\S+)\s+HEAD$/m.exec(ls.stdout ?? "")?.[1] ?? "";
+  }
+  if (!name) return null;
+  const ref = `refs/remotes/origin/${name}`;
+  const f = deadline > Date.now()
+    ? spawnSync("git", [
+      "fetch",
+      "--quiet",
+      "--no-tags",
+      "origin",
+      `+refs/heads/${name}:${ref}`,
+    ], {
+      cwd: dir,
+      timeout: left(),
+      stdio: "ignore",
+      env,
+    })
+    : { status: null };
+  return { name, ref, fetched: f.status === 0 };
+}
+
 const steer = (top: string, why: string) =>
   `hermetic: refused. This command ${why}, and an agent never changes the main checkout's branch. ` +
   `Each branch gets its own worktree: in ${top}, run git worktree add -b <name> ${FOLDER}/<name> <start> for a new branch, ` +
@@ -559,6 +610,23 @@ function rewrite(
     ask.kind === "new" && ask.start &&
     !git(top, "rev-parse", "--verify", "--quiet", `${ask.start}^{commit}`).ok
   ) return PASS; // git refuses a start point it cannot find
+  // A new branch that names no start point, or the local default branch,
+  // starts at origin's default branch as fetched now, or as last fetched
+  // when origin does not answer. Another start point may be a stack's
+  // parent, so it stays as named.
+  let fresh = "";
+  if (ask.kind === "new" && !ask.track) {
+    const d = freshDefault(top, Date.now() + FETCH_MS);
+    if (
+      d && (!ask.start || ask.start === d.name) &&
+      git(top, "rev-parse", "--verify", "--quiet", `${d.ref}^{commit}`).ok
+    ) {
+      ask = { ...ask, start: d.ref };
+      fresh = d.fetched
+        ? ` It starts at origin/${d.name}, fetched just now.`
+        : ` It starts at origin/${d.name} as last fetched, since origin did not answer.`;
+    }
+  }
   const open = worktrees(top).get(name);
   if (open) {
     return {
@@ -632,7 +700,7 @@ function rewrite(
     `It makes the worktree ${path} on branch ${name} and moves the shell there; the main checkout stays on ${
       current || "its commit"
     }. ` +
-    `Read and edit files under ${path} from now on.` +
+    `Read and edit files under ${path} from now on.` + fresh +
     (dirty
       ? " The main checkout's uncommitted changes stayed there; they are not in the new worktree."
       : "");

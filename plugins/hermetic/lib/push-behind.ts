@@ -11,6 +11,8 @@ import { basename, resolve } from "node:path";
 import process from "node:process";
 import {
   CHAIN,
+  FETCH_MS,
+  freshDefault,
   gitCall,
   KEYWORDS,
   segments,
@@ -26,8 +28,6 @@ export type Verdict =
 
 const PASS: Verdict = { kind: "pass" };
 const REMOTE = "origin";
-// The fetch's cap; the hooks that call this have 20 s.
-export const FETCH_MS = 8000;
 
 function git(cwd: string, args: string[], timeout = 5000) {
   const r = spawnSync("git", ["--no-optional-locks", ...args], {
@@ -176,27 +176,6 @@ function pushes(
   return out;
 }
 
-// The default branch's name on origin, as the clone knows it, or as origin
-// says when the clone does not.
-function defaultBranch(dir: string, deadline: number): string | null {
-  const head = git(dir, [
-    "symbolic-ref",
-    "--quiet",
-    "--short",
-    `refs/remotes/${REMOTE}/HEAD`,
-  ]);
-  if (head.ok && head.out.startsWith(REMOTE + "/")) {
-    return head.out.slice(REMOTE.length + 1);
-  }
-  const ls = git(
-    dir,
-    ["ls-remote", "--symref", REMOTE, "HEAD"],
-    Math.max(1, deadline - Date.now()),
-  );
-  const m = /^ref: refs\/heads\/(\S+)\s+HEAD$/m.exec(ls.out);
-  return m?.[1] ?? null;
-}
-
 const LIST = 20;
 
 export function decide(
@@ -206,7 +185,7 @@ export function decide(
 ): Verdict {
   if (!/\bpush\b/.test(command)) return PASS;
   const deadline = Date.now() + (options.fetchMs ?? FETCH_MS);
-  const fetched = new Set<string>();
+  const fetched = new Map<string, { name: string; ref: string }>();
   for (const p of pushes(command, cwd)) {
     if (!existsSync(p.dir)) continue;
     const list = sends(p.args, p.dir);
@@ -216,35 +195,18 @@ export function decide(
       message:
         `hermetic: this push was not checked against ${REMOTE}'s default branch, because ${why}. It runs as written.`,
     });
-    const main = defaultBranch(p.dir, deadline);
-    if (!main) return notChecked(`${REMOTE} could not be reached`);
-    const tracking = `refs/remotes/${REMOTE}/${main}`;
-    const key = p.dir + "\0" + main;
-    if (!fetched.has(key)) {
-      const left = deadline - Date.now();
-      const f = left > 0
-        ? spawnSync(
-          "git",
-          [
-            "fetch",
-            "--quiet",
-            "--no-tags",
-            REMOTE,
-            `+refs/heads/${main}:${tracking}`,
-          ],
-          {
-            cwd: p.dir,
-            timeout: left,
-            stdio: "ignore",
-            env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
-          },
-        )
-        : { status: null };
-      if (f.status !== 0) {
+    let d = fetched.get(p.dir);
+    if (!d) {
+      const f = freshDefault(p.dir, deadline);
+      if (!f) return notChecked(`${REMOTE} could not be reached`);
+      if (!f.fetched) {
         return notChecked(`${REMOTE} could not be reached in time`);
       }
-      fetched.add(key);
+      d = f;
+      fetched.set(p.dir, d);
     }
+    const main = d.name;
+    const tracking = d.ref;
     const tip = git(p.dir, ["rev-parse", "--verify", "--quiet", tracking]).out;
     if (!tip) return notChecked(`${REMOTE} has no ${main}`);
     for (const s of list) {

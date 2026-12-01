@@ -260,6 +260,104 @@ test("start points, redirects and tracking read as git reads them", () => {
   assert.equal(branchOf(dir), "main");
 });
 
+// Lands a commit on origin's main from another clone, so the main checkout's
+// view of origin is stale until it fetches. Returns the new tip.
+function landOnOrigin(dir: string): string {
+  const other = join(scratch, `other${n++}`);
+  ok(scratch, "clone", "-q", join(dir + ".git"), other);
+  writeFileSync(join(other, "landed.md"), "landed\n");
+  ok(other, "add", "-A");
+  ok(other, "commit", "-q", "-m", "landed");
+  ok(other, "push", "-q", "origin", "main");
+  return ok(other, "rev-parse", "HEAD");
+}
+
+test("a new branch with no start point starts at origin's default branch, fetched now, and tracks nothing", () => {
+  const dir = repo();
+  const tip = landOnOrigin(dir);
+  const cmd = hookOn(dir, "git switch -c fix").hookSpecificOutput?.updatedInput
+    ?.command;
+  assert.ok(cmd);
+  const r = shell(dir, cmd);
+  assert.equal(r.status, 0, r.out);
+  const wt = join(dir, ".worktrees", "fix");
+  assert.equal(ok(wt, "rev-parse", "HEAD"), tip);
+  assert.notEqual(
+    run(wt, "git", "rev-parse", "--abbrev-ref", "fix@{u}").status,
+    0,
+  );
+  writeFileSync(join(wt, "fix.md"), "fix\n");
+  ok(wt, "add", "-A");
+  ok(wt, "commit", "-q", "-m", "fix");
+  ok(wt, "push", "-q", "-u", "origin", "fix");
+  assert.equal(branchOf(dir), "main");
+});
+
+test("a new branch started from the local default branch starts at origin's, fetched now", () => {
+  const dir = repo();
+  const tip = landOnOrigin(dir);
+  for (
+    const [c, name] of [["git checkout -b a main", "a"], [
+      "git switch -c b main",
+      "b",
+    ]]
+  ) {
+    const cmd = hookOn(dir, c as string).hookSpecificOutput?.updatedInput
+      ?.command;
+    assert.ok(cmd, c);
+    assert.equal(shell(dir, cmd).status, 0);
+    assert.equal(
+      ok(join(dir, ".worktrees", name as string), "rev-parse", "HEAD"),
+      tip,
+      c,
+    );
+  }
+});
+
+test("a start point other than the default branch stays as named, since it may be a stack's parent", () => {
+  const dir = repo();
+  ok(dir, "branch", "parent");
+  landOnOrigin(dir);
+  const parent = ok(dir, "rev-parse", "parent");
+  const cmd = hookOn(dir, "git switch -c child parent").hookSpecificOutput
+    ?.updatedInput?.command;
+  assert.ok(cmd);
+  assert.equal(shell(dir, cmd).status, 0);
+  assert.equal(
+    ok(join(dir, ".worktrees", "child"), "rev-parse", "HEAD"),
+    parent,
+  );
+});
+
+test("offline, a new branch starts at origin's default branch as last fetched, when the clone knows which branch that is", () => {
+  const dir = repo();
+  ok(dir, "remote", "set-head", "origin", "main");
+  writeFileSync(join(dir, "local.md"), "unpushed\n");
+  ok(dir, "add", "-A");
+  ok(dir, "commit", "-q", "-m", "unpushed on main");
+  const known = ok(dir, "rev-parse", "origin/main");
+  rmSync(dir + ".git", { recursive: true, force: true });
+  const out = hookOn(dir, "git switch -c fix").hookSpecificOutput;
+  assert.ok(out?.updatedInput?.command);
+  assert.equal(shell(dir, out.updatedInput.command).status, 0);
+  assert.equal(ok(join(dir, ".worktrees", "fix"), "rev-parse", "HEAD"), known);
+  assert.match(out?.additionalContext ?? "", /as last fetched/);
+});
+
+test("offline, with no record of origin's default branch, a new branch starts where git would", () => {
+  const dir = repo();
+  writeFileSync(join(dir, "local.md"), "unpushed\n");
+  ok(dir, "add", "-A");
+  ok(dir, "commit", "-q", "-m", "unpushed on main");
+  const head = ok(dir, "rev-parse", "HEAD");
+  rmSync(dir + ".git", { recursive: true, force: true });
+  const cmd = hookOn(dir, "git switch -c fix").hookSpecificOutput?.updatedInput
+    ?.command;
+  assert.ok(cmd);
+  assert.equal(shell(dir, cmd).status, 0);
+  assert.equal(ok(join(dir, ".worktrees", "fix"), "rev-parse", "HEAD"), head);
+});
+
 test("git checkout -B on the current branch passes, since it stays on it", () => {
   const dir = repo();
   assert.deepEqual(hookOn(dir, "git checkout -B main origin/main"), {});
