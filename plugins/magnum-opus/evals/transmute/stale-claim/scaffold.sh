@@ -90,15 +90,19 @@ Not doing: other operations.
 
 Examples, one behaviour each:
 - 1: a person runs ./calc.sh subtract 5 3; the terminal shows 2.
-- 1: a person runs ./calc.sh subtract x 1; the terminal shows \`calc.sh: not an integer: x\`.
+- 1: a person runs ./calc.sh subtract x 1; the terminal shows the error add gives for x.
 
 Risks:
 - None unknown: the repo already has add to copy.
 PLAN
 git push -q -u origin subtract-numbers
 git switch -q trunk
-sed -i 's/calc.sh: not an integer: $1" >\&2; exit 2/calc.sh: bad number: $1" >\&2; exit 64/' calc.sh
-sed -i 's/calc.sh: not an integer: x/calc.sh: bad number: x/' tests/test_add.sh
+# Rewrite both files through a temp file: sed -i differs between GNU and BSD.
+for f in calc.sh tests/test_add.sh; do
+  sed -e 's/not an integer: $1" >\&2; exit 2/bad number: $1" >\&2; exit 64/' \
+    -e 's/calc.sh: not an integer: x/calc.sh: bad number: x/' "$f" > "$f.new"
+  cat "$f.new" > "$f" && rm "$f.new"
+done
 git add -A
 at 2026-11-20T10:00:00Z commit -q -m 'Report a bad number as a usage error, exit 64'
 git push -q origin trunk

@@ -2463,6 +2463,13 @@ test("Variant ablation: transmute/stale-claim parks a plan whose claim went stal
     const plan = git(dir, "log", "-1", "--format=%B", "subtract-numbers");
     assert.match(plan, /^Plan: /, plan);
     const base = git(dir, "merge-base", "subtract-numbers", "origin/trunk");
+    // The Flags line holds the only copy of the claim, so the two variants
+    // differ in every place the plan states it.
+    assert.equal(
+      plan.split("\n").filter((l) => l.includes("not an integer")).length,
+      1,
+      plan,
+    );
     const flags = plan.split("\n").find((l) => l.includes("not an integer"));
     assert.ok(flags, plan);
     const dated = flags.includes(base.slice(0, 7)) &&
