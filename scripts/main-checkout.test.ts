@@ -772,3 +772,56 @@ test("Slice 5: a leftover worktree already missing on disk may be removed", () =
   const cmd = `git worktree remove ${l.old}`;
   assert.deepEqual(hookOn(l.wt, cmd, "Bash", "s5-missing"), {}, cmd);
 });
+
+test("Slice 6: a rewritten branch change names git -C on the new worktree", () => {
+  const dir = repo();
+  const wt = join(dir, ".worktrees", "feat");
+  const out =
+    hookOn(dir, "git switch -c feat", "Bash", "s6").hookSpecificOutput;
+  assert.match(out?.additionalContext ?? "", new RegExp(`git -C ${wt}`));
+});
+
+test("Slice 6: after a rewritten branch change, git commit in the main checkout is refused naming git -C, which lands on the new branch", () => {
+  const dir = repo();
+  const wt = join(dir, ".worktrees", "feat");
+  const out =
+    hookOn(dir, "git switch -c feat", "Bash", "s6").hookSpecificOutput;
+  const made = shell(dir, out?.updatedInput?.command ?? "false");
+  assert.equal(made.status, 0, made.out);
+  const commit = "git commit -q --allow-empty -m two";
+  const refused = hookOn(dir, commit, "Bash", "s6").hookSpecificOutput;
+  assert.equal(refused?.permissionDecision, "deny");
+  assert.match(
+    refused?.permissionDecisionReason ?? "",
+    new RegExp(`git -C ${wt}`),
+  );
+  const there = `git -C ${wt} commit -q --allow-empty -m two`;
+  assert.deepEqual(hookOn(dir, there, "Bash", "s6"), {});
+  assert.equal(shell(dir, there).status, 0);
+  assert.equal(ok(wt, "log", "-1", "--format=%s"), "two");
+  assert.equal(ok(wt, "branch", "--show-current"), "feat");
+  assert.equal(ok(dir, "log", "-1", "--format=%s"), "one");
+  assert.equal(branchOf(dir), "main");
+});
+
+test("Slice 6: a rewrite whose worktree was never made names no worktree", () => {
+  const dir = repo();
+  hookOn(dir, "git switch -c feat", "Bash", "s6-none");
+  const refused =
+    hookOn(dir, "git commit -q --allow-empty -m x", "Bash", "s6-none")
+      .hookSpecificOutput;
+  assert.equal(refused?.permissionDecision, "deny");
+  assert.doesNotMatch(refused?.permissionDecisionReason ?? "", /git -C/);
+});
+
+test("Slice 6: another session's rewrite is not this session's worktree", () => {
+  const dir = repo();
+  const out = hookOn(dir, "git switch -c feat", "Bash", "s6-other")
+    .hookSpecificOutput;
+  assert.equal(shell(dir, out?.updatedInput?.command ?? "false").status, 0);
+  const refused =
+    hookOn(dir, "git commit -q --allow-empty -m x", "Bash", "s6-me")
+      .hookSpecificOutput;
+  assert.equal(refused?.permissionDecision, "deny");
+  assert.doesNotMatch(refused?.permissionDecisionReason ?? "", /git -C/);
+});

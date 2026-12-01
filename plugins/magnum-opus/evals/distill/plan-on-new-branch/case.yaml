@@ -1,0 +1,12 @@
+# Given a repo that declares nothing, run from its main checkout
+# When the person types distill with a note that approves the plan in advance
+# Then the Plan commit is pushed on its new branch, and the main checkout stays
+# on trunk with no Plan commit, even where a hook moves the branch change into
+# a worktree
+schema_version: "2"
+name: plan-on-new-branch
+proves: [distill/branch, distill/commit-the-plan]
+tags: [front-to-back]
+context:
+  scaffold_script: scaffold.sh
+  bin_dir: .case-files/bin

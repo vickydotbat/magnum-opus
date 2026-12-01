@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
-import { type Holder, holderOf } from "./lease.ts";
+import { type Holder, holderOf, noteMade } from "./lease.ts";
 import { guard, unlockCommand } from "./write-guard.ts";
 import { sweep } from "./sweep.ts";
 import { guardOff, KEY, optOutMessage } from "./opt-out.ts";
@@ -1453,12 +1453,15 @@ function rewrite(
     `cd ${quote(path)}`,
   ].join(" && ");
   const dirty = git(top, "status", "--porcelain").out !== "";
+  if (options.who) noteMade(options.who.session, path);
   const message =
     `hermetic: an agent never changes the main checkout's branch, so this command was rewritten. ` +
     `It makes the worktree ${path} on branch ${name} and moves the shell there; the main checkout stays on ${
       current || "its commit"
     }. ` +
-    `Read and edit files under ${path} from now on.` + fresh +
+    `Read and edit files under ${path} from now on, and run git there or as git -C ${
+      quote(path)
+    } <command>; a command in the main checkout is refused.` + fresh +
     (dirty
       ? " The main checkout's uncommitted changes stayed there; they are not in the new worktree."
       : "");

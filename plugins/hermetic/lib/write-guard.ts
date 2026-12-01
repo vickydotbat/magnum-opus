@@ -28,6 +28,7 @@ import {
   heartbeat,
   type Holder,
   holderOf,
+  lastMade,
   type Lease,
 } from "./lease.ts";
 
@@ -174,6 +175,12 @@ const mainMessage = (top: string) =>
   `hermetic: refused. This lands in the main checkout, ${top}, and an agent works only in a worktree. ` +
   `In ${top}, run git worktree add -b <name> .worktrees/<name> for a new branch, then work in .worktrees/<name>.`;
 
+const thereMessage = (top: string, own: string) =>
+  `hermetic: refused. This lands in the main checkout, ${top}, and this session works in its worktree, ${own}. ` +
+  `Run it there instead: git -C ${quote(own)} <command>, or cd ${
+    quote(own)
+  } first.`;
+
 // Whether a session may change what is at path, claiming a free worktree for
 // a session that holds none in its repository yet.
 export function guard(path: string, who: Holder, opts: Options = {}): Verdict {
@@ -196,8 +203,17 @@ export function guard(path: string, who: Holder, opts: Options = {}): Verdict {
   if (
     mine.some((l) => l.repo !== at.repo && at.top.startsWith(l.worktree + sep))
   ) return PASS;
+  if (at.main) {
+    // The session's worktree in this repository: the one it holds, or the
+    // one a branch change it made was rewritten into.
+    // A worktree the rewrite never made, or one since removed, is not named.
+    const made = lastMade(who.session);
+    const it = made ? place(made, deadline) : null;
+    const there = own?.worktree ??
+      (it && !it.main && it.top === made && it.repo === at.repo ? made : null);
+    return deny(there ? thereMessage(at.top, there) : mainMessage(at.top));
+  }
   if (own && own.worktree !== at.top) return deny(ownMessage(at.top, own));
-  if (at.main) return deny(mainMessage(at.top));
   if (own || held) return PASS;
   const c = claim(at.top, who, { deadline, now });
   if (c.kind === "denied") return deny(heldMessage(at.top, c.holder));
