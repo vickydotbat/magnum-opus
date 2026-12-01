@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping. Read `GOALS.md` first: every change serves one of its goals, and review weighs it against them.
+Thanks for helping. Read the goals in `AGENTS.md` first: every change serves one of its goals, and review weighs it against them.
 
 ## Propose a change
 

@@ -103,6 +103,6 @@ With Claude Code's sandbox on, the agent's shell cannot make a worktree, so herm
 
 ## Read next
 
-- [GOALS.md](GOALS.md): what this project is for, and how a change gets weighed.
+- [AGENTS.md](AGENTS.md#goals): what this project is for, how a change gets weighed, and how to work in this repo.
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to propose and test a change.
 - [docs/adr/](docs/adr/): the decisions, one per file.
