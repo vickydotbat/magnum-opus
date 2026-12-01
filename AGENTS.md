@@ -47,7 +47,7 @@ Locality: put each rule in the strongest home that can decide it, and point at i
 1. A hook that reads state and refuses with a steer.
 2. A test or CI step.
 3. The skill that acts on it, or the reviewer prompt that checks it.
-4. A line in this file, which names what backs it in a sentence of its own, as "`scripts/eval.test.ts` proves it." No Markdown file holds a `Proven by:` line; `scripts/agent-guide.test.ts` fails on one.
+4. A line in this file, which names what backs it in a sentence of its own, as "`scripts/eval.test.ts` proves it." No Markdown file holds a `Proven by:` line; the person reviewing the pull request checks it.
 
 Portability: write each hook's decision once, as a script that reads state and runs under any coding agent. Each coding agent gets a thin adapter that passes its event to that script. When a git hook can decide the rule, use it, since it works under every coding agent.
 
