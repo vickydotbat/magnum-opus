@@ -621,15 +621,15 @@ function rewrite(
     ask.kind === "new" && ask.start &&
     !git(top, "rev-parse", "--verify", "--quiet", `${ask.start}^{commit}`).ok
   ) return PASS; // git refuses a start point it cannot find
-  // A new branch that names no start point, or the local default branch,
-  // starts at origin's default branch as fetched now, or as last fetched
-  // when origin does not answer. Another start point may be a stack's
-  // parent, so it stays as named.
+  // A new branch from the local default branch, named or, with no start
+  // point, checked out, starts at origin's default branch as fetched now, or
+  // as last fetched when origin does not answer. Another start point may be
+  // a stack's parent, so it stays as git would take it.
   let fresh = "";
-  if (ask.kind === "new" && !ask.track) {
+  if (ask.kind === "new" && (!ask.track || ask.track === "--no-track")) {
     const d = freshDefault(top, Date.now() + FETCH_MS);
     if (
-      d && (!ask.start || ask.start === d.name) &&
+      d && (ask.start ? ask.start === d.name : current === d.name) &&
       git(top, "rev-parse", "--verify", "--quiet", `${d.ref}^{commit}`).ok
     ) {
       ask = { ...ask, start: d.ref };

@@ -335,6 +335,34 @@ test("a new branch started from origin's default branch starts at its tip, fetch
   }
 });
 
+test("a new branch with no start point, made while the main checkout is on another branch, starts there, as git does", () => {
+  const dir = repo();
+  ok(dir, "switch", "-q", "-c", "parent");
+  writeFileSync(join(dir, "parent.md"), "parent\n");
+  ok(dir, "add", "-A");
+  ok(dir, "commit", "-q", "-m", "parent");
+  const parent = ok(dir, "rev-parse", "HEAD");
+  landOnOrigin(dir);
+  const cmd = hookOn(dir, "git switch -c child").hookSpecificOutput
+    ?.updatedInput?.command;
+  assert.ok(cmd);
+  assert.equal(shell(dir, cmd).status, 0);
+  assert.equal(
+    ok(join(dir, ".worktrees", "child"), "rev-parse", "HEAD"),
+    parent,
+  );
+});
+
+test("--no-track with no start point starts at origin's default branch, fetched now", () => {
+  const dir = repo();
+  const tip = landOnOrigin(dir);
+  const cmd = hookOn(dir, "git switch -c fix --no-track").hookSpecificOutput
+    ?.updatedInput?.command;
+  assert.ok(cmd);
+  assert.equal(shell(dir, cmd).status, 0);
+  assert.equal(ok(join(dir, ".worktrees", "fix"), "rev-parse", "HEAD"), tip);
+});
+
 test("a start point other than the default branch stays as named, since it may be a stack's parent", () => {
   const dir = repo();
   ok(dir, "branch", "parent");
