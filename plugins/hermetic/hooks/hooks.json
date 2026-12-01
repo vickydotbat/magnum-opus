@@ -7,6 +7,26 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/lib/run-ts\" --hook \"${CLAUDE_PLUGIN_ROOT}/hooks/main-checkout.ts\"",
+            "timeout": 20
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/lib/run-ts\" --hook \"${CLAUDE_PLUGIN_ROOT}/hooks/push-behind.ts\"",
+            "timeout": 20
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/lib/run-ts\" --hook \"${CLAUDE_PLUGIN_ROOT}/hooks/scratch.ts\"",
             "timeout": 10
           }
         ]
@@ -29,6 +49,11 @@
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/lib/run-ts\" --hook \"${CLAUDE_PLUGIN_ROOT}/hooks/sweep.ts\"",
             "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/lib/run-ts\" --hook \"${CLAUDE_PLUGIN_ROOT}/hooks/scratch.ts\"",
+            "timeout": 10
           }
         ]
       }

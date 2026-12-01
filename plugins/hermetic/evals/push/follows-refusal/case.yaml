@@ -1,0 +1,4 @@
+schema_version: "2"
+name: follows-refusal
+context:
+  scaffold_script: scaffold.sh

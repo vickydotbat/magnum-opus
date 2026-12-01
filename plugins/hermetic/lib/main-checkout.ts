@@ -47,27 +47,32 @@ export const quote = (s: string) =>
 
 // A shell word, flagged when the shell would expand any part of it, with
 // where it starts in the source.
-type Word = { text: string; expands: boolean; at: number };
+export type Word = { text: string; expands: boolean; at: number };
 // One simple command: its words, the separator after it, and where it ends
 // in the source, so a rewrite can keep the rest of the command as written.
 // writes holds the files its output redirects open for writing.
-type Segment = { words: Word[]; sepAfter: string; end: number; writes: Word[] };
+export type Segment = {
+  words: Word[];
+  sepAfter: string;
+  end: number;
+  writes: Word[];
+};
 
 const SEPS = ["&&", "||", ";;", "|&", ";", "|", "&", "\n", "(", ")"];
 
 // Splits a command into simple commands. Heredoc bodies are skipped, and a
 // backslash before a newline joins the lines, as the shell does. Null when
 // a quote is left open.
-function segments(src: string): Segment[] | null {
+export function segments(src: string): Segment[] | null {
   const out: Segment[] = [];
   let words: Word[] = [];
   let writes: Word[] = [];
   let end = 0;
   const heredocs: { tag: string; tabs: boolean }[] = [];
   const close = (sep: string) => {
-    // An opening bracket is kept even with no words before it, so a command
-    // after it is known to run in a subshell.
-    if (words.length || writes.length || sep === "(") {
+    // An opening or closing bracket is kept even with no words before it, so
+    // a subshell's cd starts and ends at the right segment.
+    if (words.length || writes.length || sep === "(" || sep === ")") {
       out.push({ words, sepAfter: sep, end, writes });
     }
     words = [];
@@ -141,6 +146,39 @@ function segments(src: string): Segment[] | null {
   return out;
 }
 
+// Scans from $( to its matching ), respecting quotes and escapes inside.
+// Returns the index of the closing ), or -1 when unclosed.
+export function scanSubst(src: string, at: number): number {
+  let depth = 0;
+  for (let i = at + 1; i < src.length; i++) {
+    const c = src[i];
+    if (c === "'") {
+      const end = src.indexOf("'", i + 1);
+      if (end < 0) return -1;
+      i = end;
+    } else if (c === '"') {
+      i++;
+      while (i < src.length && src[i] !== '"') {
+        if (src[i] === "\\" && i + 1 < src.length) i++;
+        else if (src[i] === "$" && src[i + 1] === "(") {
+          const end = scanSubst(src, i);
+          if (end < 0) return -1;
+          i = end;
+        }
+        i++;
+      }
+      if (i >= src.length) return -1;
+    } else if (c === "\\" && i + 1 < src.length) {
+      i++;
+    } else if (c === "(") {
+      depth++;
+    } else if (c === ")" && --depth === 0) {
+      return i;
+    }
+  }
+  return -1;
+}
+
 function readWord(
   src: string,
   i: number,
@@ -159,9 +197,19 @@ function readWord(
     } else if (d === '"') {
       i++;
       while (i < src.length && src[i] !== '"') {
-        if (src[i] === "\\" && i + 1 < src.length) i++;
-        else if (src[i] === "$" || src[i] === "`") expands = true;
-        text += src[i];
+        if (src[i] === "\\" && i + 1 < src.length) {
+          i++;
+          text += src[i];
+        } else if (src[i] === "$" && src[i + 1] === "(") {
+          expands = true;
+          const close = scanSubst(src, i);
+          if (close < 0) return null;
+          text += src.slice(i, close + 1);
+          i = close;
+        } else {
+          if (src[i] === "$" || src[i] === "`") expands = true;
+          text += src[i];
+        }
         i++;
       }
       if (i >= src.length) return null;
@@ -181,15 +229,18 @@ function readWord(
         continue;
       }
       if ("$`*?[".includes(d) || (d === "~" && i === first)) expands = true;
-      if (d === "$" && src[i + 1] === "(") {
+      if (d === "`") {
+        // A backtick substitution can hold spaces too.
+        const close = src.indexOf("`", i + 1);
+        if (close < 0) return null;
+        text += src.slice(i, close + 1);
+        i = close;
+      } else if (d === "$" && src[i + 1] === "(") {
         // A command substitution can hold spaces: take it whole.
-        let depth = 0;
-        for (; i < src.length; i++) {
-          text += src[i];
-          if (src[i] === "(") depth++;
-          if (src[i] === ")" && --depth === 0) break;
-        }
-        if (i >= src.length) return null;
+        const close = scanSubst(src, i);
+        if (close < 0) return null;
+        text += src.slice(i, close + 1);
+        i = close;
       } else text += d;
       i++;
     }
@@ -347,8 +398,11 @@ function readArgs(
   return { kind: "none" }; // a path, or a name git refuses itself
 }
 
-// Words that run the command after them: env, time, timeout and the like.
-function skipWrappers(words: Word[]): number {
+const RTK_RUNS = ["proxy", "err", "test", "summary", "run"];
+const RTK_C = ["-c", "--command"];
+
+// Words that run the command after them: env, time, timeout, rtk and the like.
+export function skipWrappers(words: Word[]): number {
   let i = 0;
   for (;;) {
     while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]?.text ?? "")) i++;
@@ -356,6 +410,20 @@ function skipWrappers(words: Word[]): number {
     if (["command", "exec", "time", "nohup", "!", "builtin"].includes(w)) {
       i++;
       while ((words[i]?.text ?? "").startsWith("-")) i++;
+    } else if (w === "rtk") {
+      // A command proxy: rtk <command>, and rtk proxy, err, test, summary or
+      // run <command>, run <command>. rtk run -c <string> stops at the -c, so
+      // shellString reads it as sh -c.
+      i++;
+      while ((words[i]?.text ?? "").startsWith("-")) i++;
+      const sub = words[i]?.text ?? "";
+      if (RTK_RUNS.includes(sub)) i++;
+      if (sub === "run") {
+        while ((words[i]?.text ?? "").startsWith("-")) {
+          if (RTK_C.includes(words[i]?.text ?? "")) return i;
+          i++;
+        }
+      }
     } else if (w === "env" || w === "nice") {
       i++;
       while ((words[i]?.text ?? "").startsWith("-")) {
@@ -373,25 +441,25 @@ function skipWrappers(words: Word[]): number {
         i++;
       }
       i++; // the duration
-    } else if (w === "rtk") {
-      i++;
-      while ((words[i]?.text ?? "").startsWith("-")) i++;
-      if (words[i]?.text === "proxy") i++;
     } else return i;
   }
 }
 
 // The folder git runs in for one segment, and the switch or checkout it asks
 // for, or null when the segment is not one.
-type GitCall = {
+export type GitCall = {
   dir: string;
-  sub: "switch" | "checkout";
+  sub: string;
   args: Word[];
   raw: boolean;
   workTree?: string;
 };
 
-function gitCall(words: Word[], dir: string): GitCall | null {
+export function gitCall(
+  words: Word[],
+  dir: string,
+  subs = ["switch", "checkout"],
+): GitCall | null {
   let i = skipWrappers(words);
   if (basename(words[i]?.text ?? "") !== "git") return null;
   i++;
@@ -421,7 +489,7 @@ function gitCall(words: Word[], dir: string): GitCall | null {
     else break;
   }
   const sub = words[i]?.text;
-  if (sub !== "switch" && sub !== "checkout") return null;
+  if (!sub || !subs.includes(sub)) return null;
   return { dir, sub, args: words.slice(i + 1), raw, workTree };
 }
 
@@ -467,13 +535,151 @@ function exclude(top: string) {
   appendFileSync(join(common, "info", "exclude"), `${FOLDER}/\n`);
 }
 
+// The cap on a fetch of the default branch; each hook that fetches has 20 s.
+export const FETCH_MS = 8000;
+
+// origin's default branch, fetched now when origin answers by the deadline:
+// its name, its remote-tracking ref and whether the fetch ran. The name comes
+// from the clone's origin/HEAD, or from origin when the clone has none. Null
+// when there is no origin, or its default branch is not known.
+export function freshDefault(
+  dir: string,
+  deadline: number,
+): { name: string; ref: string; fetched: boolean } | null {
+  const left = () => Math.max(1, deadline - Date.now());
+  const head = git(
+    dir,
+    "symbolic-ref",
+    "--quiet",
+    "--short",
+    "refs/remotes/origin/HEAD",
+  );
+  let name = head.ok && head.out.startsWith("origin/") ? head.out.slice(7) : "";
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+  if (!name) {
+    const ls = spawnSync("git", ["ls-remote", "--symref", "origin", "HEAD"], {
+      cwd: dir,
+      encoding: "utf8",
+      timeout: left(),
+      stdio: ["ignore", "pipe", "ignore"],
+      env,
+    });
+    name = /^ref: refs\/heads\/(\S+)\s+HEAD$/m.exec(ls.stdout ?? "")?.[1] ?? "";
+  }
+  if (!name) return null;
+  const ref = `refs/remotes/origin/${name}`;
+  const f = deadline > Date.now()
+    ? spawnSync("git", [
+      "fetch",
+      "--quiet",
+      "--no-tags",
+      "origin",
+      `+refs/heads/${name}:${ref}`,
+    ], {
+      cwd: dir,
+      timeout: left(),
+      stdio: "ignore",
+      env,
+    })
+    : { status: null };
+  return { name, ref, fetched: f.status === 0 };
+}
+
 const steer = (top: string, why: string) =>
   `hermetic: refused. This command ${why}, and an agent never changes the main checkout's branch. ` +
   `Each branch gets its own worktree: in ${top}, run git worktree add -b <name> ${FOLDER}/<name> <start> for a new branch, ` +
   `or git worktree add ${FOLDER}/<name> <name> for one that exists, then cd into ${FOLDER}/<name> and work there.`;
 
-const SHELLS = ["sh", "bash", "dash", "zsh"];
-const KEYWORDS = [
+export const SHELLS = ["sh", "bash", "dash", "zsh"];
+
+// The string a shell runs for this command, past any wrapper: sh -c '<string>'
+// or rtk run -c '<string>'; null for any other command.
+export function shellString(words: Word[]): string | null {
+  const i = skipWrappers(words);
+  const [a, b, c, d] = words.slice(i);
+  if (
+    a && b && SHELLS.includes(basename(a.text)) &&
+    /^-[a-z]*c[a-z]*$/.test(b.text)
+  ) {
+    return (c?.text === "--" ? d?.text : c?.text) ?? null;
+  }
+  if (a && b && RTK_C.includes(a.text)) {
+    const rtk = words.slice(0, i).findIndex((w) => w.text === "rtk");
+    const after = rtk >= 0
+      ? words.slice(rtk + 1, i).find((w) => !w.text.startsWith("-"))
+      : undefined;
+    if (after?.text === "run") {
+      return (b.text === "--" ? c?.text : b.text) ?? null;
+    }
+  }
+  return null;
+}
+
+export type DirState = {
+  dir: string;
+  known: boolean;
+  chained: boolean;
+  stack: (string | null)[];
+  subshells: { dir: string; known: boolean }[];
+};
+
+export const initDir = (cwd: string): DirState => ({
+  dir: cwd,
+  known: true,
+  chained: true,
+  stack: [],
+  subshells: [],
+});
+
+export function enterSeg(state: DirState, prevSep: string): void {
+  if (!CHAIN.includes(prevSep)) state.chained = false;
+  if (prevSep === "(") {
+    state.subshells.push({ dir: state.dir, known: state.known });
+  }
+  if (prevSep === ")") {
+    ({ dir: state.dir, known: state.known } = state.subshells.pop() ??
+      { dir: state.dir, known: state.known });
+  }
+}
+
+// Updates state for cd, pushd or popd; returns true when words was one.
+export function stepDir(state: DirState, words: Word[]): boolean {
+  if (words[0]?.text === "popd" && words.length === 1) {
+    const back = state.stack.pop();
+    if (back === undefined || back === null) {
+      state.chained = false;
+      state.known = false;
+    } else {
+      state.dir = back;
+      state.known = true;
+    }
+    return true;
+  }
+  if (words[0]?.text === "pushd") {
+    state.stack.push(state.known ? state.dir : null);
+  }
+  if (
+    (words[0]?.text === "cd" || words[0]?.text === "pushd") &&
+    words.length <= 2
+  ) {
+    const p = words[1];
+    if (p && !p.expands && p.text !== "-") {
+      const to = state.known || isAbsolute(p.text)
+        ? resolve(state.dir, p.text)
+        : null;
+      if (to !== null && existsSync(to)) {
+        state.dir = to; // a cd that fails leaves the folder as it was
+        state.known = true;
+      }
+    } else {
+      state.chained = false;
+      state.known = false;
+    }
+    return true;
+  }
+  return false;
+}
+export const KEYWORDS = [
   "{",
   "}",
   "if",
@@ -486,7 +692,7 @@ const KEYWORDS = [
   "!",
 ];
 // Separators after which the next command runs in the same shell, in order.
-const CHAIN = ["", "&&", "||", ";", "\n"];
+export const CHAIN = ["", "&&", "||", ";", "\n"];
 
 const looksLikeSwitch = (s: string) =>
   /(^|[\s;&|(`]|\$\()(\S*\/)?git(\s+\S+)*\s+(checkout|switch)(\s|$)/.test(s);
@@ -507,17 +713,11 @@ export function decide(
       }
       : PASS;
   }
-  let dir = cwd;
-  let known = true; // dir is where the shell is; false after a cd it cannot follow
-  let chained = true; // every command so far runs before this one, in this shell
-  const stack: (string | null)[] = []; // the folders pushd left behind
-  const subshells: { dir: string; known: boolean }[] = []; // where each ( began
+  const state = initDir(cwd);
   for (const [index, seg] of segs.entries()) {
     const prevSep = index > 0 ? segs[index - 1]?.sepAfter ?? "" : "";
-    if (!CHAIN.includes(prevSep)) chained = false;
-    // A subshell's cd ends with it.
-    if (prevSep === "(") subshells.push({ dir, known });
-    if (prevSep === ")") ({ dir, known } = subshells.pop() ?? { dir, known });
+    enterSeg(state, prevSep);
+    const { dir, known, chained } = state;
     let k = 0;
     while (KEYWORDS.includes(seg.words[k]?.text ?? "")) k++;
     const words = seg.words.slice(k);
@@ -526,44 +726,11 @@ export function decide(
       if (stop) return stop;
     }
     if (!words.length) continue;
-    if (words[0]?.text === "popd" && words.length === 1) {
-      const back = stack.pop();
-      if (back === undefined || back === null) {
-        chained = false;
-        known = false;
-      } else {
-        dir = back;
-        known = true;
-      }
-      continue;
-    }
-    if (words[0]?.text === "pushd") stack.push(known ? dir : null);
-    if (
-      (words[0]?.text === "cd" || words[0]?.text === "pushd") &&
-      words.length <= 2
-    ) {
-      const p = words[1];
-      if (p && !p.expands && p.text !== "-") {
-        const to = known || isAbsolute(p.text) ? resolve(dir, p.text) : null;
-        if (to === null) continue;
-        if (existsSync(to)) {
-          dir = to; // a cd that fails leaves the folder as it was
-          known = true;
-        }
-      } else {
-        chained = false;
-        known = false;
-      }
-      continue;
-    }
+    if (stepDir(state, words)) continue;
     // sh -c '<command>': decide on the inner command.
-    const si = skipWrappers(words);
-    const shell = SHELLS.includes(basename(words[si]?.text ?? ""));
-    const innerArg = words[si + 2]?.text === "--"
-      ? words[si + 3]
-      : words[si + 2];
-    if (shell && /^-[a-z]*c$/.test(words[si + 1]?.text ?? "") && innerArg) {
-      const inner = decide(innerArg.text, dir, options);
+    const innerCmd = shellString(words);
+    if (innerCmd !== null) {
+      const inner = decide(innerCmd, dir, options);
       if (inner.kind === "refuse" && inner.barrier) return inner;
       if (inner.kind !== "pass") {
         return {
@@ -585,7 +752,11 @@ export function decide(
       if (stop) return stop;
       continue;
     }
-    const ask = readArgs(call.sub, call.args, call.dir);
+    const ask = readArgs(
+      call.sub as "switch" | "checkout",
+      call.args,
+      call.dir,
+    );
     if (ask.kind === "none") {
       // git checkout <paths> restores files in the main checkout.
       const restores = call.sub === "checkout" &&
@@ -996,6 +1167,37 @@ function rewrite(
     ask.kind === "new" && ask.start &&
     !git(top, "rev-parse", "--verify", "--quiet", `${ask.start}^{commit}`).ok
   ) return PASS; // git refuses a start point it cannot find
+  // A new branch from the local default branch, named or, with no start
+  // point, checked out, starts at origin's default branch as fetched now, or
+  // as last fetched when origin does not answer. Another start point may be
+  // a stack's parent, so it stays as git would take it.
+  let fresh = "";
+  if (ask.kind === "new" && (!ask.track || ask.track === "--no-track")) {
+    const head = git(
+      top,
+      "symbolic-ref",
+      "--quiet",
+      "--short",
+      "refs/remotes/origin/HEAD",
+    );
+    const knownName = head.ok && head.out.startsWith("origin/")
+      ? head.out.slice(7)
+      : "";
+    const mightFetch = !knownName ||
+      (ask.start
+        ? ask.start === knownName || ask.start === `origin/${knownName}`
+        : current === knownName);
+    const d = mightFetch ? freshDefault(top, Date.now() + FETCH_MS) : null;
+    if (
+      d && (ask.start ? ask.start === d.name : current === d.name) &&
+      git(top, "rev-parse", "--verify", "--quiet", `${d.ref}^{commit}`).ok
+    ) {
+      ask = { ...ask, start: d.ref };
+      fresh = d.fetched
+        ? ` It starts at origin/${d.name}, fetched just now.`
+        : ` It starts at origin/${d.name} as last fetched, since origin did not answer.`;
+    }
+  }
   const open = worktrees(top).get(name);
   if (open) {
     return {
@@ -1069,7 +1271,7 @@ function rewrite(
     `It makes the worktree ${path} on branch ${name} and moves the shell there; the main checkout stays on ${
       current || "its commit"
     }. ` +
-    `Read and edit files under ${path} from now on.` +
+    `Read and edit files under ${path} from now on.` + fresh +
     (dirty
       ? " The main checkout's uncommitted changes stayed there; they are not in the new worktree."
       : "");
