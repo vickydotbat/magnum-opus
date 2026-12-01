@@ -266,14 +266,12 @@ test("abbreviated and bundled forms of a delete or a dry run pass, as git reads 
   ) assert.equal(decide(c, r.dir).kind, "pass", c);
 });
 
-test("a push that names origin through --repo is still checked", () => {
+test("--repo names the remote only when no repository follows the options, as git reads it", () => {
   const r = repo();
   r.landed("style.md", "Style guide");
-  for (
-    const c of ["git push --repo=origin fix", "git push --repo origin fix"]
-  ) {
-    assert.equal(decide(c, r.dir).kind, "refuse", c);
-  }
+  ok(r.dir, "remote", "add", "fork", r.origin);
+  assert.equal(decide("git push --repo=origin", r.dir).kind, "refuse");
+  assert.equal(decide("git push --repo=origin fork fix", r.dir).kind, "pass");
 });
 
 test("a cd inside a subshell does not move the push that follows it", () => {
@@ -287,18 +285,36 @@ test("a cd inside a subshell does not move the push that follows it", () => {
   );
 });
 
-test("the refusal's steps can be followed twice, and act on the branch the push named", () => {
+test("the refusal's steps, followed as written, bring the named branch up to date, and can be followed twice", () => {
   const r = repo();
   r.landed("style.md", "Style guide");
-  const v = decide("git push origin fix", r.dir);
-  assert.equal(v.kind, "refuse");
-  const msg = v.kind === "refuse" ? v.message : "";
-  assert.match(msg, /git branch -f hermetic-backup\/fix/);
   ok(r.dir, "switch", "-q", "main");
-  const away = decide("git push origin fix", r.dir);
-  const steps = away.kind === "refuse" ? away.message : "";
-  assert.match(steps, /worktree/);
-  assert.match(steps, /fix/);
+  const steps = (v: ReturnType<typeof decide>) =>
+    v.kind === "refuse" ? v.message : "";
+  // The git command a numbered step gives.
+  const step = (msg: string, n: number) => {
+    const line = msg.split("\n").find((l) => l.startsWith(n + ". ")) ?? "";
+    return /git [^,]*?(?=\.?$|, )/.exec(line)?.[0] ?? "";
+  };
+  const sh = (cwd: string, cmd: string) => {
+    const x = spawnSync("sh", ["-c", cmd], { cwd, env, encoding: "utf8" });
+    assert.equal(x.status, 0, cmd + "\n" + x.stdout + x.stderr);
+  };
+  // The branch is checked out nowhere: step 0 adds a worktree on it.
+  let msg = steps(decide("git push origin fix", r.dir));
+  const add = /git worktree add (\S+) fix, then cd (\S+)\./.exec(msg);
+  assert.ok(add, msg);
+  sh(r.dir, "git worktree add " + add[1] + " fix");
+  const wt = add[2] as string;
+  // Now it is checked out there: step 0 points at that worktree instead.
+  msg = steps(decide("git push origin fix", r.dir));
+  assert.ok(msg.includes("fix is checked out in " + wt), msg);
+  sh(wt, step(msg, 1));
+  sh(wt, step(msg, 1));
+  sh(wt, "git rebase -q origin/main");
+  sh(wt, step(msg, 5));
+  sh(wt, step(msg, 6));
+  assert.equal(decide("git push origin fix", r.dir).kind, "pass");
 });
 
 test("under Antigravity's event form, a push notice survives a branch rewrite in the same command", () => {

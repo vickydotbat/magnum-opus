@@ -7,7 +7,7 @@
 // a push it cannot read pass.
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import process from "node:process";
 import {
   CHAIN,
@@ -15,6 +15,7 @@ import {
   freshDefault,
   gitCall,
   KEYWORDS,
+  quote,
   segments,
   SHELLS,
   skipWrappers,
@@ -97,8 +98,8 @@ function sends(args: Word[], dir: string): Send[] | null {
   }
   const current = git(dir, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
   const branch = current.ok ? current.out : "";
-  // With --repo, every word after the options is a refspec.
-  let remote = repo ?? pos.shift();
+  // A repository named after the options wins over --repo, as git reads it.
+  let remote = pos.shift() ?? repo;
   if (remote?.expands) return null;
   const remoteName = remote?.text ??
     (git(dir, ["config", `branch.${branch}.pushRemote`]).out ||
@@ -228,6 +229,36 @@ export function decide(
   return PASS;
 }
 
+// Where to run the steps for a push of a branch other than the checked-out
+// one: the worktree that has it, or a new one beside the others.
+function workOn(dir: string, src: string, sha: string): string {
+  const name = src.replace(/^refs\/heads\//, "");
+  const common =
+    git(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).out;
+  const top = common ? dirname(common) : dir;
+  if (!git(dir, ["show-ref", "--verify", "--quiet", `refs/heads/${name}`]).ok) {
+    const path = join(top, ".worktrees", `push-${sha.slice(0, 12)}`);
+    return `${src} is not a branch. Run these steps in a worktree on it: git worktree add --detach ${
+      quote(path)
+    } ${sha.slice(0, 12)}, then cd ${quote(path)}.`;
+  }
+  let path = "";
+  let at = "";
+  for (
+    const line of git(dir, ["worktree", "list", "--porcelain"]).out.split("\n")
+  ) {
+    if (line.startsWith("worktree ")) at = line.slice(9);
+    if (line === `branch refs/heads/${name}`) path = at;
+  }
+  return path
+    ? `${name} is checked out in ${path}. Run these steps there: cd ${
+      quote(path)
+    }.`
+    : `${name} is not checked out. Run these steps in a worktree on it: git worktree add ${
+      quote(join(top, ".worktrees", name))
+    } ${name}, then cd ${quote(join(top, ".worktrees", name))}.`;
+}
+
 function steer(
   dir: string,
   s: Send,
@@ -251,6 +282,7 @@ function steer(
   const both = [...names(tip)].filter((f) => ours.has(f));
   const current = git(dir, ["symbolic-ref", "--quiet", "--short", "HEAD"]).out;
   const here = s.src === "HEAD" || s.src === "@" || s.src === current;
+  const first = here ? [] : [`0. ${workOn(dir, s.src, sha)}`];
   const remoteTip = git(dir, [
     "rev-parse",
     "--verify",
@@ -268,9 +300,7 @@ function steer(
       }.`
       : "Disjoint: no shared file.",
     `Bring the branch up to date by what landed, then push again. What landed owns the form; the branch owns its behaviour.`,
-    ...(here ? [] : [
-      `0. ${s.src} is not checked out here. Run these steps in a worktree on it: git worktree add .worktrees/${s.src} ${s.src}, then cd there.`,
-    ]),
+    ...first,
     `1. Take a backup: git branch -f hermetic-backup/${s.dst} ${
       sha.slice(0, 12)
     }`,
