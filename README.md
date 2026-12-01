@@ -4,18 +4,9 @@
 
 > The Great Work. Turn lead to gold, and burn away the rest.
 
-One flow for building software with a coding agent, from the first idea to a
-green pull request. You read about fifteen lines. The agent does the rest.
+One flow for building software with a coding agent, from the first idea to a green pull request. You read about fifteen lines. The agent does the rest.
 
-<<<<<<< HEAD
 **The first two steps run so far.** `distill` turns a note into a plan, and `transmute`, the build step, builds every slice of it in one run, one commit per slice. Review and finish are still being built. To try it, type this in Claude Code:
-||||||| parent of 6568348 (Slice 4 of 4: under Claude Code and Antigravity, a session is held to its own worktree, and a Claude Code session frees it when it ends)
-**The first two steps run so far.** `distill` turns a note into a plan, and `transmute`, the build step, builds it one slice at a time. Review and finish are still being built. To try it, type this in Claude Code:
-=======
-**The first two steps run so far.** `distill` turns a note into a plan, and
-`transmute`, the build step, builds it one slice at a time. Review and finish
-are still being built. To try it, type this in Claude Code:
->>>>>>> 6568348 (Slice 4 of 4: under Claude Code and Antigravity, a session is held to its own worktree, and a Claude Code session frees it when it ends)
 
 ```text
 /plugin install magnum-opus --marketplace vickydotbat/magnum-opus
@@ -27,26 +18,19 @@ Or in Antigravity:
 agy plugin install https://github.com/vickydotbat/magnum-opus/tree/main/plugins/magnum-opus
 ```
 
-The flow it replaces is
-[vicky-skills](https://github.com/vickydotbat/vicky-skills), version 1, which
-still covers the steps after the plan.
+The flow it replaces is [vicky-skills](https://github.com/vickydotbat/vicky-skills), version 1, which still covers the steps after the plan.
 
 ## The problem
 
-The bottleneck is no longer the code, it's your attention. Agents write quite a
-lot: specs, plans, status reports, handoffs, logs. How much of it sits and rots
-once the code lands?
+The bottleneck is no longer the code, it's your attention. Agents write quite a lot: specs, plans, status reports, handoffs, logs. How much of it sits and rots once the code lands?
 
-I tried what everyone else is hawking: more documents, more specs, a tracker,
-pull request bodies the agent keeps like a diary, and so many more strategies
-that produced endless piles of unreadable fluff.
+I tried what everyone else is hawking: more documents, more specs, a tracker, pull request bodies the agent keeps like a diary, and so many more strategies that produced endless piles of unreadable fluff.
 
 Who's going to read all that? _Certainly not me._
 
 ## The idea
 
-But when we're reading less and less, how does plain language get proven in
-code? That's where Example-Driven Development comes in.
+But when we're reading less and less, how does plain language get proven in code? That's where Example-Driven Development comes in.
 
 Text comes in three kinds, and each kind gets one home.
 
@@ -60,17 +44,10 @@ Fluff holds no rules. When prose and an example disagree, the example wins.
 
 ## How a piece of work goes
 
-1. You read one screen that lists the slices, the choices that are hard to undo
-   (each with the agent's pick) and what's out of scope. That is the whole spec,
-   and it's more than you'll ever need with a powerful model.
-2. The plan becomes the first commit on the branch. It changes no files, so
-   there is nothing to archive later.
-3. Each slice is one commit. The agent writes that slice's examples, makes them
-   pass, commits and pushes. A crash loses nothing, and a fresh session reads
-   `git log` to find its place.
-4. The forge squashes the branch at merge. The plan, the slices and every change
-   of mind go with it. One short commit message stays, with the tests and any
-   decision made on the way.
+1. You read one screen that lists the slices, the choices that are hard to undo (each with the agent's pick) and what's out of scope. That is the whole spec, and it's more than you'll ever need with a powerful model.
+2. The plan becomes the first commit on the branch. It changes no files, so there is nothing to archive later.
+3. Each slice is one commit. The agent writes that slice's examples, makes them pass, commits and pushes. A crash loses nothing, and a fresh session reads `git log` to find its place.
+4. The forge squashes the branch at merge. The plan, the slices and every change of mind go with it. One short commit message stays, with the tests and any decision made on the way.
 
 You don't need a tracker for any of this. Git already had the drawer.
 
@@ -89,30 +66,19 @@ You don't need a tracker for any of this. Git already had the drawer.
 
 - A spec folder.
 - A status report.
-- A hook that polices how the agent works. Hooks here guard your machine: what
-  leaves it, what gets cleaned up, which checkout an agent changes, and work a
-  crash would take.
+- A hook that polices how the agent works. Hooks here guard your machine: what leaves it, what gets cleaned up, which checkout an agent changes, and work a crash would take.
 
 ## Thanks
 
 The Great Work was never one alchemist's invention, and neither is this.
 
-- [Addy Osmani's agent-skills](https://github.com/addyosmani/agent-skills), for
-  a flow with a clear shape.
-- [Matt Pocock's skills](https://github.com/mattpocock/skills), for slices that
-  cut through every layer.
-- [Lauren Tan's pstack](https://github.com/cursor/plugins/tree/main/pstack), for
-  runs that keep going without you.
-- [Cucumber](https://cucumber.io/docs/bdd/who-does-what/) and Matt Wynne's
-  example mapping: "When the outcome (Then) is unclear, you don't have an
-  example, you have a question."
-- [OpenSpec](https://github.com/Fission-AI/OpenSpec), for the rule that a spec
-  holds only what changes behaviour.
-- [Shape Up](https://basecamp.com/shapeup/1.5-chapter-06), for writing down what
-  you won't do.
-- Michael Nygard, for decision records, and the
-  [architecture decision record collection](https://github.com/architecture-decision-record/architecture-decision-record)
-  for their form.
+- [Addy Osmani's agent-skills](https://github.com/addyosmani/agent-skills), for a flow with a clear shape.
+- [Matt Pocock's skills](https://github.com/mattpocock/skills), for slices that cut through every layer.
+- [Lauren Tan's pstack](https://github.com/cursor/plugins/tree/main/pstack), for runs that keep going without you.
+- [Cucumber](https://cucumber.io/docs/bdd/who-does-what/) and Matt Wynne's example mapping: "When the outcome (Then) is unclear, you don't have an example, you have a question."
+- [OpenSpec](https://github.com/Fission-AI/OpenSpec), for the rule that a spec holds only what changes behaviour.
+- [Shape Up](https://basecamp.com/shapeup/1.5-chapter-06), for writing down what you won't do.
+- Michael Nygard, for decision records, and the [architecture decision record collection](https://github.com/architecture-decision-record/architecture-decision-record) for their form.
 
 ---
 
@@ -122,51 +88,19 @@ The Great Work was never one alchemist's invention, and neither is this.
 
 > The sealed vessel. Each work in its own flask, and nothing leaks out.
 
-A companion to the magnum-opus flow. The flow keeps each piece of work on its
-own branch; hermetic gives each branch its own room: every agent works in a
-checkout of its own, so agents working in parallel never collide, and your
-checkout stays where you left it. It is optional: installing it is the opt-in,
-and the flow above works without it.
+A companion to the magnum-opus flow. The flow keeps each piece of work on its own branch; hermetic gives each branch its own room: every agent works in a checkout of its own, so agents working in parallel never collide, and your checkout stays where you left it. It is optional: installing it is the opt-in, and the flow above works without it.
 
 ```text
 /plugin install hermetic --marketplace vickydotbat/magnum-opus
 ```
 
-- **A branch is a worktree.** When an agent starts or switches a branch in the
-  main checkout, hermetic makes a worktree under `.worktrees/<name>` instead,
-  moves the agent into it, and tells it so. It adds `.worktrees/` to the repo's
-  local exclude file, so the folder never shows in `git status`. The main
-  checkout stays on the branch you left it on; only you switch it.
-- **Worktrees clean up after themselves.** When a session starts, hermetic
-  removes each worktree under `.worktrees/` or `.claude/worktrees/` whose branch
-  has landed in the default branch, a squash merge included. That covers the
-  ones Claude Code's own worktree tool made, once the session that made one has
-  ended. It keeps the branch, and keeps any worktree that holds uncommitted,
-  untracked or ignored files, has no commit that changes a file, is locked, or
-  was worked in within the last hour. It sweeps again, without fetching, each
-  time it makes a new worktree.
-- **One session, one worktree.** The first time a session writes in a free
-  worktree, the worktree becomes that session's, for as long as the session
-  lives and keeps working. From then on, hermetic refuses that session's writes
-  and file-changing shell commands anywhere else in the repo: in the main
-  checkout, in a sibling worktree, and in a worktree another live session holds.
-  Reading anywhere stays open. A refusal names the worktree's holder and gives
-  the command that frees it, which is yours to run, never the agent's. A
-  worktree frees itself when its session ends, its process is gone, or it has
-  been idle for 10 minutes. Antigravity has no session end, so its sessions free
-  theirs only those last two ways. It guards writes the agent's tools make and
-  the shell commands it can read; it is a guard against mistakes, not a wall, so
-  a script that writes files on its own still can.
+- **A branch is a worktree.** When an agent starts or switches a branch in the main checkout, hermetic makes a worktree under `.worktrees/<name>` instead, moves the agent into it, and tells it so. It adds `.worktrees/` to the repo's local exclude file, so the folder never shows in `git status`. The main checkout stays on the branch you left it on; only you switch it.
+- **Worktrees clean up after themselves.** When a session starts, hermetic removes each worktree under `.worktrees/` or `.claude/worktrees/` whose branch has landed in the default branch, a squash merge included. That covers the ones Claude Code's own worktree tool made, once the session that made one has ended. It keeps the branch, and keeps any worktree that holds uncommitted, untracked or ignored files, has no commit that changes a file, is locked, or was worked in within the last hour. It sweeps again, without fetching, each time it makes a new worktree.
+- **One session, one worktree.** The first time a session writes in a free worktree, the worktree becomes that session's, for as long as the session lives and keeps working. From then on, hermetic refuses that session's writes and file-changing shell commands anywhere else in the repo: in the main checkout, in a sibling worktree, and in a worktree another live session holds. Reading anywhere stays open. A refusal names the worktree's holder and gives the command that frees it. Freeing another live session's worktree is yours to run, never the agent's; a session may free its own once it has moved on, as after a branch change. A worktree frees itself when its session ends, its process is gone, or it has been idle for 10 minutes. Antigravity has no session end, so its sessions free theirs only those last two ways. It guards writes the agent's tools make and the shell commands it can read; it is a guard against mistakes, not a wall, so a script that writes files on its own still can.
 
 hermetic runs under Claude Code and Antigravity.
 
-With Claude Code's sandbox on, the agent's shell cannot make a worktree, so
-hermetic stops the command, changes nothing, and tells the agent to make one
-with Claude Code's own worktree tool and run the branch command again inside it.
-This part needs no Nix. Later, hermetic will run each piece of work in a sealed
-box that holds only what the project declares and lets nothing private out. That
-part will need Nix, and it will be how this repo proves a change works
-everywhere.
+With Claude Code's sandbox on, the agent's shell cannot make a worktree, so hermetic stops the command, changes nothing, and tells the agent to make one with Claude Code's own worktree tool and run the branch command again inside it. This part needs no Nix. Later, hermetic will run each piece of work in a sealed box that holds only what the project declares and lets nothing private out. That part will need Nix, and it will be how this repo proves a change works everywhere.
 
 ---
 
