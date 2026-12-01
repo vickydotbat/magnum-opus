@@ -114,7 +114,7 @@ export const heldMessage = (top: string, l: Lease) =>
 
 const ownMessage = (target: string, own: Lease) =>
   `hermetic: refused. ${target} is outside this session's worktree, ${own.worktree}, and a session writes only in its own. ` +
-  `Work there. To move this session to another worktree, the person can free this one: ${
+  `Work there. If this session has finished there and moved on, as after a branch change made a new worktree, free it yourself, then try again: ${
     unlockCommand(own.worktree)
   }`;
 
