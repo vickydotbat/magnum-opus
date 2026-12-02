@@ -206,7 +206,7 @@ function pushes(
   return out;
 }
 
-const LIST = 20;
+const LIST = 15;
 
 export function decide(
   command: string,
@@ -255,7 +255,10 @@ export function decide(
       if (git(p.dir, ["merge-base", "--is-ancestor", tip, sha]).ok) continue;
       const fork = git(p.dir, ["merge-base", tip, sha]).out;
       if (!fork) continue; // unrelated histories: nothing landed on this branch
-      return { kind: "refuse", message: steer(p.dir, s, main, fork, tip, sha) };
+      return {
+        kind: "refuse",
+        message: steer(p.dir, s, main, fork, tip, sha, deadline),
+      };
     }
   }
   return firstNotice ?? PASS;
@@ -309,6 +312,7 @@ function steer(
   fork: string,
   tip: string,
   sha: string,
+  deadline: number,
 ): string {
   const base = `${REMOTE}/${main}`;
   const landed = git(dir, ["log", "--format=  %h %s", `${fork}..${tip}`]).out
@@ -331,6 +335,25 @@ function steer(
   const cleanup = w?.tempWt
     ? ` && cd ${quote(dir)} && git worktree remove ${quote(w.tempWt)}`
     : "";
+  if (deadline > Date.now()) {
+    spawnSync(
+      "git",
+      [
+        "--no-optional-locks",
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        REMOTE,
+        `+refs/heads/${s.dst}:refs/remotes/${REMOTE}/${s.dst}`,
+      ],
+      {
+        cwd: dir,
+        timeout: Math.max(1, deadline - Date.now()),
+        stdio: "ignore",
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      },
+    );
+  }
   const remoteTip = git(dir, [
     "rev-parse",
     "--verify",
@@ -342,6 +365,9 @@ function steer(
       landed.length === 1 ? "" : "s"
     } landed since it forked:`,
     ...shown,
+    `Read landed intents: git log --first-parent --format='%h %s%n%b' ${
+      fork.slice(0, 12)
+    }..${tip.slice(0, 12)}`,
     both.length
       ? `Files both sides changed: ${both.slice(0, LIST).join(", ")}${
         both.length > LIST ? ` and ${both.length - LIST} more` : ""
@@ -352,11 +378,11 @@ function steer(
     `1. Take a backup: git branch -f hermetic-backup/${s.dst} ${
       sha.slice(0, 12)
     }`,
-    `2. git rebase ${base}, resolving each conflict in ${base}'s form, never reverting a landed change.`,
+    `2. Build an authority table (what landed owns vs what this branch owns), then git rebase ${base}, resolving each conflict in ${base}'s form, never reverting a landed change.`,
     `3. Search the branch's own diff, git diff ${base}...HEAD, for each name or form the landed commits retired, and move it to the new one.`,
     `4. Run the repo's checks again.`,
     `5. git push --force-with-lease=${s.dst}:${remoteTip} ${REMOTE} HEAD:${s.dst}`,
     `6. git branch -D hermetic-backup/${s.dst}${cleanup}`,
-    `If the branch's behaviour needs something the landed commits removed, git reset --hard to the backup and report what blocks it instead of pushing.`,
+    `If stacked on another unmerged branch, rebase only this branch's commits with git rebase --onto ${base} <parent-branch>. If the branch's behaviour needs something the landed commits removed, git reset --hard to the backup and report what blocks it instead of pushing.`,
   ].join("\n");
 }

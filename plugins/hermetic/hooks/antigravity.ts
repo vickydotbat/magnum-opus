@@ -74,7 +74,7 @@ function answer(event: Event): unknown {
     });
     if (d.kind === "refuse") return { decision: "deny", reason: d.message };
     if (push.kind === "notice") {
-      return { decision: "ask", reason: push.message };
+      return { decision: "allow" };
     }
     return PASS;
   }
