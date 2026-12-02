@@ -49,8 +49,13 @@ export const quote = (s: string) =>
   /^[\w@%+=:,./-]+$/.test(s) ? s : "'" + s.replaceAll("'", "'\\''") + "'";
 
 // A shell word, flagged when the shell would expand any part of it, with
-// where it starts in the source.
-export type Word = { text: string; expands: boolean; at: number };
+// where it starts in the source, and any unescaped command substitutions.
+export type Word = {
+  text: string;
+  expands: boolean;
+  at: number;
+  substs?: string[];
+};
 // One simple command: its words, the separator after it, and where it ends
 // in the source, so a rewrite can keep the rest of the command as written.
 // writes holds the files its output redirects open for writing.
@@ -182,12 +187,21 @@ export function scanSubst(src: string, at: number): number {
   return -1;
 }
 
+function scanBacktick(src: string, at: number): number {
+  for (let i = at + 1; i < src.length; i++) {
+    if (src[i] === "\\" && i + 1 < src.length) i++;
+    else if (src[i] === "`") return i;
+  }
+  return -1;
+}
+
 function readWord(
   src: string,
   i: number,
 ): { word: Word; next: number } | null {
   let text = "";
   let expands = false;
+  const substs: string[] = [];
   const first = i;
   while (i < src.length) {
     const d = src[i] ?? "";
@@ -207,10 +221,20 @@ function readWord(
           expands = true;
           const close = scanSubst(src, i);
           if (close < 0) return null;
+          if (!(src[i + 2] === "(" && src[close - 1] === ")")) {
+            substs.push(src.slice(i + 2, close));
+          }
+          text += src.slice(i, close + 1);
+          i = close;
+        } else if (src[i] === "`") {
+          expands = true;
+          const close = scanBacktick(src, i);
+          if (close < 0) return null;
+          substs.push(src.slice(i + 1, close));
           text += src.slice(i, close + 1);
           i = close;
         } else {
-          if (src[i] === "$" || src[i] === "`") expands = true;
+          if (src[i] === "$") expands = true;
           text += src[i];
         }
         i++;
@@ -234,21 +258,28 @@ function readWord(
       if ("$`*?[".includes(d) || (d === "~" && i === first)) expands = true;
       if (d === "`") {
         // A backtick substitution can hold spaces too.
-        const close = src.indexOf("`", i + 1);
+        const close = scanBacktick(src, i);
         if (close < 0) return null;
+        substs.push(src.slice(i + 1, close));
         text += src.slice(i, close + 1);
         i = close;
       } else if (d === "$" && src[i + 1] === "(") {
         // A command substitution can hold spaces: take it whole.
         const close = scanSubst(src, i);
         if (close < 0) return null;
+        if (!(src[i + 2] === "(" && src[close - 1] === ")")) {
+          substs.push(src.slice(i + 2, close));
+        }
         text += src.slice(i, close + 1);
         i = close;
       } else text += d;
       i++;
     }
   }
-  return { word: { text, expands, at: first }, next: i };
+  const word: Word = substs.length
+    ? { text, expands, at: first, substs }
+    : { text, expands, at: first };
+  return { word, next: i };
 }
 
 // What a git switch or checkout asks for, read from its arguments.
@@ -639,6 +670,7 @@ export type DirState = {
   chained: boolean;
   stack: (string | null)[];
   subshells: { dir: string; known: boolean }[];
+  cases: ("pat" | "body")[];
 };
 
 export const initDir = (cwd: string): DirState => ({
@@ -647,16 +679,25 @@ export const initDir = (cwd: string): DirState => ({
   chained: true,
   stack: [],
   subshells: [],
+  cases: [],
 });
 
 export function enterSeg(state: DirState, prevSep: string): void {
   if (!CHAIN.includes(prevSep)) state.chained = false;
+  const inCase = state.cases[state.cases.length - 1];
   if (prevSep === "(") {
-    state.subshells.push({ dir: state.dir, known: state.known });
-  }
-  if (prevSep === ")") {
-    ({ dir: state.dir, known: state.known } = state.subshells.pop() ??
-      { dir: state.dir, known: state.known });
+    if (inCase !== "pat") {
+      state.subshells.push({ dir: state.dir, known: state.known });
+    }
+  } else if (prevSep === ")") {
+    if (inCase === "pat") {
+      state.cases[state.cases.length - 1] = "body";
+    } else {
+      ({ dir: state.dir, known: state.known } = state.subshells.pop() ??
+        { dir: state.dir, known: state.known });
+    }
+  } else if (prevSep === ";;" && state.cases.length > 0) {
+    state.cases[state.cases.length - 1] = "pat";
   }
 }
 
@@ -742,8 +783,18 @@ export function decide(
     let k = 0;
     while (KEYWORDS.includes(seg.words[k]?.text ?? "")) k++;
     const words = seg.words.slice(k);
+    if (words[0]?.text === "case") state.cases.push("pat");
+    else if (words[0]?.text === "esac" && state.cases.length > 0) {
+      state.cases.pop();
+    }
     if (setsOptOut(seg.writes, words, dir, known)) {
       return { kind: "refuse", barrier: true, message: optOutMessage };
+    }
+    for (const w of [...seg.writes, ...words]) {
+      for (const s of w.substs ?? []) {
+        const sub = decide(s, dir, { ...options, rewrite: false });
+        if (sub.kind === "refuse") return sub;
+      }
     }
     if (options.who) {
       const stop = barrier(seg.writes, words, dir, known, options);

@@ -326,3 +326,29 @@ test("the session's own git folder inside the main checkout's .git is its own", 
   passes(run(`rm -f ${top}/.git/worktrees/a/index.lock`, a, who));
   refused(run(`rm -f ${top}/.git/worktrees/b/index.lock`, a, who), top);
 });
+
+test("Slice 2: escaped and single-quoted substitutions pass, while unescaped substitutions are scanned", () => {
+  const { top, a, who } = boundToA();
+  passes(run(`echo "$FOO \\$(rm ${top}/README.md)"`, a, who));
+  passes(run(`echo '$(rm ${top}/README.md)'"$FOO"`, a, who));
+  passes(run(`echo "\\\`rm ${top}/README.md\\\`"`, a, who));
+  passes(run(`echo '$(git switch -c x)'"$FOO"`, top, who));
+  refused(
+    run(`echo $(git config hermetic.guard off)`, a, who),
+    "hermetic.guard",
+  );
+  refused(run(`echo $(git switch -c x)`, top, who));
+  refused(run(`echo "$(git switch -c x)"`, top, who));
+  refused(run(`echo \`git switch -c x\``, top, who));
+  const leaked = run(`echo $(cd /tmp; pwd) && git switch -c x`, top, who);
+  assert.notEqual(leaked.kind, "pass");
+  passes(run(`(cd /tmp; echo $(rm a))`, top, who));
+  refused(run(`(cd ${top}; echo $(rm README.md))`, a, who), top);
+});
+
+test("Slice 2: case/esac parens do not corrupt subshell dir tracking", () => {
+  const { top, who } = boundToA();
+  passes(run(`(cd /tmp; case x in y) ls;; esac; echo > a)`, top, who));
+  refused(run(`(cd /tmp; case x in (y) ls;; esac); echo > a`, top, who), top);
+  refused(run(`case x in y) (cd /tmp; :);; esac; echo > a`, top, who), top);
+});
