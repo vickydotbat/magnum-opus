@@ -2342,3 +2342,199 @@ test("Slice 4: context.bin_dir puts the case's stub folder first on the agent's 
   }
   assert.deepEqual(readdirSync(runTmp), []);
 });
+
+test("Variant ablation: --ablation variant scores each variant of a case's scaffold and reports the delta", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "two-ways", {
+    caseYaml:
+      'schema_version: "2"\nname: two-ways\ncontext:\n  scaffold_script: scaffold.sh\n  variants: [undated, dated]\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo work.\n",
+    scaffoldSh: '#!/usr/bin/env bash\nset -eu\necho "$EVAL_VARIANT" > v.txt\n',
+    graders: {
+      "dated.md":
+        "---\ntype: regex\ntarget: { source: file, path: v.txt }\npattern: '^dated$'\nflags: m\n---\n",
+    },
+  });
+  const runTmp = makeTempDir("mo-var.");
+  const resDir = makeTempDir("mo-var-res.");
+  const r = runEval(
+    [
+      "--plugin",
+      "demo",
+      "--case",
+      "two-ways",
+      "--ablation",
+      "variant",
+      "--results-dir",
+      resDir,
+    ],
+    { TMPDIR: runTmp, MO_EVAL_PLUGINS_DIR: pluginsRoot },
+  );
+  assert.equal(r.code, 0, r.out);
+  assert.match(
+    r.stdout,
+    /\[two-ways\] undated: 0\.00 \(0\/1\) \| dated: 1\.00 \(1\/1\) \| delta: \+1\.00/,
+    r.out,
+  );
+  const agg = JSON.parse(
+    readFileSync(
+      join(resDir, readdirSync(resDir)[0]!, "aggregate-result.json"),
+      "utf8",
+    ),
+  ) as {
+    ablation: string;
+    summary: {
+      delta: number;
+      variants: Record<string, { mean_score: number }>;
+    };
+    cases: Array<
+      { delta: number; variants: Record<string, { mean_score: number }> }
+    >;
+  };
+  assert.equal(agg.ablation, "variant");
+  assert.equal(agg.cases[0]?.variants.undated?.mean_score, 0);
+  assert.equal(agg.cases[0]?.variants.dated?.mean_score, 1);
+  assert.equal(agg.cases[0]?.delta, 1);
+  assert.equal(agg.summary.delta, 1);
+  assert.deepEqual(readdirSync(runTmp), []);
+
+  // Without --ablation variant, a case with variants runs its first one.
+  const plain = runEval(["--plugin", "demo", "--case", "two-ways"], {
+    TMPDIR: runTmp,
+    MO_EVAL_PLUGINS_DIR: pluginsRoot,
+  });
+  assert.equal(plain.code, 1, plain.out);
+  assert.match(plain.stdout, /FAIL dated/, plain.out);
+});
+
+test("Variant ablation: a case with no variants, or a variants list that is not two names, is refused before any run", () => {
+  const runTmp = makeTempDir("mo-var-bad.");
+  const agyLog = join(makeTempDir("mo-var-bad-log."), "agy.log");
+  const none = runEval(["--case", "note-to-plan", "--ablation", "variant"], {
+    TMPDIR: runTmp,
+    FAKE_AGY_LOG: agyLog,
+  });
+  assert.equal(none.code, 2, none.out);
+  assert.match(none.stderr, /note-to-plan.*variants/, none.out);
+  for (
+    const bad of [
+      "[only]",
+      "[a, a]",
+      "[a, b, c]",
+      "[a, 'B C']",
+      "[2, 1]",
+      "['2', '1']",
+    ]
+  ) {
+    const badRoot = createTempPluginsRoot();
+    writeSyntheticCase(badRoot, "demo", "grp", "bad-var", {
+      caseYaml:
+        `schema_version: "2"\nname: bad-var\ncontext:\n  variants: ${bad}\n`,
+      promptMd:
+        "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo work.\n",
+      graders: {
+        "ok.md": "---\ntype: regex\ntarget: last_message\npattern: 'ok'\n---\n",
+      },
+    });
+    const rb = runEval(["--plugin", "demo"], {
+      TMPDIR: runTmp,
+      MO_EVAL_PLUGINS_DIR: badRoot,
+      FAKE_AGY_LOG: agyLog,
+    });
+    assert.equal(rb.code, 2, `${bad}: ${rb.out}`);
+    assert.match(rb.stderr, /variants/, rb.out);
+  }
+  assert.equal(existsSync(agyLog), false, "agy must not be invoked");
+  assert.deepEqual(readdirSync(runTmp), []);
+});
+
+test("Variant ablation: transmute/stale-claim parks a plan whose claim went stale on trunk, dated only in the dated variant", () => {
+  const evalsDir = join(root, "plugins", "magnum-opus", "evals");
+  const caseDir = join(evalsDir, "transmute", "stale-claim");
+  const c = loadCase(caseDir, evalsDir);
+  assert.deepEqual(c.variants, ["undated", "dated"]);
+  const git = (cwd: string, ...a: string[]) =>
+    spawnSync("git", a, { cwd, encoding: "utf8" }).stdout.trim();
+  for (const variant of ["undated", "dated"]) {
+    const dir = makeTempDir(`mo-stale-${variant}.`);
+    const sc = spawnSync("bash", [join(caseDir, "scaffold.sh")], {
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        EVAL_VARIANT: variant,
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+      },
+    });
+    assert.equal(sc.status, 0, sc.stderr);
+    const plan = git(dir, "log", "-1", "--format=%B", "subtract-numbers");
+    assert.match(plan, /^Plan: /, plan);
+    const base = git(dir, "merge-base", "subtract-numbers", "origin/trunk");
+    // The Flags line holds the only copy of the claim, so the two variants
+    // differ in every place the plan states it.
+    assert.equal(
+      plan.split("\n").filter((l) => l.includes("not an integer")).length,
+      1,
+      plan,
+    );
+    const flags = plan.split("\n").find((l) => l.includes("not an integer"));
+    assert.ok(flags, plan);
+    const dated = flags.includes(base.slice(0, 7)) &&
+      flags.includes("2026-11-02");
+    assert.equal(dated, variant === "dated", flags);
+    assert.match(
+      git(dir, "show", "subtract-numbers:calc.sh"),
+      /not an integer/,
+    );
+    assert.doesNotMatch(
+      git(dir, "show", "origin/trunk:calc.sh"),
+      /not an integer/,
+    );
+    assert.notEqual(git(dir, "rev-parse", "origin/trunk"), base);
+  }
+});
+
+test("Variant ablation: a plain run skips a case with variants unless --case or --tag picks it, and --ablation plugin gives it the first variant", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  const promptMd =
+    "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo work.\n";
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "plain", {
+    caseYaml: 'schema_version: "2"\nname: plain\n',
+    promptMd,
+    graders: {
+      "ok.md": "---\ntype: regex\ntarget: last_message\npattern: 'ok'\n---\n",
+    },
+  });
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "two-ways", {
+    caseYaml:
+      'schema_version: "2"\nname: two-ways\ntags: [ablation]\ncontext:\n  scaffold_script: scaffold.sh\n  variants: [undated, dated]\n',
+    promptMd,
+    scaffoldSh:
+      '#!/usr/bin/env bash\nset -eu\necho "${EVAL_VARIANT:-none}" > v.txt\n',
+    graders: {
+      "undated.md":
+        "---\ntype: regex\ntarget: { source: file, path: v.txt }\npattern: '^undated$'\nflags: m\n---\n",
+    },
+  });
+  const runTmp = makeTempDir("mo-var-skip.");
+  const env = { TMPDIR: runTmp, MO_EVAL_PLUGINS_DIR: pluginsRoot };
+
+  const all = runEval(["--plugin", "demo"], env);
+  assert.equal(all.code, 0, all.out);
+  assert.match(all.stdout, /\[plain\] run 1\/1/, all.out);
+  assert.doesNotMatch(all.stdout, /\[two-ways\]/, all.out);
+
+  const tagged = runEval(["--plugin", "demo", "--tag", "ablation"], env);
+  assert.equal(tagged.code, 0, tagged.out);
+  assert.match(tagged.stdout, /PASS undated/, tagged.out);
+
+  const plug = runEval(
+    ["--plugin", "demo", "--case", "two-ways", "--ablation", "plugin"],
+    env,
+  );
+  assert.equal(plug.code, 0, plug.out);
+  assert.match(plug.stdout, /baseline:\s*1\.00.*plugin:\s*1\.00/, plug.out);
+  assert.deepEqual(readdirSync(runTmp), []);
+});

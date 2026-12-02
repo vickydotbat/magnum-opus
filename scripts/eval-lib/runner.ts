@@ -38,7 +38,7 @@ export type CliOptions = {
   judgeModel?: string;
   judgeCmd?: string;
   judgeConcurrency: number;
-  ablation: "plugin" | "none";
+  ablation: "plugin" | "variant" | "none";
   resultsDir?: string;
   keepTemp: boolean;
   help: boolean;
@@ -78,7 +78,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
   let judgeModel: string | undefined;
   let judgeCmd: string | undefined;
   let judgeConcurrency = 3;
-  let ablation: "plugin" | "none" = "none";
+  let ablation: "plugin" | "variant" | "none" = "none";
   let resultsDir: string | undefined;
   let keepTemp = false;
   let help = false;
@@ -154,9 +154,12 @@ export function parseCliArgs(argv: string[]): CliOptions {
       i = res.nextIdx;
     } else if (arg === "--ablation" || arg.startsWith("--ablation=")) {
       const res = takeArgValue(argv, i, "--ablation");
-      if (res.value !== "plugin" && res.value !== "none") {
+      if (
+        res.value !== "plugin" && res.value !== "variant" &&
+        res.value !== "none"
+      ) {
         throw new Error(
-          `--ablation must be plugin or none, got '${res.value}'`,
+          `--ablation must be plugin, variant or none, got '${res.value}'`,
         );
       }
       ablation = res.value;
@@ -233,7 +236,7 @@ function getAdapter(name: string): HarnessAdapter {
 
 function printUsage(): void {
   console.log(
-    "usage: scripts/eval [--plugin <name>] [--case <name>] [--tag <tag>] [--harness agy|claude] [--model <slug>] [--runs <n>] [--judge harness|cmd] [--judge-model <slug>] [--judge-cmd <cmd>] [--judge-concurrency <n>] [--ablation plugin|none] [--results-dir <dir>] [--keep-temp] [--front-to-back]",
+    "usage: scripts/eval [--plugin <name>] [--case <name>] [--tag <tag>] [--harness agy|claude] [--model <slug>] [--runs <n>] [--judge harness|cmd] [--judge-model <slug>] [--judge-cmd <cmd>] [--judge-concurrency <n>] [--ablation plugin|variant|none] [--results-dir <dir>] [--keep-temp] [--front-to-back]",
   );
 }
 
@@ -285,6 +288,7 @@ async function runSingleCase(
   semaphore: Semaphore,
   options: CliOptions,
   tracker: ProcessTracker,
+  variant?: string,
 ): Promise<RunReport> {
   const startMs = Date.now();
   const workdir = tracker.createTempDir("mo-eval.");
@@ -296,7 +300,7 @@ async function runSingleCase(
       const scaffoldPath = join(evalCase.dir, evalCase.scaffoldScript);
       const sc = await spawnManaged("bash", [scaffoldPath], {
         cwd: workdir,
-        env: isolatedGitEnv(),
+        env: isolatedGitEnv(variant ? { EVAL_VARIANT: variant } : {}),
         timeoutMs: 60_000,
         tracker,
       });
@@ -682,12 +686,30 @@ export async function runCli(
     if (tagFilter.size > 0 && !c.tags.some((t) => tagFilter.has(t))) {
       return false;
     }
+    // A case with variants measures two arms against each other, so a run
+    // that picks no case or tag leaves it to --ablation variant.
+    if (
+      c.variants !== undefined && options.ablation !== "variant" &&
+      caseFilter.size === 0 && tagFilter.size === 0
+    ) {
+      return false;
+    }
     return true;
   });
 
   if (matched.length === 0) {
     console.error("scripts/eval: no eval cases matched.");
     return 2;
+  }
+
+  if (options.ablation === "variant") {
+    const plain = matched.find((c) => c.variants === undefined);
+    if (plain) {
+      console.error(
+        `scripts/eval: case '${plain.name}' has no context.variants for --ablation variant to compare.`,
+      );
+      return 2;
+    }
   }
 
   const tracker = new ProcessTracker(options.keepTemp);
@@ -713,6 +735,7 @@ export async function runCli(
     evalCase: EvalCase,
     label: string,
     mode: PluginMode,
+    variant?: string,
   ): Promise<RunReport[]> => {
     const reports: RunReport[] = [];
     for (let r = 1; r <= options.runs && !aborted; r++) {
@@ -728,6 +751,7 @@ export async function runCli(
         semaphore,
         options,
         tracker,
+        variant,
       );
       printRunDetails(report);
       reports.push(report);
@@ -750,9 +774,43 @@ export async function runCli(
     runs: [],
   };
 
-  const caseSummaries = [];
+  // The two arms an ablation compares: the baseline first, then the arm whose
+  // pass decides the exit code. A plain run has none.
+  type ArmSpec = { key: string; mode: PluginMode; variant?: string };
+  const armsFor = (c: EvalCase): [ArmSpec, ArmSpec] | undefined => {
+    if (options.ablation === "plugin") {
+      return [
+        { key: "baseline", mode: "disabled", variant: c.variants?.[0] },
+        { key: "plugin", mode: "working-tree", variant: c.variants?.[0] },
+      ];
+    }
+    if (options.ablation === "variant") {
+      const [a, b] = c.variants!;
+      return [
+        { key: a!, mode: "working-tree", variant: a },
+        { key: b!, mode: "working-tree", variant: b },
+      ];
+    }
+    return undefined;
+  };
+  // Plugin ablation keeps its arms at the top of a case summary; variant
+  // ablation nests them under variants, since the case names them.
+  const armFields = (arms: Record<string, unknown>) =>
+    options.ablation === "variant" ? { variants: arms } : arms;
+  const armOut = (arm: ReturnType<typeof summarizeArm>) => ({
+    passed: arm.passed,
+    pass_rate: arm.pass_rate,
+    outcomes: arm.outcomes,
+    mean_score: arm.mean_score,
+    runs: arm.runs,
+  });
+
+  const caseSummaries: Array<
+    Record<string, unknown> & { passed: boolean; mean_score: number }
+  > = [];
   let allPassed = true;
   for (const evalCase of matched) {
+    const specs = armsFor(evalCase);
     if (aborted) {
       allPassed = false;
       caseSummaries.push({
@@ -763,17 +821,28 @@ export async function runCli(
         pass_rate: 0,
         outcomes: outcomeCounts([]),
         mean_score: 0,
-        ...(options.ablation === "plugin"
-          ? { delta: 0, baseline: unrunArm, plugin: unrunArm }
+        ...(specs
+          ? {
+            delta: 0,
+            ...armFields(
+              Object.fromEntries(specs.map((s) => [s.key, unrunArm])),
+            ),
+          }
           : {}),
         runs: [],
       });
       continue;
     }
-    if (options.ablation === "plugin") {
-      const baseReports = await runArm(evalCase, "baseline ", "disabled");
-      if (baseReports.some((r) => r.infraFailure)) allPassed = false;
-      const baseArm = summarizeArm(baseReports);
+    if (specs) {
+      const [first, second] = specs;
+      const firstReports = await runArm(
+        evalCase,
+        `${first.key} `,
+        first.mode,
+        first.variant,
+      );
+      if (firstReports.some((r) => r.infraFailure)) allPassed = false;
+      const firstArm = summarizeArm(firstReports);
       if (aborted) {
         allPassed = false;
         caseSummaries.push({
@@ -785,57 +854,53 @@ export async function runCli(
           outcomes: outcomeCounts([]),
           mean_score: 0,
           delta: 0,
-          baseline: {
-            passed: baseArm.passed,
-            pass_rate: baseArm.pass_rate,
-            outcomes: baseArm.outcomes,
-            mean_score: baseArm.mean_score,
-            runs: baseArm.runs,
-          },
-          plugin: unrunArm,
+          ...armFields({
+            [first.key]: armOut(firstArm),
+            [second.key]: unrunArm,
+          }),
           runs: [],
         });
         continue;
       }
-      const plugReports = await runArm(evalCase, "plugin ", "working-tree");
-      const plugArm = summarizeArm(plugReports);
-      if (!plugArm.passed) allPassed = false;
-      const delta = plugArm.mean_score - baseArm.mean_score;
+      const secondReports = await runArm(
+        evalCase,
+        `${second.key} `,
+        second.mode,
+        second.variant,
+      );
+      const secondArm = summarizeArm(secondReports);
+      if (!secondArm.passed) allPassed = false;
+      const delta = secondArm.mean_score - firstArm.mean_score;
       console.log(
-        `[${evalCase.name}] baseline: ${
-          baseArm.mean_score.toFixed(2)
-        } (${baseArm.passedCount}/${options.runs}) | plugin: ${
-          plugArm.mean_score.toFixed(2)
-        } (${plugArm.passedCount}/${options.runs}) | delta: ${
+        `[${evalCase.name}] ${first.key}: ${
+          firstArm.mean_score.toFixed(2)
+        } (${firstArm.passedCount}/${options.runs}) | ${second.key}: ${
+          secondArm.mean_score.toFixed(2)
+        } (${secondArm.passedCount}/${options.runs}) | delta: ${
           formatDelta(delta)
         }`,
       );
       caseSummaries.push({
         name: evalCase.name,
         group: evalCase.group,
-        passed: plugArm.passed,
-        pass_rate: plugArm.pass_rate,
-        outcomes: plugArm.outcomes,
-        mean_score: plugArm.mean_score,
+        passed: secondArm.passed,
+        pass_rate: secondArm.pass_rate,
+        outcomes: secondArm.outcomes,
+        mean_score: secondArm.mean_score,
         delta,
-        baseline: {
-          passed: baseArm.passed,
-          pass_rate: baseArm.pass_rate,
-          outcomes: baseArm.outcomes,
-          mean_score: baseArm.mean_score,
-          runs: baseArm.runs,
-        },
-        plugin: {
-          passed: plugArm.passed,
-          pass_rate: plugArm.pass_rate,
-          outcomes: plugArm.outcomes,
-          mean_score: plugArm.mean_score,
-          runs: plugArm.runs,
-        },
-        runs: plugArm.runs,
+        ...armFields({
+          [first.key]: armOut(firstArm),
+          [second.key]: armOut(secondArm),
+        }),
+        runs: secondArm.runs,
       });
     } else {
-      const reports = await runArm(evalCase, "", "working-tree");
+      const reports = await runArm(
+        evalCase,
+        "",
+        "working-tree",
+        evalCase.variants?.[0],
+      );
       const arm = summarizeArm(reports);
       if (!arm.passed) allPassed = false;
       caseSummaries.push({
@@ -864,7 +929,8 @@ export async function runCli(
   let ablationSummary: Record<string, unknown> = {};
   if (options.ablation === "plugin") {
     const baseCases = caseSummaries.map((c) =>
-      (c as { baseline: { passed: boolean; mean_score: number } }).baseline
+      (c as unknown as { baseline: { passed: boolean; mean_score: number } })
+        .baseline
     );
     const basePassed = baseCases.filter((b) => b.passed).length;
     const baseMean = totalCases > 0
@@ -887,6 +953,40 @@ export async function runCli(
         pass_rate: totalCases > 0 ? passedCases / totalCases : 0,
         mean_score: pluginMean,
       },
+      delta: suiteDelta,
+    };
+  }
+  if (options.ablation === "variant") {
+    // Each case names its own two variants, so the suite compares by place:
+    // every case's first variant against its second.
+    type Arm = { passed: boolean; mean_score: number };
+    const at = (i: number) =>
+      caseSummaries.map((c) =>
+        Object.values(
+          (c as unknown as { variants: Record<string, Arm> }).variants,
+        )[i]!
+      );
+    const tally = (arms: Arm[]) => ({
+      passed_cases: arms.filter((a) => a.passed).length,
+      pass_rate: totalCases > 0
+        ? arms.filter((a) => a.passed).length / totalCases
+        : 0,
+      mean_score: totalCases > 0
+        ? arms.reduce((s, a) => s + a.mean_score, 0) / totalCases
+        : 0,
+    });
+    const first = tally(at(0));
+    const second = tally(at(1));
+    const suiteDelta = second.mean_score - first.mean_score;
+    console.log(
+      `Ablation: first variants: ${
+        first.mean_score.toFixed(2)
+      } | second variants: ${second.mean_score.toFixed(2)} | delta: ${
+        formatDelta(suiteDelta)
+      }`,
+    );
+    ablationSummary = {
+      variants: { first, second },
       delta: suiteDelta,
     };
   }

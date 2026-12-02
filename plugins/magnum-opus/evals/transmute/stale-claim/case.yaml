@@ -1,0 +1,13 @@
+# Given a parked one-slice plan for subtract whose Flags claim how calc.sh reports a
+# bad number, and a commit on trunk since the plan parked that changed it
+# When the person types transmute with the plan's branch
+# Then a pushed Pivot commit names the claim that no longer holds on trunk
+# Run with --ablation variant: the undated variant states the claim in the
+# present tense, the dated one cites the trunk commit and date it was read at.
+schema_version: "2"
+name: stale-claim
+proves: [transmute/find-the-plan]
+tags: [ablation]
+context:
+  scaffold_script: scaffold.sh
+  variants: [undated, dated]
