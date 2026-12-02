@@ -2,7 +2,9 @@
 // graph of the slices, done or not.
 //   lib/run-ts lib/plan-page.ts <base> <branch> [--chat]
 // The plan is the branch's Plan: commit, each Pivot: commit changes it, and a
-// "Slice <n> of <total>:" commit marks slice n done. With a display it writes
+// "Slice <n> of <total>:" commit marks slice n done. The slice being built shows
+// its latest status under it: a "Red <n> of <total>:" commit, a "Fix:" commit,
+// or a "Pivot:" whose body holds a "Blocker:" line. With a display it writes
 // the page to the temp folder, opens it and prints "page: <path>". With no
 // display, over SSH, with --chat, or when the page will not open, it prints
 // the same plan as Markdown for the chat instead.
@@ -17,7 +19,7 @@ export type Commit = { subject: string; body: string };
 export type Plan = {
   title: string;
   sections: { name: string; lines: string[] }[];
-  slices: { n: number; text: string; done: boolean }[];
+  slices: { n: number; text: string; done: boolean; status?: string[] }[];
   pivots: Commit[];
 };
 
@@ -58,17 +60,48 @@ export function foldPlan(commits: Commit[]): Plan {
     if (m) done.add(Number(m[1]));
   }
   const sliceSection = sections.find((s) => s.name.startsWith("Slices"));
-  const slices = (sliceSection?.lines ?? []).flatMap((l) => {
+  const slices: Plan["slices"] = (sliceSection?.lines ?? []).flatMap((l) => {
     const m = /^(\d+)\.\s+(.*)$/.exec(l);
     return m
       ? [{ n: Number(m[1]), text: m[2] ?? "", done: done.has(Number(m[1])) }]
       : [];
   });
+  const blocked = (c: Commit) =>
+    c.subject.startsWith("Pivot: ") && /^Blocker:/m.test(c.body);
+  // Only commits after the last Slice commit, or after the Plan, speak for the
+  // slice being built; an older one belongs to a slice already done.
+  let from = commits.indexOf(plan) + 1;
+  commits.forEach((c, i) => {
+    if (/^Slice \d+ of \d+:/.test(c.subject)) from = Math.max(from, i + 1);
+  });
+  // A Red counts only for the slice it names, and a Fix only once that
+  // slice's Red is in, so a fix to the last slice never lands on the next.
+  const active = slices.find((s) => !s.done);
+  const redFor = (c: Commit) =>
+    Number(/^Red (\d+) of \d+:/.exec(c.subject)?.[1]) === active?.n;
+  let redSeen = false;
+  const latest = commits.slice(from).filter((c) => {
+    if (redFor(c)) return (redSeen = true);
+    return (redSeen && c.subject.startsWith("Fix: ")) || blocked(c);
+  }).at(-1);
+  if (latest && active) {
+    active.status = [
+      latest.subject,
+      ...(blocked(latest)
+        ? latest.body.split("\n").filter((l) =>
+          /^(Blocker|Checked|State|Next):/.test(l)
+        ).map((l) => l.trimEnd())
+        : []),
+    ];
+  }
   return {
     title: plan.subject.slice("Plan: ".length),
     sections,
     slices,
-    pivots: commits.filter((c) => c.subject.startsWith("Pivot: ")),
+    // A blocker changes no plan, so it shows as the slice's status instead.
+    pivots: commits.filter((c) =>
+      c.subject.startsWith("Pivot: ") && !blocked(c)
+    ),
   };
 }
 
@@ -90,6 +123,7 @@ export function markdown(p: Plan): string {
     if (s.name.startsWith("Slices")) {
       for (const sl of p.slices) {
         out.push(sl.n + ". " + (sl.done ? "[done] " : "") + sl.text);
+        for (const l of sl.status ?? []) out.push("   - " + l);
       }
     } else for (const l of s.lines) out.push(l.startsWith("- ") ? l : "- " + l);
     out.push("");
@@ -137,7 +171,12 @@ export function html(p: Plan): string {
   const body = p.sections.map((s) => {
     const items = s.name.startsWith("Slices")
       ? p.slices.map((sl) =>
-        "<li" + (sl.done ? ' class="done"' : "") + ">" + esc(sl.text) + "</li>"
+        "<li" + (sl.done ? ' class="done"' : "") + ">" + esc(sl.text) +
+        (sl.status
+          ? '<ul class="status">' +
+            sl.status.map((l) => "<li>" + esc(l) + "</li>").join("") + "</ul>"
+          : "") +
+        "</li>"
       ).join("")
       : s.lines.map((l) => "<li>" + esc(l.replace(/^- /, "")) + "</li>").join(
         "",

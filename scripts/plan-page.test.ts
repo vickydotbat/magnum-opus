@@ -78,6 +78,155 @@ git(
   "Five made a dropped network hang.",
 );
 
+// Slice 2 of the branch's own plan: the active slice's latest status.
+git("switch", "-q", "-c", "blocked", "trunk");
+git(
+  "commit",
+  "-q",
+  "--allow-empty",
+  "-m",
+  "Plan: Sync notes",
+  "-m",
+  "Slices, riskiest first:\n1. Notes sync.\n2. Retries when the network drops.",
+);
+git("commit", "-q", "--allow-empty", "-m", "Slice 1 of 2: Notes sync");
+git("commit", "-q", "--allow-empty", "-m", "Red 2 of 2: retry");
+git(
+  "commit",
+  "-q",
+  "--allow-empty",
+  "-m",
+  "Pivot: Blocked on timeout <5s>",
+  "-m",
+  "Blocker: the retry test hangs past <5s>\nChecked: the clock stub\nState: red test kept\nNext: fake timers",
+);
+
+test("on a blocked branch, the chat shows slice 1 done and the latest blocker under slice 2", () => {
+  const r = spawnSync(runTs, [script, "trunk", "blocked", "--chat"], {
+    cwd: repo,
+    encoding: "utf8",
+    env: gitEnv,
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /1\. \[done\] Notes sync\./);
+  assert.match(
+    r.stdout,
+    /2\. Retries when the network drops\.\n {3}- Pivot: Blocked on timeout <5s>\n {3}- Blocker: the retry test hangs past <5s>\n {3}- Checked: the clock stub\n {3}- State: red test kept\n {3}- Next: fake timers/,
+  );
+  assert.doesNotMatch(r.stdout, /Red 2 of 2: retry/);
+});
+
+test("on a blocked branch, the page shows the same blocker under slice 2, escaped", () => {
+  const r = spawnSync(runTs, [script, "trunk", "blocked"], {
+    cwd: repo,
+    encoding: "utf8",
+    env: {
+      ...gitEnv,
+      TMPDIR: pages,
+      DISPLAY: ":0",
+      WAYLAND_DISPLAY: "",
+      SSH_CONNECTION: "",
+      SSH_TTY: "",
+      SSH_CLIENT: "",
+      MO_OPEN: "true",
+    },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const m = /^page: (.*)$/m.exec(r.stdout);
+  assert.ok(m, r.stdout);
+  const page = readFileSync(m[1] ?? "", "utf8");
+  assert.match(
+    page,
+    /<li class="done">Notes sync\.<\/li><li>Retries when the network drops\.<ul class="status"><li>Pivot: Blocked on timeout &lt;5s&gt;<\/li><li>Blocker: the retry test hangs past &lt;5s&gt;<\/li><li>Checked: the clock stub<\/li><li>State: red test kept<\/li><li>Next: fake timers<\/li><\/ul><\/li>/,
+  );
+  assert.doesNotMatch(page, /<5s>/);
+});
+
+const twoSlices = {
+  subject: "Plan: X",
+  body: "Slices, riskiest first:\n1. A\n2. B",
+};
+const blocker = {
+  subject: "Pivot: Blocked on a flaky clock",
+  body: "Blocker: clock\nChecked: stub\nState: red\nNext: fake it",
+};
+
+test("a blocker before slice 1 is built attaches to slice 1", () => {
+  const p = foldPlan([twoSlices, blocker]);
+  assert.match(markdown(p), /1\. A\n {3}- Pivot: Blocked on a flaky clock\n/);
+  assert.match(
+    html(p),
+    /<li>A<ul class="status"><li>Pivot: Blocked on a flaky clock<\/li>/,
+  );
+});
+
+test("with every slice done, no slice shows a status", () => {
+  const p = foldPlan([
+    twoSlices,
+    { subject: "Slice 1 of 2: A", body: "" },
+    { subject: "Red 2 of 2: B", body: "" },
+    { subject: "Slice 2 of 2: B", body: "" },
+    { subject: "Fix: B broke", body: "" },
+  ]);
+  assert.doesNotMatch(markdown(p), /\n {3}- /);
+  assert.doesNotMatch(html(p), /class="status"/);
+});
+
+test("a plan-only Pivot stays under Changed and gives no slice status", () => {
+  const p = foldPlan([
+    twoSlices,
+    { subject: "Pivot: B goes second", body: "The order changed." },
+  ]);
+  assert.match(markdown(p), /Changed since the plan[^\n]*\n- B goes second/);
+  assert.doesNotMatch(markdown(p), /\n {3}- /);
+  assert.doesNotMatch(html(p), /class="status"/);
+});
+
+test("a Red or a Fix in the active slice shows as its latest status", () => {
+  const red = foldPlan([
+    twoSlices,
+    { subject: "Slice 1 of 2: A", body: "" },
+    { subject: "Red 2 of 2: B fails", body: "" },
+  ]);
+  assert.match(markdown(red), /2\. B\n {3}- Red 2 of 2: B fails/);
+  const fix = foldPlan([
+    twoSlices,
+    { subject: "Red 1 of 2: A fails", body: "" },
+    { subject: "Fix: the runner crashed", body: "" },
+  ]);
+  assert.match(markdown(fix), /1\. A\n {3}- Fix: the runner crashed/);
+  assert.doesNotMatch(markdown(fix), /Red 1 of 2/);
+});
+
+test("a Fix after a slice's commit, before the next slice's Red, gives the next slice no status", () => {
+  const p = foldPlan([
+    twoSlices,
+    { subject: "Slice 1 of 2: A", body: "" },
+    { subject: "Fix: slice 1 left a typo", body: "" },
+  ]);
+  assert.doesNotMatch(markdown(p), /\n {3}- /);
+  assert.doesNotMatch(html(p), /class="status"/);
+});
+
+test("a Red numbered for another slice gives the active slice no status", () => {
+  const p = foldPlan([
+    twoSlices,
+    { subject: "Slice 1 of 2: A", body: "" },
+    { subject: "Red 1 of 2: A again", body: "" },
+  ]);
+  assert.doesNotMatch(markdown(p), /\n {3}- /);
+  assert.doesNotMatch(html(p), /class="status"/);
+});
+
+test("a blocker from before the last slice stays with that slice, not the next", () => {
+  const p = foldPlan([
+    twoSlices,
+    blocker,
+    { subject: "Slice 1 of 2: A", body: "" },
+  ]);
+  assert.doesNotMatch(markdown(p), /\n {3}- /);
+});
+
 function run(env: Record<string, string>, ...extra: string[]) {
   // Empty, not deleted: Deno's spawnSync keeps a parent variable a test deletes.
   const blank = {

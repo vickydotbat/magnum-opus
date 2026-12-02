@@ -1,6 +1,6 @@
 // The commit-title rule, decided once (ADR-0002). On a plan branch, the branch
 // whose first commit past the default branch is a Plan commit, a title takes
-// one of four forms. Every other branch keeps its own style.
+// one of five forms. Every other branch keeps its own style.
 //   commit-title.ts check <message file>   exits 1 with a steer on a bad title
 //   commit-title.ts install                writes the repo's commit-msg hook
 // install writes the hook only where it is free: no commit-msg hook of the
@@ -24,6 +24,7 @@ export const marker = "# magnum-opus commit-title hook";
 export const forms = [
   "Plan: <purpose>",
   "Slice <n> of <total>: <what a user can watch work>",
+  "Red <n> of <total>: <the failing tests>",
   "Pivot: <what changed in the plan>",
   "Fix: <what broke>",
 ];
@@ -44,7 +45,7 @@ export function titleOf(message: string): string {
 export function titleOk(title: string): boolean {
   if (gitOwn.test(title)) return true;
   if (/^(Plan|Pivot|Fix): \S/.test(title)) return true;
-  const m = /^Slice ([1-9]\d*) of ([1-9]\d*): \S/.exec(title);
+  const m = /^(?:Slice|Red) ([1-9]\d*) of ([1-9]\d*): \S/.exec(title);
   return m !== null && Number(m[1]) <= Number(m[2]);
 }
 
