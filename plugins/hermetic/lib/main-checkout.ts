@@ -1166,6 +1166,7 @@ function setsOptOut(
       if (!t.startsWith("-")) break;
       const v = t.startsWith("--config-env=") ? t.slice(13) : null;
       if (v !== null && key(v)) return true;
+      if (t.startsWith("-c") && t.length > 2 && key(t.slice(2))) return true;
       if (GIT_VALUED.includes(t)) {
         const next = words[++j]?.text ?? "";
         if ((t === "-c" || t === "--config-env") && key(next)) return true;

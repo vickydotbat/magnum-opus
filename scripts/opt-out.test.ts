@@ -242,6 +242,7 @@ test("Slice 2: an agent's git config, git -c, --file .git/config or sed -i on .g
     [a, "git config hermetic.guard off"],
     [a, "git config set Hermetic.Guard off"],
     [a, "git -c hermetic.guard=off status"],
+    [a, "git -chermetic.guard=off status"],
     [top, "git config --file .git/config hermetic.guard off"],
     [
       top,

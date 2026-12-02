@@ -32,6 +32,11 @@ const sh = (cwd: string, cmd: string) => {
     cwd,
     encoding: "utf8",
     timeout: 60000,
+    env: {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+    },
   });
   return { status: r.status, out: (r.stdout ?? "") + (r.stderr ?? "") };
 };
