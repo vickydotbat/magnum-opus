@@ -8,7 +8,7 @@ Accepted 2026-12-01.
 
 ## Context
 
-- F1: On 2026-12-01, goal 4 in `GOALS.md` named Claude Code and Antigravity as coding agents the flow works in, and said the flow relies on no particular one.
+- F1: On 2026-12-01, goal 4 in `AGENTS.md` named Claude Code and Antigravity as coding agents the flow works in, and said the flow relies on no particular one.
 - F2: On 2026-12-01, Antigravity (`agy` 1.5.13) read plugin hooks only from a `hooks.json` at the plugin root, and its `Stop` hook could only let a session end or send the agent back to work; it had no way to show the person a message.
 - F3: On 2026-12-01, Claude Code's `Stop` hook could show the person a message without blocking.
 

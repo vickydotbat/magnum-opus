@@ -105,6 +105,7 @@ test("on a blocked branch, the chat shows slice 1 done and the latest blocker un
   const r = spawnSync(runTs, [script, "trunk", "blocked", "--chat"], {
     cwd: repo,
     encoding: "utf8",
+    env: gitEnv,
   });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /1\. \[done\] Notes sync\./);
@@ -120,7 +121,7 @@ test("on a blocked branch, the page shows the same blocker under slice 2, escape
     cwd: repo,
     encoding: "utf8",
     env: {
-      ...process.env,
+      ...gitEnv,
       TMPDIR: pages,
       DISPLAY: ":0",
       WAYLAND_DISPLAY: "",
