@@ -10,6 +10,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
 import { guardOff } from "./opt-out.ts";
+import { listWorktrees } from "./lease.ts";
 import {
   enterSeg,
   FETCH_MS,
@@ -268,18 +269,9 @@ function workOn(
   sha: string,
 ): { step: string; tempWt?: string } {
   const name = src.replace(/^refs\/heads\//, "");
-  let mainWt = "";
-  let path = "";
-  let at = "";
-  for (
-    const line of git(dir, ["worktree", "list", "--porcelain"]).out.split("\n")
-  ) {
-    if (line.startsWith("worktree ")) {
-      at = line.slice(9);
-      if (!mainWt) mainWt = at;
-    }
-    if (line === `branch refs/heads/${name}`) path = at;
-  }
+  const trees = listWorktrees(dir);
+  const mainWt = trees[0]?.path ?? "";
+  const path = trees.find((w) => w.branch === name)?.path ?? "";
   const top = mainWt || dir;
   const isBranch =
     git(dir, ["show-ref", "--verify", "--quiet", `refs/heads/${name}`]).ok;

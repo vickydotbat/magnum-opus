@@ -352,3 +352,54 @@ test("Slice 2: case/esac parens do not corrupt subshell dir tracking", () => {
   refused(run(`(cd /tmp; case x in (y) ls;; esac); echo > a`, top, who), top);
   refused(run(`case x in y) (cd /tmp; :);; esac; echo > a`, top, who), top);
 });
+
+test("Slice 3: symbolic-ref reads pass while writes, deletes and expanded args are refused", () => {
+  const { top, a, who } = boundToA();
+  passes(run("git symbolic-ref --short refs/remotes/origin/HEAD", top, who));
+  for (
+    const cmd of [
+      "git symbolic-ref -qd HEAD",
+      "git symbolic-ref --del HEAD",
+      "git symbolic-ref -m msg HEAD refs/heads/x",
+      'git symbolic-ref HEAD "$T"',
+      'git symbolic-ref "$R"',
+    ]
+  ) {
+    refused(run(cmd, top, who), top);
+  }
+  // Even from the session's own worktree, symbolic-ref targeting main checkout via -C is refused.
+  refused(run(`git -C ${top} symbolic-ref -qd HEAD`, a, who), top);
+});
+
+test("Slice 3: wrapped, forced, expanded and user-locked worktree remove are refused, ignoring stale hermetic lease locks", () => {
+  const { top, a, who } = boundToA();
+  const dirty = join(top, ".worktrees", "dirty");
+  ok(top, "worktree", "add", "-q", "-b", "dirty", dirty);
+  writeFileSync(join(dirty, "untracked.txt"), "keep\n");
+  for (
+    const cmd of [
+      "env git worktree remove .worktrees/dirty -f",
+      "FOO=1 git worktree remove .worktrees/dirty -f",
+      'git worktree remove "$WT"',
+    ]
+  ) {
+    refused(run(cmd, top, who));
+  }
+  const stale = join(top, ".worktrees", "stale");
+  ok(top, "worktree", "add", "-q", "-b", "stale", stale);
+  ok(
+    top,
+    "worktree",
+    "lock",
+    "--reason",
+    "hermetic lease gone (pid 1 start 1)",
+    stale,
+  );
+  passes(run(`git worktree remove ${stale}`, a, who));
+  ok(top, "worktree", "unlock", stale);
+  ok(top, "worktree", "remove", stale);
+  const userLocked = join(top, ".worktrees", "user-locked");
+  ok(top, "worktree", "add", "-q", "-b", "user-locked", userLocked);
+  ok(top, "worktree", "lock", "--reason", "keep me", userLocked);
+  refused(run(`git worktree remove ${userLocked}`, a, who), "locked");
+});

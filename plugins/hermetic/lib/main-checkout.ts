@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
-import { type Holder, holderOf, noteMade } from "./lease.ts";
+import { type Holder, holderOf, listWorktrees, noteMade } from "./lease.ts";
 import { guard, place, unlockCommand } from "./write-guard.ts";
 import { sweep } from "./sweep.ts";
 import { guardOff, KEY, optOutMessage } from "./opt-out.ts";
@@ -564,14 +564,8 @@ function mainCheckout(dir: string): string | null {
 // Worktree paths by the branch each holds.
 function worktrees(top: string): Map<string, string> {
   const map = new Map<string, string>();
-  let path = "";
-  for (
-    const line of git(top, "worktree", "list", "--porcelain").out.split("\n")
-  ) {
-    if (line.startsWith("worktree ")) path = line.slice(9);
-    else if (line.startsWith("branch refs/heads/")) {
-      map.set(line.slice(18), path);
-    }
+  for (const w of listWorktrees(top)) {
+    if (w.branch) map.set(w.branch, w.path);
   }
   return map;
 }
@@ -1164,14 +1158,37 @@ function gitTargets(
   if (sub === "stash" && ["list", "show"].includes(verb)) return [];
   if (sub === "submodule" && ["status", "summary"].includes(verb)) return [];
   // git symbolic-ref <ref> reads a ref; with a second ref it points HEAD or
-  // another ref elsewhere, and with -d it deletes one.
+  // another ref elsewhere, and with -d/--delete (down to --del) it deletes one.
   if (sub === "symbolic-ref") {
     const rest = args.slice(i + 1);
-    const named = rest.filter((w, k) =>
-      !w.text.startsWith("-") && rest[k - 1]?.text !== "-m"
-    );
-    const deletes = rest.some((w) => w.text === "-d" || w.text === "--delete");
-    if (named.length === 1 && !deletes) return [];
+    let seenDash = false;
+    const named: Word[] = [];
+    let deletes = false;
+    for (let k = 0; k < rest.length; k++) {
+      const w = rest[k] as Word;
+      if (w.expands) {
+        named.push(w);
+        continue;
+      }
+      if (!seenDash && w.text === "--") {
+        seenDash = true;
+        continue;
+      }
+      if (!seenDash && (w.text === "-m" || w.text === "--message")) {
+        k++;
+        continue;
+      }
+      if (!seenDash && w.text.startsWith("--message=")) continue;
+      if (!seenDash && w.text.startsWith("-")) {
+        if (
+          /^-[^-]*d/.test(w.text) ||
+          (w.text.startsWith("--del") && "--delete".startsWith(w.text))
+        ) deletes = true;
+        continue;
+      }
+      named.push(w);
+    }
+    if (named.length === 1 && !named[0]?.expands && !deletes) return [];
   }
   if (sub === "worktree") {
     const verb = args[i + 1]?.text ?? "";
@@ -1325,9 +1342,10 @@ function removal(
   known: boolean,
   options: Options,
 ): Decision | null | undefined {
-  if (basename(words[0]?.text ?? "") !== "git") return undefined;
+  const g = skipWrappers(words);
+  if (basename(words[g]?.text ?? "") !== "git") return undefined;
   let where: string | null = known ? dir : null;
-  let i = 1;
+  let i = g + 1;
   for (; i < words.length; i++) {
     const w = words[i] as Word;
     if (w.text === "-C") {
@@ -1342,33 +1360,41 @@ function removal(
     return undefined;
   }
   const rest = words.slice(i + 2);
-  const named = rest.find((w) => !w.text.startsWith("-"));
-  if (!named || named.expands || where === null && !isAbsolute(named.text)) {
-    return undefined;
-  }
-  const forced = rest.some((w) =>
-    w.text === "-f" || w.text === "--force" || /^-f+$/.test(w.text)
-  );
-  const path = resolve(where ?? "/", named.text);
-  const list = git(where ?? dir, "worktree", "list", "--porcelain");
-  if (!list.ok) return undefined;
-  let entry: { path: string; locked: boolean } | null = null;
-  let main = "";
-  for (const block of list.out.split("\n\n")) {
-    const lines = block.split("\n");
-    const p = lines[0]?.startsWith("worktree ") ? lines[0].slice(9) : "";
-    if (!main) main = p;
-    const same = p === path || (() => {
-      try {
-        return realpathSync(p) === realpathSync(path);
-      } catch {
-        return false;
-      }
-    })();
-    if (same) {
-      entry = { path: p, locked: lines.some((l) => l.startsWith("locked")) };
+  let seenDash = false;
+  let forced = false;
+  let named: Word | undefined;
+  for (const w of rest) {
+    if (!seenDash && w.text === "--") {
+      seenDash = true;
+      continue;
     }
+    if (!seenDash && w.text.startsWith("-") && !w.expands) {
+      if (w.text === "--force" || /^-[^-]*f/.test(w.text)) forced = true;
+      continue;
+    }
+    if (!named) named = w;
   }
+  if (!named) return undefined;
+  if (named.expands || (where === null && !isAbsolute(named.text))) {
+    return {
+      kind: "refuse",
+      barrier: true,
+      message:
+        "hermetic: refused. An agent removes only a named, clean leftover worktree, never a path the shell expands or whose folder is unknown.",
+    };
+  }
+  const path = resolve(where ?? "/", named.text);
+  const trees = listWorktrees(where ?? dir, options.deadline);
+  if (!trees.length) return undefined;
+  const main = trees[0]?.path ?? "";
+  const entry = trees.find((w) => {
+    if (w.path === path) return true;
+    try {
+      return realpathSync(w.path) === realpathSync(path);
+    } catch {
+      return false;
+    }
+  }) ?? null;
   if (!entry || entry.path === main || guardOff(entry.path)) return undefined;
   const who = options.who as Holder;
   const held = holderOf(entry.path, options);
@@ -1385,6 +1411,8 @@ function removal(
     };
   }
   if (!existsSync(entry.path)) return null;
+  const userLocked = entry.locked &&
+    !(entry.reason ?? "").startsWith("hermetic lease ");
   const status = git(
     entry.path,
     "status",
@@ -1394,7 +1422,7 @@ function removal(
   );
   const why = forced
     ? "--force throws away what is in it"
-    : entry.locked
+    : userLocked
     ? "it is locked"
     : !status.ok
     ? "git cannot read its state"
@@ -1402,7 +1430,7 @@ function removal(
     ? "it holds uncommitted, untracked or ignored files"
     : "";
   if (!why) return null;
-  const force = entry.locked ? "--force --force" : "--force";
+  const force = userLocked ? "--force --force" : "--force";
   return {
     kind: "refuse",
     barrier: true,

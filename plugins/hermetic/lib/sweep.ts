@@ -22,7 +22,7 @@ import {
 import { dirname, join, sep } from "node:path";
 import process from "node:process";
 import { guardOff } from "./opt-out.ts";
-import { holderOf } from "./lease.ts";
+import { holderOf, listWorktrees } from "./lease.ts";
 
 export const FOLDER = ".worktrees";
 const FOLDERS = [FOLDER, join(".claude", "worktrees")];
@@ -40,34 +40,6 @@ function git(cwd: string, args: string[], timeout = 5000) {
     env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
   });
   return { ok: r.status === 0, out: (r.stdout ?? "").trim() };
-}
-
-type Tree = {
-  path: string;
-  head: string;
-  branch?: string;
-  locked: boolean;
-  reason?: string;
-};
-
-function list(top: string): Tree[] {
-  const out: Tree[] = [];
-  let cur: Tree | null = null;
-  for (
-    const line of git(top, ["worktree", "list", "--porcelain"]).out.split("\n")
-  ) {
-    if (line.startsWith("worktree ")) {
-      cur = { path: line.slice(9), head: "", locked: false };
-      out.push(cur);
-    } else if (!cur) continue;
-    else if (line.startsWith("HEAD ")) cur.head = line.slice(5);
-    else if (line.startsWith("branch refs/heads/")) cur.branch = line.slice(18);
-    else if (line === "locked" || line.startsWith("locked ")) {
-      cur.locked = true;
-      cur.reason = line.slice(7);
-    }
-  }
-  return out;
 }
 
 function base(top: string): string | null {
@@ -191,7 +163,7 @@ export function sweep(
 
 function sweepUntil(cwd: string, fetch: boolean): Swept {
   const removed: string[] = [];
-  const trees = list(cwd);
+  const trees = listWorktrees(cwd, until);
   const main = trees[0];
   if (!main) return { removed };
   const top = main.path;

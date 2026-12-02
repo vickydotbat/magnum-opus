@@ -333,19 +333,42 @@ function withMutex<T>(file: string, deadline: number, fn: () => T): T {
   }
 }
 
+export type Worktree = {
+  path: string;
+  head: string;
+  branch?: string;
+  locked: boolean;
+  reason?: string;
+};
+
+export function listWorktrees(
+  cwd: string,
+  deadline = Date.now() + BUDGET_MS,
+): Worktree[] {
+  const out: Worktree[] = [];
+  let cur: Worktree | null = null;
+  for (
+    const line of git(cwd, deadline, "worktree", "list", "--porcelain").out
+      .split("\n")
+  ) {
+    if (line.startsWith("worktree ")) {
+      cur = { path: line.slice(9), head: "", locked: false };
+      out.push(cur);
+    } else if (!cur) continue;
+    else if (line.startsWith("HEAD ")) cur.head = line.slice(5);
+    else if (line.startsWith("branch refs/heads/")) cur.branch = line.slice(18);
+    else if (line === "locked" || line.startsWith("locked ")) {
+      cur.locked = true;
+      cur.reason = line.slice(7);
+    }
+  }
+  return out;
+}
+
 // The worktree's git lock reason: "" for a lock with none, null for no lock.
 function gitLock(t: string, deadline: number): string | null {
-  const lines = git(t, deadline, "worktree", "list", "--porcelain").out.split(
-    "\n",
-  );
-  const at = lines.indexOf(`worktree ${t}`);
-  if (at < 0) return null;
-  for (let i = at + 1; i < lines.length && lines[i] !== ""; i++) {
-    const l = lines[i] ?? "";
-    if (l === "locked") return "";
-    if (l.startsWith("locked ")) return l.slice(7);
-  }
-  return null;
+  const entry = listWorktrees(t, deadline).find((w) => w.path === t);
+  return entry?.locked ? (entry.reason ?? "") : null;
 }
 
 export function claim(
