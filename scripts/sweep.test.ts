@@ -461,15 +461,10 @@ test("an ended session's worktree that is not landed stays, and stays locked", (
   );
 });
 
-// A worktree a hermetic session leased, which locks it in git with the
-// reason "hermetic lease <session> (pid <id> start <time>)".
+// A worktree a hermetic session leased.
 function leasedWorktree(r: Repo, name: string, pid: number) {
   const wt = worktree(r, name);
   assert.equal(claim(wt, { session: `s-${name}`, pid }).kind, "claimed");
-  assert.match(
-    ok(r.dir, "worktree", "list", "--porcelain"),
-    /locked hermetic lease /,
-  );
   age(wt);
   return wt;
 }
@@ -490,7 +485,6 @@ test(
   () => {
     const r = repo();
     const wt = leasedWorktree(r, "fix", process.pid);
-    ok(r.dir, "worktree", "unlock", wt);
     ok(
       r.dir,
       "worktree",
@@ -505,3 +499,23 @@ test(
     assert.ok(listed(r, wt));
   },
 );
+
+test("a legacy stale hermetic lease git lock is unlocked even on an unmerged dirty worktree", () => {
+  const r = repo();
+  const wt = worktree(r, "dirty");
+  writeFileSync(join(wt, "untracked.txt"), "keep\n");
+  ok(
+    r.dir,
+    "worktree",
+    "lock",
+    "--reason",
+    `hermetic lease s-dirty (pid ${deadPid()} start 1)`,
+    wt,
+  );
+  sessionStart(r.dir);
+  assert.ok(listed(r, wt));
+  assert.doesNotMatch(
+    ok(r.dir, "worktree", "list", "--porcelain"),
+    /locked hermetic lease /,
+  );
+});

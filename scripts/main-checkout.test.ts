@@ -417,9 +417,21 @@ test("offline, with no record of origin's default branch, a new branch starts wh
   assert.equal(ok(join(dir, ".worktrees", "fix"), "rev-parse", "HEAD"), head);
 });
 
-test("git checkout -B on the current branch passes, since it stays on it", () => {
+test("git checkout -B and git switch -C on the current branch in the main checkout are refused", () => {
   const dir = repo();
-  assert.deepEqual(hookOn(dir, "git checkout -B main origin/main"), {});
+  writeFileSync(join(dir, "two.txt"), "two\n");
+  ok(dir, "add", "two.txt");
+  ok(dir, "commit", "-q", "-m", "two");
+  for (
+    const cmd of [
+      "git checkout -B main HEAD~1",
+      "git switch -C main HEAD~1",
+      "git checkout -B main origin/main",
+    ]
+  ) {
+    const out = hookOn(dir, cmd);
+    assert.equal(out.hookSpecificOutput?.permissionDecision, "deny", cmd);
+  }
 });
 
 test("wrapped, expanded and trailing-dash forms are caught", () => {

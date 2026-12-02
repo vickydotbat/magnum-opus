@@ -19,9 +19,9 @@ import {
   statSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import process from "node:process";
-import { guardOff } from "./opt-out.ts";
+import { guardOff, optOutMessage } from "./opt-out.ts";
 import { fileURLToPath } from "node:url";
 import {
   claim,
@@ -73,18 +73,11 @@ export const unlockCommand = (worktree: string) =>
     quote(worktree)
   }`;
 
-// Where a path really lands: the real top of its worktree, the repository's
-// real git common folder, and whether that worktree is the main checkout. Null
-// outside every repository. A path inside a .git folder is judged as the
-// checkout that holds that folder.
-type Place = { top: string; repo: string; main: boolean };
-export function place(path: string, deadline: number): Place | null {
+function realPath(path: string): string | null {
   let p = resolve(path);
-  let real: string | null = null;
-  for (let i = 0; i < 64 && real === null; i++) {
+  for (let i = 0; i < 64; i++) {
     try {
-      real = realpathSync(p);
-      break;
+      return realpathSync(p);
     } catch {
       // not there yet, or a symlink to nowhere
     }
@@ -101,6 +94,23 @@ export function place(path: string, deadline: number): Place | null {
       p = up;
     }
   }
+  return null;
+}
+
+const isGitConfig = (path: string): boolean => {
+  const real = realPath(dirname(resolve(path)));
+  const full = real ? join(real, basename(resolve(path))) : resolve(path);
+  return ["config", "config.worktree"].includes(basename(full)) &&
+    full.split(/[\\/]/).includes(".git");
+};
+
+// Where a path really lands: the real top of its worktree, the repository's
+// real git common folder, and whether that worktree is the main checkout. Null
+// outside every repository. A path inside a .git folder is judged as the
+// checkout that holds that folder.
+type Place = { top: string; repo: string; main: boolean };
+export function place(path: string, deadline: number): Place | null {
+  let real = realPath(path);
   if (real === null) return null;
   const parts = real.split(sep);
   const g = parts.indexOf(".git");
@@ -186,23 +196,26 @@ const thereMessage = (top: string, own: string) =>
 export function guard(path: string, who: Holder, opts: Options = {}): Verdict {
   const deadline = opts.deadline ?? Date.now() + BUDGET_MS;
   const now = opts.now ?? Date.now();
+  const configEdit = isGitConfig(path);
   const at = place(path, deadline);
-  if (!at || guardOff(at.top)) return PASS;
+  if (!at || guardOff(at.top)) {
+    return configEdit ? deny(optOutMessage) : PASS;
+  }
   const mine = heartbeat(who, { deadline, now });
   const own = mine.find((l) => l.repo === at.repo);
   const held = holderOf(at.top, { deadline, now });
-  if (held && held.session !== who.session && held.pid !== who.pid) {
+  if (held && held.session !== who.session) {
     return deny(heldMessage(at.top, held));
   }
   if (
     opts.cwd !== undefined &&
     (opts.tempRoots ?? tempRoots()).some((r) => under(at.top, r)) &&
     place(opts.cwd, deadline)?.repo !== at.repo
-  ) return PASS;
+  ) return configEdit ? deny(optOutMessage) : PASS;
   // Another repository nested in the session's own worktree is part of it.
   if (
     mine.some((l) => l.repo !== at.repo && at.top.startsWith(l.worktree + sep))
-  ) return PASS;
+  ) return configEdit ? deny(optOutMessage) : PASS;
   if (at.main) {
     // The session's worktree in this repository: the one it holds, or the
     // one a branch change it made was rewritten into.
@@ -213,6 +226,7 @@ export function guard(path: string, who: Holder, opts: Options = {}): Verdict {
       (it && !it.main && it.top === made && it.repo === at.repo ? made : null);
     return deny(there ? thereMessage(at.top, there) : mainMessage(at.top));
   }
+  if (configEdit) return deny(optOutMessage);
   if (own && own.worktree !== at.top) return deny(ownMessage(at.top, own));
   if (own || held) return PASS;
   const c = claim(at.top, who, { deadline, now });

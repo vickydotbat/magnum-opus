@@ -172,7 +172,7 @@ test("of sessions claiming one worktree at once, exactly one holds it, and the r
     );
   }
   heldBy(wt, winner);
-  assert.equal(lockOf(top, wt)?.startsWith(`hermetic lease ${winner} `), true);
+  assert.equal(lockOf(top, wt), null);
   assert.equal(release(wt, winner), true);
   assert.equal(lockOf(top, wt), null);
   assert.equal(claim(wt, { session: "next", pid: me }).kind, "claimed");
@@ -201,17 +201,17 @@ test(
 );
 
 test(
-  "a lease held by a zombie process is evicted, even with its git lock still set",
+  "a lease held by a zombie process is evicted",
   { skip: !hasProc },
   async () => {
     const { top, wt } = repo();
     const zombie = await zombieProcess();
     assert.ok(zombie !== null, "no zombie after five tries");
     assert.equal(claim(wt, { session: "zombie", pid: zombie }).kind, "claimed");
-    assert.equal(lockOf(top, wt)?.startsWith("hermetic lease zombie "), true);
+    assert.equal(lockOf(top, wt), null);
     assert.equal(claim(wt, { session: "new", pid: me }).kind, "claimed");
     heldBy(wt, "new");
-    assert.equal(lockOf(top, wt)?.startsWith("hermetic lease new "), true);
+    assert.equal(lockOf(top, wt), null);
   },
 );
 
@@ -302,7 +302,7 @@ test("an evicted holder's heartbeat and release touch nothing of the new holder'
   assert.equal(touch(wt, "old"), false);
   assert.equal(release(wt, "old"), false);
   heldBy(wt, "new");
-  assert.equal(lockOf(top, wt)?.startsWith("hermetic lease new "), true);
+  assert.equal(lockOf(top, wt), null);
 });
 
 test("a corrupt lease file heals on the next claim", () => {
@@ -339,19 +339,14 @@ test("a read-only .git skips the git lock and still claims", {
   heldBy(wt, "new");
 });
 
-test("a git lock left by a hermetic session with no lease never blocks a claim, and takes the new holder's name", () => {
+test("claim never sets a git lock, so a clean leftover worktree after PID exit can be removed without unlocking", () => {
   const { top, wt } = repo();
-  ok(
-    top,
-    "worktree",
-    "lock",
-    "--reason",
-    "hermetic lease gone (pid 1 start 1)",
-    wt,
-  );
-  assert.equal(claim(wt, { session: "new", pid: me }).kind, "claimed");
-  heldBy(wt, "new");
-  assert.equal(lockOf(top, wt)?.startsWith("hermetic lease new "), true);
+  const dead = spawnSync("true").pid as number;
+  const got = claim(wt, { session: "crashed", pid: dead });
+  assert.equal(got.kind, "claimed");
+  assert.equal((got as Extract<Claim, { kind: "claimed" }>).gitLocked, false);
+  assert.equal(lockOf(top, wt), null);
+  ok(top, "worktree", "remove", wt);
 });
 
 test("another tool's git lock never blocks a claim, and stays as it was", () => {

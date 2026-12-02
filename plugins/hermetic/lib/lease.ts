@@ -348,20 +348,6 @@ function gitLock(t: string, deadline: number): string | null {
   return null;
 }
 
-const ours = (reason: string | null) =>
-  reason !== null && reason.startsWith("hermetic lease ");
-
-function relock(t: string, l: Lease, deadline: number): boolean {
-  const want = lockReason(l);
-  const cur = gitLock(t, deadline);
-  if (cur === want) return true;
-  if (cur !== null) {
-    if (!ours(cur)) return false; // another tool's lock stays
-    if (!git(t, deadline, "worktree", "unlock", t).ok) return false;
-  }
-  return git(t, deadline, "worktree", "lock", "--reason", want, t).ok;
-}
-
 export function claim(
   worktree: string,
   holder: Holder,
@@ -403,7 +389,7 @@ export function claim(
     return null;
   });
   if (held) return { kind: "denied", holder: held };
-  return { kind: "claimed", lease: mine, gitLocked: relock(t, mine, deadline) };
+  return { kind: "claimed", lease: mine, gitLocked: false };
 }
 
 // The heartbeat: refreshes the session's own lease, and nothing else.
@@ -424,7 +410,7 @@ export function touch(
   });
 }
 
-// Ends the session's own lease and its git lock; another holder's stay.
+// Ends the session's own lease; another holder's stays.
 export function release(
   worktree: string,
   session: string,
@@ -440,11 +426,7 @@ export function release(
     unlinkSync(file);
     return cur;
   });
-  if (!gone) return false;
-  if (gitLock(t, deadline) === lockReason(gone)) {
-    git(t, deadline, "worktree", "unlock", t);
-  }
-  return true;
+  return Boolean(gone);
 }
 
 // Every lease file that reads as a lease, live or not.

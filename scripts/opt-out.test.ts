@@ -286,3 +286,72 @@ test("Slice 2: an agent's git config, git -c, --file .git/config or sed -i on .g
     "pass",
   );
 });
+
+test("Slice 1: from an opted-out repo, commands targeting a guarded repo are still intercepted", () => {
+  const off = repo();
+  ok(off.top, "config", "hermetic.guard", "off");
+  const guarded = repo();
+  assert.equal(
+    claudeVerdict(hook(
+      "main-checkout.ts",
+      claude(sid(), off.top, "Bash", {
+        command: `cd ${guarded.top} && git switch -c x`,
+      }),
+    )),
+    "rewrite",
+    `cd ${guarded.top} && git switch -c x`,
+  );
+  assert.equal(
+    claudeVerdict(
+      hook(
+        "main-checkout.ts",
+        claude(sid(), off.top, "Bash", {
+          command: `GIT_DIR=${join(guarded.top, ".git")} git switch -c x`,
+        }),
+      ),
+    ),
+    "deny",
+    `GIT_DIR=${join(guarded.top, ".git")} git switch -c x`,
+  );
+});
+
+test("Slice 1: Edit on config.worktree or env config opt-outs are refused", () => {
+  const { top, a } = repo();
+  assert.equal(
+    claudeVerdict(hook(
+      "write-guard.ts",
+      claude(sid(), a, "Edit", {
+        file_path: join(top, ".git", "worktrees", "a", "config.worktree"),
+        old_string: "",
+        new_string: "[hermetic]\n\tguard = off\n",
+      }),
+    )),
+    "deny",
+    "Edit .git/worktrees/a/config.worktree",
+  );
+  assert.equal(
+    agyVerdict(hook(
+      "antigravity.ts",
+      agy(sid(), a, "replace_file_content", {
+        TargetFile: join(top, ".git", "worktrees", "a", "config.worktree"),
+      }),
+      ["PreToolUse"],
+    )),
+    "deny",
+    "Antigravity Edit .git/worktrees/a/config.worktree",
+  );
+  for (
+    const command of [
+      `GIT_CONFIG_PARAMETERS="'hermetic.guard=off'" git status`,
+      `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=hermetic.guard GIT_CONFIG_VALUE_0=off git status`,
+    ]
+  ) {
+    assert.equal(
+      claudeVerdict(
+        hook("main-checkout.ts", claude(null, a, "Bash", { command })),
+      ),
+      "deny",
+      command,
+    );
+  }
+});

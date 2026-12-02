@@ -207,6 +207,15 @@ function sweepUntil(cwd: string, fetch: boolean): Swept {
   const here = real(cwd);
   for (const t of ours) {
     if (Date.now() >= until) break;
+    if (
+      t.locked &&
+      (t.reason ?? "").startsWith("hermetic lease ") &&
+      ended(t.reason, t.path) &&
+      git(top, ["worktree", "unlock", t.path]).ok
+    ) {
+      t.locked = false;
+      t.reason = undefined;
+    }
     if (t.locked && !ended(t.reason, t.path)) continue;
     if (!t.branch || inside(here, real(t.path))) continue;
     if (!ownCommit(top, t.branch) || !idle(t.path)) continue;
@@ -225,13 +234,9 @@ function sweepUntil(cwd: string, fetch: boolean): Swept {
     if (!flags.ok || /^([a-z]|S) /m.test(flags.out)) continue;
     if (until - Date.now() < 1000) break;
     if (t.locked && !git(top, ["worktree", "unlock", t.path]).ok) continue;
-    const gone = spawnSync("git", ["worktree", "remove", t.path], {
-      cwd: top,
-      timeout: Math.max(1, Math.min(10000, until - Date.now())),
-      stdio: "ignore",
-    });
-    if (gone.status !== 0) {
-      if (t.locked) {
+    const gone = git(top, ["worktree", "remove", t.path], 10000);
+    if (!gone.ok) {
+      if (t.locked && !(t.reason ?? "").startsWith("hermetic lease ")) {
         git(top, ["worktree", "lock", "--reason", t.reason ?? "", t.path]);
       }
       continue;

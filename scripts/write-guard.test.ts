@@ -210,11 +210,11 @@ test("a session never holds two worktrees, even once its first lease went idle",
   assert.deepEqual(leasesOf(me.session).map((l) => l.worktree), [a]);
 });
 
-test("a subagent in its parent's process shares the parent's worktree", () => {
+test("two sessions sharing a PID cannot write into each other's worktree", () => {
   const { b } = repo();
   const pid = otherAgent();
-  assert.equal(claim(b, { session: "parent", pid }).kind, "claimed");
-  passes(guard(join(b, "x"), { session: "subagent", pid }));
+  assert.equal(claim(b, { session: "first", pid }).kind, "claimed");
+  denied(guard(join(b, "x"), { session: "second", pid }), "first");
 });
 
 test("a session holds one worktree per repository", () => {

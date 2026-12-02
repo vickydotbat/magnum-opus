@@ -8,7 +8,7 @@ import { appendFileSync, existsSync, mkdirSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
 import { type Holder, holderOf, noteMade } from "./lease.ts";
-import { guard, unlockCommand } from "./write-guard.ts";
+import { guard, place, unlockCommand } from "./write-guard.ts";
 import { sweep } from "./sweep.ts";
 import { guardOff, KEY, optOutMessage } from "./opt-out.ts";
 
@@ -456,6 +456,7 @@ export type GitCall = {
   args: Word[];
   raw: boolean;
   workTree?: string;
+  gitDir?: string;
 };
 
 export function gitCall(
@@ -465,9 +466,17 @@ export function gitCall(
 ): GitCall | null {
   let i = skipWrappers(words);
   if (basename(words[i]?.text ?? "") !== "git") return null;
-  i++;
   let raw = false;
   let workTree: string | undefined;
+  let gitDir: string | undefined;
+  const gitDirEnv = words.slice(0, i).findLast((w) =>
+    w.text.startsWith("GIT_DIR=")
+  );
+  if (gitDirEnv) {
+    raw = true;
+    if (!gitDirEnv.expands) gitDir = resolve(dir, gitDirEnv.text.slice(8));
+  }
+  i++;
   for (; i < words.length; i++) {
     const w = words[i] as Word;
     const a = w.text;
@@ -483,17 +492,23 @@ export function gitCall(
       if (a === "--work-tree" && p && !p.expands) {
         workTree = resolve(dir, p.text);
       }
+      if (a === "--git-dir" && p && !p.expands) {
+        gitDir = resolve(dir, p.text);
+      }
     } else if (a.startsWith("--git-dir=") || a.startsWith("--work-tree=")) {
       raw = true;
       if (a.startsWith("--work-tree=") && !w.expands) {
         workTree = resolve(dir, a.slice(12));
+      }
+      if (a.startsWith("--git-dir=") && !w.expands) {
+        gitDir = resolve(dir, a.slice(10));
       }
     } else if (a.startsWith("-")) continue;
     else break;
   }
   const sub = words[i]?.text;
   if (!sub || !subs.includes(sub)) return null;
-  return { dir, sub, args: words.slice(i + 1), raw, workTree };
+  return { dir, sub, args: words.slice(i + 1), raw, workTree, gitDir };
 }
 
 // The top of the main checkout that holds dir, or null when dir is in a
@@ -707,12 +722,11 @@ export function decide(
 ): Decision {
   options = { ...options, cwd };
   const segs = segments(command);
-  // A repo whose person set hermetic.guard off is left alone, but for the
-  // routes that set it.
-  const off = guardOff(cwd);
   if (!segs) {
     // An open quote: a shell would refuse it too, unless it reads more.
-    const top = !off && looksLikeSwitch(command) ? mainCheckout(cwd) : null;
+    const top = !guardOff(cwd) && looksLikeSwitch(command)
+      ? mainCheckout(cwd)
+      : null;
     return top
       ? {
         kind: "refuse",
@@ -731,7 +745,6 @@ export function decide(
     if (setsOptOut(seg.writes, words, dir, known)) {
       return { kind: "refuse", barrier: true, message: optOutMessage };
     }
-    if (off) continue;
     if (options.who) {
       const stop = barrier(seg.writes, words, dir, known, options);
       if (stop) return stop;
@@ -754,7 +767,15 @@ export function decide(
     }
     const call = gitCall(words, dir);
     if (!call) continue;
-    const top = mainCheckout(call.dir);
+    let top: string | null = null;
+    if (call.gitDir) {
+      if (guardOff(call.gitDir)) continue;
+      const at = place(call.gitDir, options.deadline ?? Date.now() + 5000);
+      top = at?.main ? at.top : null;
+    } else {
+      if (guardOff(call.dir)) continue;
+      top = mainCheckout(call.dir);
+    }
     if (!top) {
       // A switch in a linked worktree changes that worktree's files.
       const checkDirs = call.workTree ? [call.dir, call.workTree] : [call.dir];
@@ -1157,6 +1178,12 @@ function setsOptOut(
   dir: string,
   known: boolean,
 ): boolean {
+  if (
+    words.some((w) =>
+      /^GIT_CONFIG_PARAMETERS=.*hermetic\.guard/i.test(w.text) ||
+      /^GIT_CONFIG_KEY_\d+=hermetic\.guard$/i.test(w.text)
+    )
+  ) return true;
   const i = skipWrappers(words);
   if (basename(words[i]?.text ?? "") === "git") {
     const key = (t: string) => t.toLowerCase().split("=")[0] === KEY;
@@ -1207,7 +1234,7 @@ function barrier(
   const path = j >= 0 ? words[j + 2] : undefined;
   if (path && !path.expands && (known || isAbsolute(path.text))) {
     const held = holderOf(resolve(dir, path.text), options);
-    if (held && held.session !== who.session && held.pid !== who.pid) {
+    if (held && held.session !== who.session) {
       return {
         kind: "refuse",
         barrier: true,
@@ -1291,11 +1318,11 @@ function removal(
       entry = { path: p, locked: lines.some((l) => l.startsWith("locked")) };
     }
   }
-  if (!entry || entry.path === main) return undefined;
+  if (!entry || entry.path === main || guardOff(entry.path)) return undefined;
   const who = options.who as Holder;
   const held = holderOf(entry.path, options);
   if (held && held.session === who.session) return undefined;
-  if (held && held.pid !== who.pid) {
+  if (held) {
     return {
       kind: "refuse",
       barrier: true,
@@ -1343,9 +1370,14 @@ function rewrite(
 ): Decision {
   const name = ask.name;
   const current = git(top, "branch", "--show-current").out;
-  // Already on it: git switch main on main is a no-op, and git checkout -B
-  // main <start> on main resets the branch without changing it.
-  if (name === current && (ask.kind === "branch" || ask.force)) return PASS;
+  // Already on it: git switch main on main is a no-op, while -B/-C resets it.
+  if (name === current && ask.kind === "branch") return PASS;
+  if (name === current && ask.kind === "new" && ask.force) {
+    return {
+      kind: "refuse",
+      message: steer(top, `resets ${name} in the main checkout`),
+    };
+  }
   if (!git(top, "check-ref-format", "--branch", name).ok) return PASS; // git refuses it itself
   if (
     ask.kind === "new" && !ask.force &&
