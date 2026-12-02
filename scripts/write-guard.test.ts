@@ -23,7 +23,11 @@ import {
   IDLE_TTL_MS,
   leaseDir,
 } from "../plugins/hermetic/lib/lease.ts";
-import { guard, type Verdict } from "../plugins/hermetic/lib/write-guard.ts";
+import {
+  guard,
+  tempRoots,
+  type Verdict,
+} from "../plugins/hermetic/lib/write-guard.ts";
 
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), "hermetic-write.")));
 const children: number[] = [];
@@ -262,4 +266,57 @@ test("a worktree of the same repository nested in the session's own, held by ano
   const pid = otherAgent();
   assert.equal(claim(inner, { session: "holder", pid }).kind, "claimed");
   denied(guard(join(inner, "f.txt"), me), "holder");
+});
+
+test("Slice 4: a repo under the temp folder that the session does not work in is left alone; one outside it is not", () => {
+  const own = repo();
+  const fixture = repo();
+  const me = session();
+  passes(guard(join(own.a, "x.txt"), me, { cwd: own.a }));
+  passes(guard(join(fixture.top, "README.md"), me, { cwd: own.a }));
+  passes(guard(join(fixture.b, "x.txt"), me, { cwd: own.a }));
+  // The same repo, with the temp folder somewhere else, is guarded.
+  denied(
+    guard(join(fixture.top, "README.md"), me, {
+      cwd: own.a,
+      tempRoots: [join(scratch, "elsewhere")],
+    }),
+    fixture.top,
+  );
+  // With no working folder given, the guard judges as before.
+  denied(guard(join(fixture.top, "README.md"), me), fixture.top);
+});
+
+test("Slice 4: a temp repo another live session holds is still refused", () => {
+  const own = repo();
+  const fixture = repo();
+  const pid = otherAgent();
+  assert.equal(
+    claim(fixture.b, { session: "other-session", pid }).kind,
+    "claimed",
+  );
+  denied(
+    guard(join(fixture.b, "x.txt"), session(), { cwd: own.a }),
+    "other-session",
+  );
+});
+
+test("Slice 4: the temp folder is matched by real path, from TMPDIR and /tmp", () => {
+  const real = join(scratch, `tmp-real${n++}`);
+  mkdirSync(real);
+  const link = join(scratch, `tmp-link${n++}`);
+  symlinkSync(real, link);
+  const roots = tempRoots({ TMPDIR: link });
+  assert.ok(roots.includes(real), JSON.stringify(roots));
+  assert.ok(roots.includes(realpathSync("/tmp")), JSON.stringify(roots));
+  assert.ok(!roots.includes(link));
+  // A fixture reached through the symlinked TMPDIR is under it.
+  const own = repo();
+  ok(real, "init", "-q", "-b", "main", "f");
+  passes(
+    guard(join(link, "f", "x.txt"), session(), {
+      cwd: own.a,
+      tempRoots: roots,
+    }),
+  );
 });

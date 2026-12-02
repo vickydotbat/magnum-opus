@@ -10,7 +10,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import type {
@@ -341,6 +341,11 @@ export const agyAdapter: HarnessAdapter = {
     const stagedDir = join(opts.workdir, ".agents", "plugins", opts.pluginName);
     if (opts.pluginMode === "working-tree") {
       copyPluginTree(opts.pluginDir, stagedDir);
+      for (const d of opts.pluginDirs ?? []) {
+        const name = basename(d);
+        if (name === opts.pluginName) continue;
+        copyPluginTree(d, join(opts.workdir, ".agents", "plugins", name));
+      }
     } else {
       const manifestDir = join(stagedDir, ".antigravity-plugin");
       mkdirSync(manifestDir, { recursive: true });

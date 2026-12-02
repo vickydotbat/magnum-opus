@@ -1,6 +1,12 @@
 // Portable plugin eval runner orchestrating scaffold setup, harness execution,
 // skill-activation checks, grading, and temp cleanup.
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -17,6 +23,7 @@ import {
   Semaphore,
 } from "./judge.ts";
 import { isolatedGitEnv, ProcessTracker, spawnManaged } from "./process.ts";
+import { exportPlugins, smokeHooks, writeRecord } from "./front-to-back.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -35,6 +42,12 @@ export type CliOptions = {
   resultsDir?: string;
   keepTemp: boolean;
   help: boolean;
+  // Runs the front-to-back cases of every plugin on HEAD's own plugins.
+  frontToBack: boolean;
+  // Every plugin folder a run loads, and the folder they sit in, set by the
+  // front-to-back run.
+  pluginDirs?: string[];
+  pluginsBase?: string;
 };
 
 function takeArgValue(
@@ -69,6 +82,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
   let resultsDir: string | undefined;
   let keepTemp = false;
   let help = false;
+  let frontToBack = false;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
@@ -76,6 +90,8 @@ export function parseCliArgs(argv: string[]): CliOptions {
       help = true;
     } else if (arg === "--keep-temp") {
       keepTemp = true;
+    } else if (arg === "--front-to-back") {
+      frontToBack = true;
     } else if (arg === "--plugin" || arg.startsWith("--plugin=")) {
       if (plugin !== undefined) {
         throw new Error("give --plugin once");
@@ -169,6 +185,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     resultsDir,
     keepTemp,
     help,
+    frontToBack,
   };
 }
 
@@ -216,7 +233,7 @@ function getAdapter(name: string): HarnessAdapter {
 
 function printUsage(): void {
   console.log(
-    "usage: scripts/eval [--plugin <name>] [--case <name>] [--tag <tag>] [--harness agy|claude] [--model <slug>] [--runs <n>] [--judge harness|cmd] [--judge-model <slug>] [--judge-cmd <cmd>] [--judge-concurrency <n>] [--ablation plugin|none] [--results-dir <dir>] [--keep-temp]",
+    "usage: scripts/eval [--plugin <name>] [--case <name>] [--tag <tag>] [--harness agy|claude] [--model <slug>] [--runs <n>] [--judge harness|cmd] [--judge-model <slug>] [--judge-cmd <cmd>] [--judge-concurrency <n>] [--ablation plugin|none] [--results-dir <dir>] [--keep-temp] [--front-to-back]",
   );
 }
 
@@ -308,6 +325,7 @@ async function runSingleCase(
       evalCase,
       pluginMode,
       model: options.model,
+      pluginDirs: options.pluginDirs,
       tracker,
     });
 
@@ -320,6 +338,7 @@ async function runSingleCase(
         evalCase,
         pluginMode,
         model: options.model,
+        pluginDirs: options.pluginDirs,
         tracker,
       });
     } catch (e) {
@@ -519,10 +538,85 @@ function makeTimestampDir(baseDir: string, timestamp: string): string {
   return candidate;
 }
 
-export async function runCli(argv: string[]): Promise<number> {
+// The front-to-back run: every plugin's cases tagged front-to-back, run on
+// HEAD's own plugins, exported from the commit and loaded together, after each
+// hook they declare has run once. A pass is recorded for HEAD's plugins tree,
+// which lets a push of that tree through the push check.
+async function runFrontToBack(argv: string[]): Promise<number> {
+  if (argv.some((a) => /^--(plugin|case|tag|ablation)(=|$)/.test(a))) {
+    console.error(
+      "scripts/eval: --front-to-back picks its own plugins and cases; leave out --plugin, --case, --tag and --ablation.",
+    );
+    return 2;
+  }
+  const exported = exportPlugins(root);
+  if (!exported) {
+    console.error("scripts/eval: HEAD has no plugins folder to run.");
+    return 2;
+  }
+  try {
+    const names = readdirSync(exported.dir).sort();
+    const failures = smokeHooks(exported.dir);
+    for (const f of failures) console.log(`FAIL hook ${f}`);
+    if (failures.length > 0) {
+      console.log(
+        `front-to-back: failed on ${
+          exported.commit.slice(0, 12)
+        }: a hook does not run.`,
+      );
+      return 1;
+    }
+    const pluginDirs = names.map((p) => join(exported.dir, p));
+    let ran = 0;
+    let code = 0;
+    for (const plugin of names) {
+      const dir = join(exported.dir, plugin);
+      if (!existsSync(join(dir, "evals"))) continue;
+      const tagged = discoverCases(dir).map((d) =>
+        loadCase(d, join(dir, "evals"))
+      ).filter((c) => c.tags.includes("front-to-back"));
+      if (tagged.length === 0) continue;
+      ran++;
+      const rest = argv.filter((a) => a !== "--front-to-back");
+      const own = parseCliArgs(rest);
+      const c = await runCli([], {
+        ...own,
+        plugin,
+        tags: ["front-to-back"],
+        pluginDirs,
+        pluginsBase: exported.dir,
+        resultsDir: own.resultsDir ??
+          join(root, "plugins", plugin, "evals", "results"),
+      });
+      if (c !== 0) code = c;
+    }
+    if (ran === 0) {
+      console.log("front-to-back: no case is tagged front-to-back.");
+      return 1;
+    }
+    if (code !== 0) {
+      console.log(`front-to-back: failed on ${exported.commit.slice(0, 12)}.`);
+      return code;
+    }
+    writeRecord(root, exported.tree, exported.commit);
+    console.log(
+      `front-to-back: passed on ${
+        exported.commit.slice(0, 12)
+      }; a push of its plugins goes through.`,
+    );
+    return 0;
+  } finally {
+    rmSync(dirname(exported.dir), { recursive: true, force: true });
+  }
+}
+
+export async function runCli(
+  argv: string[],
+  given?: CliOptions,
+): Promise<number> {
   let options: CliOptions;
   try {
-    options = parseCliArgs(argv);
+    options = given ?? parseCliArgs(argv);
   } catch (e) {
     console.error(`scripts/eval: ${(e as Error).message}`);
     return 2;
@@ -532,6 +626,7 @@ export async function runCli(argv: string[]): Promise<number> {
     printUsage();
     return 0;
   }
+  if (options.frontToBack) return await runFrontToBack(argv);
 
   let adapter: HarnessAdapter;
   let judge: JudgeAdapter;
@@ -544,7 +639,8 @@ export async function runCli(argv: string[]): Promise<number> {
   }
 
   const pluginsBase = resolve(
-    process.env.MO_EVAL_PLUGINS_DIR || join(root, "plugins"),
+    options.pluginsBase || process.env.MO_EVAL_PLUGINS_DIR ||
+      join(root, "plugins"),
   );
   const pluginDir = join(pluginsBase, options.plugin);
   if (

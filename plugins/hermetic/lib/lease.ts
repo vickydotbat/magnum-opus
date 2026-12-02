@@ -68,6 +68,28 @@ export function leaseDir(): string {
   return join(base, "hermetic", "leases");
 }
 
+// The worktree a branch-change rewrite last made for a session, so a later
+// refusal in that repository's main checkout can name it. Kept beside the
+// leases, and dropped with them when the session ends.
+const madeFile = (session: string) =>
+  join(
+    dirname(leaseDir()),
+    "made",
+    createHash("sha256").update(session).digest("hex"),
+  );
+export function noteMade(session: string, worktree: string): void {
+  const f = madeFile(session);
+  mkdirSync(dirname(f), { recursive: true });
+  writeFileSync(f, worktree);
+}
+export function lastMade(session: string): string | null {
+  try {
+    return readFileSync(madeFile(session), "utf8") || null;
+  } catch {
+    return null;
+  }
+}
+
 // top is the worktree's real top folder, as top() returns it.
 export function leaseFile(top: string): string {
   const key = createHash("sha256").update(top).digest("hex");
@@ -485,6 +507,7 @@ export function heartbeat(holder: Holder, opts: Options = {}): Lease[] {
 
 // Ends every lease the session holds, as its agent's session-end event does.
 export function releaseAll(session: string, opts: Options = {}): string[] {
+  rmSync(madeFile(session), { force: true });
   const out: string[] = [];
   for (const { file, lease } of leases()) {
     if (lease.session !== session) continue;

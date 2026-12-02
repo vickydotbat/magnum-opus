@@ -25,6 +25,7 @@ import {
   sep,
 } from "node:path";
 import process from "node:process";
+import { guardOff } from "./opt-out.ts";
 import {
   enterSeg,
   initDir,
@@ -133,7 +134,7 @@ const inside = (path: string, dir: string) => {
 };
 
 export function judgePath(target: string, cwd: string, ctx: Context): Verdict {
-  if (!target || !usable(ctx.session)) return PASS;
+  if (!target || !usable(ctx.session) || guardOff(cwd)) return PASS;
   const path = real(resolve(cwd, target));
   const ownRaw = folder(ctx.session, ctx.tmp);
   const ownSt = lstatSync(ownRaw, { throwIfNoEntry: false });
@@ -238,6 +239,7 @@ export function judgeCommand(
   cwd: string,
   ctx: Context,
 ): Verdict {
+  if (guardOff(cwd)) return PASS;
   for (const path of writes(command, cwd)) {
     const v = judgePath(path, cwd, ctx);
     if (v.kind === "refuse") return v;

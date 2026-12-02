@@ -1,7 +1,7 @@
 // Checks hermetic's main-checkout hook against real repos: a branch change in
 // the main checkout becomes a worktree, and everything else passes.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -17,6 +17,7 @@ import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { claim } from "../plugins/hermetic/lib/lease.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const plugin = join(root, "plugins", "hermetic");
@@ -72,13 +73,20 @@ type Out = {
     additionalContext?: string;
   };
 };
-// Runs the hook on a Claude Code PreToolUse event for one Bash command.
-function hookOn(cwd: string, command: string, tool = "Bash"): Out {
+// Runs the hook on a Claude Code PreToolUse event for one Bash command,
+// for a session when one is named.
+function hookOn(
+  cwd: string,
+  command: string,
+  tool = "Bash",
+  session?: string,
+): Out {
   const event = {
     hook_event_name: "PreToolUse",
     tool_name: tool,
     tool_input: { command, description: "d" },
     cwd,
+    ...(session ? { session_id: session } : {}),
   };
   const r = spawnSync(runTs, ["--hook", hook], {
     cwd,
@@ -606,4 +614,214 @@ test("a start point git cannot find passes, so git refuses it itself", () => {
   const dir = repo();
   assert.deepEqual(hookOn(dir, "git switch -c f nonexist"), {});
   assert.deepEqual(hookOn(dir, "git checkout -b f nonexist"), {});
+});
+
+// A stand-in gh on PATH, so the commands run with no forge or network.
+function withGh(dir: string): Record<string, string | undefined> {
+  const bin = join(dir + ".bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "gh"), "#!/bin/sh\necho '#7 a pull request'\n");
+  chmodSync(join(bin, "gh"), 0o755);
+  return { ...env, PATH: `${bin}:${process.env.PATH ?? ""}` };
+}
+
+test("Slice 3: a command run from the main checkout that changes nothing there passes and runs", () => {
+  const dir = repo();
+  const away = join(scratch, `away${n++}`);
+  mkdirSync(away);
+  writeFileSync(join(away, "a"), "a\n");
+  const runs = (cmd: string) => {
+    assert.deepEqual(hookOn(dir, cmd, "Bash", "s3"), {}, cmd);
+    const r = spawnSync("bash", ["-c", cmd], {
+      cwd: dir,
+      env: withGh(dir),
+      encoding: "utf8",
+    });
+    assert.equal(r.status, 0, cmd + r.stdout + r.stderr);
+    return r.stdout;
+  };
+  assert.match(runs("gh pr list"), /#7 a pull request/);
+  runs(`cd ${away} && cp a b`);
+  assert.ok(existsSync(join(away, "b")));
+  runs("frobnicate-not-a-tool --all || true");
+  for (const cmd of ["gh pr list > notes.txt", "gh pr list | tee notes.txt"]) {
+    const out = hookOn(dir, cmd, "Bash", "s3").hookSpecificOutput;
+    assert.equal(out?.permissionDecision, "deny", cmd);
+    assert.match(out?.permissionDecisionReason ?? "", /main checkout/, cmd);
+  }
+  assert.ok(!existsSync(join(dir, "notes.txt")));
+});
+
+test("Slice 3: git symbolic-ref reading a ref passes, and setting or deleting one is still refused", () => {
+  const dir = repo();
+  ok(dir, "remote", "set-head", "origin", "main");
+  for (
+    const cmd of [
+      "git symbolic-ref --short refs/remotes/origin/HEAD",
+      "git symbolic-ref -q HEAD",
+      // The base-branch lookup a planning agent runs first.
+      "git remote -v; git fetch --prune origin 2>&1; git symbolic-ref --short refs/remotes/origin/HEAD 2>&1 || { git remote set-head origin --auto && git symbolic-ref --short refs/remotes/origin/HEAD; }; git log --oneline",
+    ]
+  ) assert.deepEqual(hookOn(dir, cmd, "Bash", "s3"), {}, cmd);
+  for (
+    const cmd of [
+      "git symbolic-ref HEAD refs/heads/other",
+      "git symbolic-ref -m why HEAD refs/heads/other",
+      "git symbolic-ref --delete refs/remotes/origin/HEAD",
+      "git symbolic-ref -d HEAD",
+    ]
+  ) {
+    assert.equal(
+      hookOn(dir, cmd, "Bash", "s3").hookSpecificOutput?.permissionDecision,
+      "deny",
+      cmd,
+    );
+  }
+});
+
+test("Slice 4: a session in its worktree removes a kept fixture repo under the temp folder", () => {
+  const own = repo();
+  ok(own, "worktree", "add", "-q", "-b", "w", join(".worktrees", "w"));
+  const wt = join(own, ".worktrees", "w");
+  assert.deepEqual(hookOn(wt, "touch claimed.txt", "Bash", "s4a"), {});
+  const fixture = repo();
+  const cmd = `rm -rf ${fixture}`;
+  assert.deepEqual(hookOn(wt, cmd, "Bash", "s4a"), {}, cmd);
+  assert.equal(shell(wt, cmd).status, 0);
+  assert.ok(!existsSync(fixture));
+});
+
+test("Slice 4: a session started in a temp fixture still gets the worktree on git switch -c, and its main checkout stays guarded", () => {
+  const fixture = repo();
+  const out = hookOn(fixture, "git switch -c fix", "Bash", "s4b")
+    .hookSpecificOutput;
+  assert.match(out?.updatedInput?.command ?? "", /worktree add/);
+  const w = hookOn(fixture, "touch y.txt", "Bash", "s4b").hookSpecificOutput;
+  assert.equal(w?.permissionDecision, "deny");
+  assert.match(w?.permissionDecisionReason ?? "", /main checkout/);
+});
+
+// A main checkout, the session's own worktree .worktrees/w, which it has
+// claimed, and a clean leftover worktree .worktrees/old.
+function leftover(session: string) {
+  const top = repo();
+  ok(top, "worktree", "add", "-q", "-b", "w", join(".worktrees", "w"));
+  ok(top, "worktree", "add", "-q", "-b", "old", join(".worktrees", "old"));
+  const wt = join(top, ".worktrees", "w");
+  assert.deepEqual(hookOn(wt, "touch claimed.txt", "Bash", session), {});
+  return { top, wt, old: join(top, ".worktrees", "old") };
+}
+
+test("Slice 5: a session removes a clean leftover worktree no live session holds", () => {
+  const { wt, old } = leftover("s5a");
+  const cmd = `git worktree remove ${old}`;
+  assert.deepEqual(hookOn(wt, cmd, "Bash", "s5a"), {}, cmd);
+  const r = shell(wt, cmd);
+  assert.equal(r.status, 0, r.out);
+  assert.ok(!existsSync(old));
+});
+
+test("Slice 5: a leftover with work in it, locked, held or forced is refused, naming the person's command", () => {
+  const cases: [string, (l: ReturnType<typeof leftover>) => string, RegExp][] =
+    [
+      ["untracked", (l) => {
+        writeFileSync(join(l.old, "new.txt"), "x\n");
+        return `git worktree remove ${l.old}`;
+      }, /worktree remove --force/],
+      ["ignored", (l) => {
+        writeFileSync(join(l.top, ".git", "info", "exclude"), "*.log\n");
+        writeFileSync(join(l.old, "run.log"), "x\n");
+        return `git worktree remove ${l.old}`;
+      }, /worktree remove --force/],
+      ["uncommitted", (l) => {
+        writeFileSync(join(l.old, "README.md"), "changed\n");
+        return `git worktree remove ${l.old}`;
+      }, /worktree remove --force/],
+      ["locked", (l) => {
+        ok(l.top, "worktree", "lock", l.old);
+        return `git worktree remove ${l.old}`;
+      }, /worktree remove --force --force/],
+      [
+        "forced",
+        (l) => `git worktree remove --force ${l.old}`,
+        /worktree remove --force/,
+      ],
+      ["held", (l) => {
+        const c = spawn("sleep", ["120"], { stdio: "ignore" });
+        after(() => c.kill("SIGKILL"));
+        assert.equal(
+          claim(l.old, { session: "other-live", pid: c.pid as number }).kind,
+          "claimed",
+        );
+        return `git worktree remove ${l.old}`;
+      }, /lease\.ts unlock/],
+    ];
+  for (const [name, setUp, steer] of cases) {
+    const l = leftover(`s5-${name}`);
+    const cmd = setUp(l);
+    const out = hookOn(l.wt, cmd, "Bash", `s5-${name}`).hookSpecificOutput;
+    assert.equal(out?.permissionDecision, "deny", name);
+    assert.match(out?.permissionDecisionReason ?? "", steer, name);
+    assert.ok(existsSync(l.old), name);
+  }
+});
+
+test("Slice 5: a leftover worktree already missing on disk may be removed", () => {
+  const l = leftover("s5-missing");
+  rmSync(l.old, { recursive: true, force: true });
+  const cmd = `git worktree remove ${l.old}`;
+  assert.deepEqual(hookOn(l.wt, cmd, "Bash", "s5-missing"), {}, cmd);
+});
+
+test("Slice 6: a rewritten branch change names git -C on the new worktree", () => {
+  const dir = repo();
+  const wt = join(dir, ".worktrees", "feat");
+  const out =
+    hookOn(dir, "git switch -c feat", "Bash", "s6").hookSpecificOutput;
+  assert.match(out?.additionalContext ?? "", new RegExp(`git -C ${wt}`));
+});
+
+test("Slice 6: after a rewritten branch change, git commit in the main checkout is refused naming git -C, which lands on the new branch", () => {
+  const dir = repo();
+  const wt = join(dir, ".worktrees", "feat");
+  const out =
+    hookOn(dir, "git switch -c feat", "Bash", "s6").hookSpecificOutput;
+  const made = shell(dir, out?.updatedInput?.command ?? "false");
+  assert.equal(made.status, 0, made.out);
+  const commit = "git commit -q --allow-empty -m two";
+  const refused = hookOn(dir, commit, "Bash", "s6").hookSpecificOutput;
+  assert.equal(refused?.permissionDecision, "deny");
+  assert.match(
+    refused?.permissionDecisionReason ?? "",
+    new RegExp(`git -C ${wt}`),
+  );
+  const there = `git -C ${wt} commit -q --allow-empty -m two`;
+  assert.deepEqual(hookOn(dir, there, "Bash", "s6"), {});
+  assert.equal(shell(dir, there).status, 0);
+  assert.equal(ok(wt, "log", "-1", "--format=%s"), "two");
+  assert.equal(ok(wt, "branch", "--show-current"), "feat");
+  assert.equal(ok(dir, "log", "-1", "--format=%s"), "one");
+  assert.equal(branchOf(dir), "main");
+});
+
+test("Slice 6: a rewrite whose worktree was never made names no worktree", () => {
+  const dir = repo();
+  hookOn(dir, "git switch -c feat", "Bash", "s6-none");
+  const refused =
+    hookOn(dir, "git commit -q --allow-empty -m x", "Bash", "s6-none")
+      .hookSpecificOutput;
+  assert.equal(refused?.permissionDecision, "deny");
+  assert.doesNotMatch(refused?.permissionDecisionReason ?? "", /git -C/);
+});
+
+test("Slice 6: another session's rewrite is not this session's worktree", () => {
+  const dir = repo();
+  const out = hookOn(dir, "git switch -c feat", "Bash", "s6-other")
+    .hookSpecificOutput;
+  assert.equal(shell(dir, out?.updatedInput?.command ?? "false").status, 0);
+  const refused =
+    hookOn(dir, "git commit -q --allow-empty -m x", "Bash", "s6-me")
+      .hookSpecificOutput;
+  assert.equal(refused?.permissionDecision, "deny");
+  assert.doesNotMatch(refused?.permissionDecisionReason ?? "", /git -C/);
 });

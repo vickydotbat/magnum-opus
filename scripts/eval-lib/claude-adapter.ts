@@ -2,7 +2,7 @@
 // leaves out the person's settings, plugins and MCP servers, and reads the
 // run from claude's stream-json output.
 import { realpathSync } from "node:fs";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
 import type {
   AgentRunResult,
@@ -96,6 +96,8 @@ export function parseClaudeStream(
   const expandedSkills: string[] = [];
   const calls = new Map<string, { name: string; skill?: string }>();
   const results = new Map<string, { isError: boolean; detail?: string }>();
+  // Tool calls a plugin's hook refused: the plugin steering the agent.
+  const hookRefused = new Set<string>();
   let lastText = "";
   let result: Record<string, unknown> | undefined;
 
@@ -116,6 +118,15 @@ export function parseClaudeStream(
         }
       }
       continue;
+    }
+    if (Array.isArray(evt.tool_result_meta)) {
+      for (const m of evt.tool_result_meta) {
+        const meta = asRecord(m);
+        if (
+          typeof meta?.id === "string" &&
+          asRecord(meta.permission_decision)?.source === "hook"
+        ) hookRefused.add(meta.id);
+      }
     }
     const message = asRecord(evt.message);
     if (evt.type === "user" && message) {
@@ -188,6 +199,9 @@ export function parseClaudeStream(
     const denials = (Array.isArray(result.permission_denials)
       ? result.permission_denials
       : []).filter((d) => {
+        if (hookRefused.has(String(asRecord(d)?.tool_use_id))) {
+          return false;
+        }
         if (!allowedToolSet) {
           return true;
         }
@@ -304,8 +318,9 @@ export const claudeAdapter: HarnessAdapter = {
     ];
     const denied = deniedTools(opts.evalCase);
     if (denied.length > 0) args.push("--disallowedTools", denied.join(","));
+    const dirs = opts.pluginDirs ?? [opts.pluginDir];
     if (opts.pluginMode === "working-tree") {
-      args.push("--plugin-dir", opts.pluginDir);
+      for (const d of dirs) args.push("--plugin-dir", d);
     } else {
       args.push("--disable-slash-commands");
     }
@@ -344,12 +359,23 @@ export const claudeAdapter: HarnessAdapter = {
       }
     };
     const expectedPlugin = canonical(opts.pluginDir);
+    const loaded = parsed.pluginPaths.map(canonical);
+    // A built-in plugin reports a bare name, such as builtin, for its path:
+    // only a folder can come from outside the branch.
+    const outside = opts.pluginDirs
+      ? parsed.pluginPaths.filter(isAbsolute).map(canonical).find((p) =>
+        !dirs.some((d) => canonical(d) === p)
+      )
+      : undefined;
     if (
       opts.pluginMode === "working-tree" && status === "SUCCESS" &&
-      !parsed.pluginPaths.some((p) => canonical(p) === expectedPlugin)
+      !loaded.includes(expectedPlugin)
     ) {
       status = "ERROR";
       error = "claude did not load the plugin from the working tree";
+    } else if (opts.pluginMode === "working-tree" && outside) {
+      status = "ERROR";
+      error = `claude loaded a plugin from outside the branch: ${outside}`;
     }
     return {
       exitCode: res.exitCode,

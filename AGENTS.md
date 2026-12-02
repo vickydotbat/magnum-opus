@@ -90,6 +90,8 @@ Run `claude plugin validate .` and `scripts/check` before every push. `scripts/c
 
 Run eval cases only through `scripts/eval`, a portable TypeScript runner targeting schema v2 cases with isolated temp repos and writable workspaces. `scripts/eval.test.ts` proves it.
 
+A push that changes a plugin's hooks or lib waits until `scripts/eval --front-to-back` passes on its commit. That run loads every plugin from the commit itself and runs the cases tagged `front-to-back`. `scripts/check` installs the pre-push hook that waits, and `scripts/front-to-back.test.ts` proves it.
+
 ## Scripts and hooks
 
 ADR-0002 holds the rule. To add one:

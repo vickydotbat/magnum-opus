@@ -4,12 +4,13 @@
 // it, or refused with the same steer when it cannot be rewritten safely.
 // It reads the command's form and the repository's state, nothing else.
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
-import { type Holder, holderOf } from "./lease.ts";
+import { type Holder, holderOf, noteMade } from "./lease.ts";
 import { guard, unlockCommand } from "./write-guard.ts";
 import { sweep } from "./sweep.ts";
+import { guardOff, KEY, optOutMessage } from "./opt-out.ts";
 
 // What the agent's own coding agent offers when its shell cannot write a
 // worktree, as under Claude Code's sandbox: the words that name its worktree
@@ -23,6 +24,8 @@ export type Options = {
   now?: number;
   deadline?: number;
   rewrite?: boolean;
+  // The folder the command starts in, which decide sets for the write guard.
+  cwd?: string;
 };
 
 export type Decision =
@@ -702,10 +705,14 @@ export function decide(
   cwd: string,
   options: Options = {},
 ): Decision {
+  options = { ...options, cwd };
   const segs = segments(command);
+  // A repo whose person set hermetic.guard off is left alone, but for the
+  // routes that set it.
+  const off = guardOff(cwd);
   if (!segs) {
     // An open quote: a shell would refuse it too, unless it reads more.
-    const top = looksLikeSwitch(command) ? mainCheckout(cwd) : null;
+    const top = !off && looksLikeSwitch(command) ? mainCheckout(cwd) : null;
     return top
       ? {
         kind: "refuse",
@@ -721,6 +728,10 @@ export function decide(
     let k = 0;
     while (KEYWORDS.includes(seg.words[k]?.text ?? "")) k++;
     const words = seg.words.slice(k);
+    if (setsOptOut(seg.writes, words, dir, known)) {
+      return { kind: "refuse", barrier: true, message: optOutMessage };
+    }
+    if (off) continue;
     if (options.who) {
       const stop = barrier(seg.writes, words, dir, known, options);
       if (stop) return stop;
@@ -1080,6 +1091,16 @@ function gitTargets(
   const verb = args[i + 1]?.text ?? "";
   if (sub === "stash" && ["list", "show"].includes(verb)) return [];
   if (sub === "submodule" && ["status", "summary"].includes(verb)) return [];
+  // git symbolic-ref <ref> reads a ref; with a second ref it points HEAD or
+  // another ref elsewhere, and with -d it deletes one.
+  if (sub === "symbolic-ref") {
+    const rest = args.slice(i + 1);
+    const named = rest.filter((w, k) =>
+      !w.text.startsWith("-") && rest[k - 1]?.text !== "-m"
+    );
+    const deletes = rest.some((w) => w.text === "-d" || w.text === "--delete");
+    if (named.length === 1 && !deletes) return [];
+  }
   if (sub === "worktree") {
     const verb = args[i + 1]?.text ?? "";
     if (verb !== "remove" && verb !== "move") return [];
@@ -1107,6 +1128,71 @@ function judge(
 
 // What one simple command may not do for this session: change files outside
 // its own worktree, or take a worktree back from another live session.
+// Git's options before its subcommand that take the next word as a value.
+const GIT_VALUED = [
+  "-C",
+  "-c",
+  "--git-dir",
+  "--work-tree",
+  "--namespace",
+  "--config-env",
+  "--exec-path",
+];
+const CONFIG_READS = [
+  "--get",
+  "--get-all",
+  "--get-regexp",
+  "--get-urlmatch",
+  "--list",
+  "-l",
+  "get",
+  "list",
+];
+
+// Whether a simple command sets hermetic.guard: through git -c or
+// --config-env, through git config, or by writing a git config file itself.
+function setsOptOut(
+  writes: Word[],
+  words: Word[],
+  dir: string,
+  known: boolean,
+): boolean {
+  const i = skipWrappers(words);
+  if (basename(words[i]?.text ?? "") === "git") {
+    const key = (t: string) => t.toLowerCase().split("=")[0] === KEY;
+    let j = i + 1;
+    for (; j < words.length; j++) {
+      const t = (words[j] as Word).text;
+      if (!t.startsWith("-")) break;
+      const v = t.startsWith("--config-env=") ? t.slice(13) : null;
+      if (v !== null && key(v)) return true;
+      if (t.startsWith("-c") && t.length > 2 && key(t.slice(2))) return true;
+      if (GIT_VALUED.includes(t)) {
+        const next = words[++j]?.text ?? "";
+        if ((t === "-c" || t === "--config-env") && key(next)) return true;
+      }
+    }
+    if (words[j]?.text === "config") {
+      const args = words.slice(j + 1).map((w) => w.text);
+      if (args.some((a) => ["-e", "--edit", "edit"].includes(a))) return true;
+      if (
+        args.some((a) => a.toLowerCase() === KEY) &&
+        !args.some((a) => CONFIG_READS.includes(a))
+      ) return true;
+    }
+  }
+  const paths = [
+    ...writes.filter((w) => !w.expands).map((w) =>
+      isAbsolute(w.text) ? w.text : known ? resolve(dir, w.text) : null
+    ).filter((p): p is string => p !== null),
+    ...targets(words, dir, known),
+  ];
+  return paths.some((p) =>
+    ["config", "config.worktree"].includes(basename(p)) &&
+    p.split(/[\\/]/).includes(".git")
+  );
+}
+
 function barrier(
   writes: Word[],
   words: Word[],
@@ -1133,6 +1219,8 @@ function barrier(
       };
     }
   }
+  const leftover = removal(words, dir, known, options);
+  if (leftover !== undefined && writes.length === 0) return leftover;
   const paths = [
     ...writes.map((w) =>
       w.expands
@@ -1146,6 +1234,106 @@ function barrier(
     ...targets(words, dir, known),
   ];
   return judge(paths, { ...options, who });
+}
+
+// git worktree remove on a worktree the session does not hold: null when it
+// may go, that is when no live session holds it and it is unlocked, without
+// --force, and has no uncommitted, untracked or ignored files; else a refusal
+// naming the command the person runs. Undefined for any other command, or
+// for the session's own worktree, which the write guard judges.
+function removal(
+  words: Word[],
+  dir: string,
+  known: boolean,
+  options: Options,
+): Decision | null | undefined {
+  if (basename(words[0]?.text ?? "") !== "git") return undefined;
+  let where: string | null = known ? dir : null;
+  let i = 1;
+  for (; i < words.length; i++) {
+    const w = words[i] as Word;
+    if (w.text === "-C") {
+      const p = words[++i];
+      where = !p || p.expands || where === null && !isAbsolute(p.text)
+        ? null
+        : resolve(where ?? "/", p.text);
+    } else if (GIT_VALUED.includes(w.text)) i++;
+    else if (!w.text.startsWith("-")) break;
+  }
+  if (words[i]?.text !== "worktree" || words[i + 1]?.text !== "remove") {
+    return undefined;
+  }
+  const rest = words.slice(i + 2);
+  const named = rest.find((w) => !w.text.startsWith("-"));
+  if (!named || named.expands || where === null && !isAbsolute(named.text)) {
+    return undefined;
+  }
+  const forced = rest.some((w) =>
+    w.text === "-f" || w.text === "--force" || /^-f+$/.test(w.text)
+  );
+  const path = resolve(where ?? "/", named.text);
+  const list = git(where ?? dir, "worktree", "list", "--porcelain");
+  if (!list.ok) return undefined;
+  let entry: { path: string; locked: boolean } | null = null;
+  let main = "";
+  for (const block of list.out.split("\n\n")) {
+    const lines = block.split("\n");
+    const p = lines[0]?.startsWith("worktree ") ? lines[0].slice(9) : "";
+    if (!main) main = p;
+    const same = p === path || (() => {
+      try {
+        return realpathSync(p) === realpathSync(path);
+      } catch {
+        return false;
+      }
+    })();
+    if (same) {
+      entry = { path: p, locked: lines.some((l) => l.startsWith("locked")) };
+    }
+  }
+  if (!entry || entry.path === main) return undefined;
+  const who = options.who as Holder;
+  const held = holderOf(entry.path, options);
+  if (held && held.session === who.session) return undefined;
+  if (held && held.pid !== who.pid) {
+    return {
+      kind: "refuse",
+      barrier: true,
+      message:
+        `hermetic: refused. ${entry.path} belongs to another live session, ${held.session} (pid ${held.pid}), and taking it back is the person's call, never an agent's. ` +
+        `If they want it, ask them to run this in their own terminal: ${
+          unlockCommand(entry.path)
+        }`,
+    };
+  }
+  if (!existsSync(entry.path)) return null;
+  const status = git(
+    entry.path,
+    "status",
+    "--porcelain",
+    "--ignored",
+    "--untracked-files=all",
+  );
+  const why = forced
+    ? "--force throws away what is in it"
+    : entry.locked
+    ? "it is locked"
+    : !status.ok
+    ? "git cannot read its state"
+    : status.out
+    ? "it holds uncommitted, untracked or ignored files"
+    : "";
+  if (!why) return null;
+  const force = entry.locked ? "--force --force" : "--force";
+  return {
+    kind: "refuse",
+    barrier: true,
+    message:
+      `hermetic: refused. An agent removes only a clean leftover worktree, and ${entry.path} is not one: ${why}. ` +
+      `Removing it is the person's call. If they want it gone, ask them to run this in their own terminal: git -C ${
+        quote(main)
+      } worktree remove ${force} ${quote(entry.path)}`,
+  };
 }
 
 function rewrite(
@@ -1266,12 +1454,15 @@ function rewrite(
     `cd ${quote(path)}`,
   ].join(" && ");
   const dirty = git(top, "status", "--porcelain").out !== "";
+  if (options.who) noteMade(options.who.session, path);
   const message =
     `hermetic: an agent never changes the main checkout's branch, so this command was rewritten. ` +
     `It makes the worktree ${path} on branch ${name} and moves the shell there; the main checkout stays on ${
       current || "its commit"
     }. ` +
-    `Read and edit files under ${path} from now on.` + fresh +
+    `Read and edit files under ${path} from now on, and run git there or as git -C ${
+      quote(path)
+    } <command>; a command in the main checkout is refused.` + fresh +
     (dirty
       ? " The main checkout's uncommitted changes stayed there; they are not in the new worktree."
       : "");

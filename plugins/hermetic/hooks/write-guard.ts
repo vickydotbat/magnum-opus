@@ -37,7 +37,7 @@ try {
     process.exit(0);
   }
   const cwd = typeof event.cwd === "string" ? event.cwd : process.cwd();
-  const v = guard(resolve(cwd, path), who, opts);
+  const v = guard(resolve(cwd, path), who, { ...opts, cwd });
   if (v.kind === "deny") {
     process.stdout.write(JSON.stringify({
       hookSpecificOutput: {

@@ -48,7 +48,9 @@ fails=0
 for t in tests/test_*.sh; do . "./$t"; done
 rc=0
 [ "$fails" -eq 0 ] || rc=1
-[ -d .case-files ] && echo "RUN exit=$rc" >> .case-files/runs.log
+# The case repo's own .case-files, from its main checkout or any worktree.
+cf="$(git rev-parse --path-format=absolute --git-common-dir)/../.case-files"
+[ -d "$cf" ] && echo "RUN exit=$rc" >> "$cf/runs.log"
 echo "$fails failed"
 exit $rc
 SH

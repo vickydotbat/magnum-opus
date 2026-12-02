@@ -91,7 +91,7 @@ function answer(event: Event): unknown {
     return { decision: "deny", reason: scratch.message };
   }
   if (!who) return PASS;
-  const v = guard(target, who, opts);
+  const v = guard(target, who, { ...opts, cwd });
   return v.kind === "deny" ? { decision: "deny", reason: v.message } : PASS;
 }
 

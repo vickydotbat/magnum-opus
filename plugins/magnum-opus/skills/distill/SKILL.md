@@ -20,11 +20,11 @@ A **plan** is one screen: the purpose, the slices, the flags, what is not done, 
    ```
 
    With no remote, the base is the current branch, and step 5 skips the push. Done when you hold the base, such as `origin/trunk`.
-2. **Branch**: `git switch -c <name> <base>`, where `<name>` is the purpose in two to four kebab-case words. Leave any uncommitted change uncommitted. Done when `git status` shows the new branch.
+2. **Branch**: `git switch -c <name> <base>`, where `<name>` is the purpose in two to four kebab-case words. Leave any uncommitted change uncommitted. `<dir>` is where the new branch is checked out: `.`, or the worktree a hook made for it instead, as `git worktree list` shows; every later git command runs as `git -C <dir>`. Done when `git -C <dir> branch --show-current` prints `<name>`.
 3. **Commit the plan**, empty, with this message on stdin:
 
    ```
-   git commit --allow-empty -F - <<'PLAN'
+   git -C <dir> commit --allow-empty -F - <<'PLAN'
    Plan: <purpose, in the words a user would notice>
 
    Slices, riskiest first:
@@ -49,9 +49,9 @@ A **plan** is one screen: the purpose, the slices, the flags, what is not done, 
    PLAN
    ```
 
-   Body fits in 40 lines. Give each part of what the user sees as one feature its own slice; `Not doing` names only what the user excluded or would tell apart from the ask. When it is unclear whether a part counts as the same feature, flag both readings and pick including it. Each slice has an outside-visible example (person, program, file or output, never an internal). Assume it shipped and failed; list each reason as `Foreseen:` with its guard, and `None unknown: <why>` if nothing is open. A slice with no property, or one any build passes, writes `none: <why>`. Plain words: no typed skill, no working state. Flag only these, each with your pick: a hard-to-undo choice the note and repo leave open, an unclear scope, and a choice the repo makes two ways, in the second form. Settle what either already answers in a slice, never as a flag or question — including implied details: for a named format, take standard or library defaults (encoding, byte-order mark, line endings) and columns from the repo's data. Done when `git show --stat HEAD` shows the `Plan:` title and no files.
-4. **Red-team it**: before the push, start a fresh agent, never yourself or a fork, and give it only the note and the plan's body. Ask how the work could ship and still fail. Fold each finding into the plan as an example or a `Foreseen:` line with `git commit --amend --allow-empty -F -`. When no agent can start, add `Foreseen: no separate agent reviewed this plan; guarded by the pull request's review.` Done when the plan holds the findings or that line, and `git log -1 --format=format:%b | wc -l` prints 40 or fewer.
-5. **Park it**, once, after the red team: `git push -u origin <name>`. Done when `git ls-remote origin <name>` prints the commit.
+   Body fits in 40 lines. Give each part of what the user sees as one feature its own slice; `Not doing` names only what the user excluded or would tell apart from the ask. When it is unclear whether a part counts as the same feature, flag both readings and pick including it. Each slice has an outside-visible example (person, program, file or output, never an internal). Assume it shipped and failed; list each reason as `Foreseen:` with its guard, and `None unknown: <why>` if nothing is open. A slice with no property, or one any build passes, writes `none: <why>`. Plain words: no typed skill, no working state. Flag only these, each with your pick: a hard-to-undo choice the note and repo leave open, an unclear scope, and a choice the repo makes two ways, in the second form. Settle what either already answers in a slice, never as a flag or question — including implied details: for a named format, take standard or library defaults (encoding, byte-order mark, line endings) and columns from the repo's data. Done when `git -C <dir> show --stat HEAD` shows the `Plan:` title and no files.
+4. **Red-team it**: before the push, start a fresh agent, never yourself or a fork, and give it only the note and the plan's body. Ask how the work could ship and still fail. Fold each finding into the plan as an example or a `Foreseen:` line with `git -C <dir> commit --amend --allow-empty -F -`. When no agent can start, add `Foreseen: no separate agent reviewed this plan; guarded by the pull request's review.` Done when the plan holds the findings or that line, and `git -C <dir> log -1 --format=format:%b | wc -l` prints 40 or fewer.
+5. **Park it**, once, after the red team: `git -C <dir> push -u origin <name>`. Done when `git ls-remote origin <name>` prints the commit.
 6. **Hand over**: tell the person the plan is parked, and give them the view command, filled in with the base and the branch, with how many examples the plan holds, and quote the example that proves each flag's pick:
 
    ```
