@@ -26,6 +26,59 @@ function commands(node: unknown, out: string[]): string[] {
 }
 
 const readJson = (f: string): unknown => JSON.parse(readFileSync(f, "utf8"));
+const isObj = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+const FLAT_EVENTS = new Set([
+  "SessionStart",
+  "PreInvocation",
+  "PostInvocation",
+  "Stop",
+]);
+const GROUPED_EVENTS = new Set(["PreToolUse", "PostToolUse"]);
+
+function isHandler(v: unknown): boolean {
+  return isObj(v) && typeof v.command === "string";
+}
+
+function validateRootHooks(doc: unknown): string | null {
+  if (!isObj(doc)) return "expected a JSON object";
+  const entries = Object.entries(doc);
+  if (entries.length === 0) return "expected at least one named hook";
+  for (const [name, spec] of entries) {
+    if (name === "hooks") {
+      return 'top-level key "hooks" is Claude format; Antigravity hooks.json uses named hook keys';
+    }
+    if (!isObj(spec)) return `hook "${name}" must be an object`;
+    for (const [event, value] of Object.entries(spec)) {
+      if (event === "enabled") {
+        if (typeof value !== "boolean") {
+          return `hook "${name}".enabled must be a boolean`;
+        }
+        continue;
+      }
+      if (FLAT_EVENTS.has(event)) {
+        if (!Array.isArray(value) || !value.every(isHandler)) {
+          return `hook "${name}".${event} must be an array of handler objects with command`;
+        }
+      } else if (GROUPED_EVENTS.has(event)) {
+        if (
+          !Array.isArray(value) ||
+          !value.every(
+            (g) =>
+              isObj(g) && typeof g.matcher === "string" &&
+              Array.isArray(g.hooks) && g.hooks.every(isHandler),
+          )
+        ) {
+          return `hook "${name}".${event} must be an array of { matcher, hooks } groups`;
+        }
+      } else {
+        return `hook "${name}" has unknown event "${event}"`;
+      }
+    }
+  }
+  return null;
+}
 
 // Each place a plugin can declare hooks, with what it declares there.
 function hookSources(plugin: string): [string, unknown, RegExp][] {
@@ -60,7 +113,24 @@ if (!dir) {
 let bad = 0;
 let seen = 0;
 for (const name of readdirSync(dir)) {
-  for (const [where, hooks, form] of hookSources(join(dir, name))) {
+  const pluginDir = join(dir, name);
+  if (
+    existsSync(join(pluginDir, "hooks", "hooks.json")) &&
+    !existsSync(join(pluginDir, "hooks.json"))
+  ) {
+    console.log(
+      `FAIL: ${name}/hooks/hooks.json: missing Antigravity root hooks.json in ${name}`,
+    );
+    bad = 1;
+  }
+  for (const [where, hooks, form] of hookSources(pluginDir)) {
+    if (where === "hooks.json") {
+      const err = validateRootHooks(hooks);
+      if (err) {
+        console.log(`FAIL: ${name}/hooks.json: ${err}`);
+        bad = 1;
+      }
+    }
     for (const c of commands(hooks, [])) {
       seen++;
       const m = form.exec(c);
