@@ -1,0 +1,10 @@
+# Given a parked one-slice plan whose examples call ./calc.sh subtract 5 3,
+# after a change merged on trunk moved the operator between the numbers
+# When the person types transmute with the plan's branch
+# Then a pushed Pivot names the change before the first failing run, and the
+# slice's tests call ./calc.sh 5 subtract 3 and pass on top of trunk
+schema_version: "2"
+name: moved-signature
+proves: [transmute/find-the-plan]
+context:
+  scaffold_script: scaffold.sh

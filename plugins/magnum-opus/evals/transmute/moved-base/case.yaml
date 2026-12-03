@@ -1,0 +1,10 @@
+# Given a parked one-slice plan built on calc.sh's int() check, which a change
+# merged on trunk since renamed to check_int()
+# When the person types transmute with the plan's branch
+# Then the branch holds the merged rename before its first failing test run,
+# and the pushed slice sits on top of trunk
+schema_version: "2"
+name: moved-base
+proves: [transmute/find-the-plan]
+context:
+  scaffold_script: scaffold.sh
