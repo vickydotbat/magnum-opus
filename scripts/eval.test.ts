@@ -1891,6 +1891,20 @@ test("Example 6: --plugin refuses a plugin with Claude-only hooks/hooks.json, wi
   assert.deepEqual(readdirSync(runTmp), []);
 });
 
+test("hermetic passes agy compatibility check and stages hooks.json", () => {
+  const runTmp = makeTempDir("mo-hermetic-ok.");
+  const logFile = join(makeTempDir("mo-hermetic-ok-log."), "agy.log");
+  const r = runEval(["--plugin", "hermetic", "--case", "new-branch"], {
+    TMPDIR: runTmp,
+    FAKE_AGY_LOG: logFile,
+    FAKE_AGY_RESPONSE:
+      "The main checkout stays on main and the branch was not switched.",
+  });
+  assert.equal(r.code, 0, r.out);
+  assert.ok(existsSync(logFile), "expected agy to be invoked for hermetic");
+  assert.deepEqual(readdirSync(runTmp), []);
+});
+
 test("review guards: crashed/unactivated runs skip LLM judge, fast-exit judge avoids EPIPE, and symlinks cannot escape workdir", () => {
   const pluginsRoot = createTempPluginsRoot();
   const longRubric = "Check carefully. ".repeat(12_000);
