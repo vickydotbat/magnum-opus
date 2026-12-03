@@ -38,7 +38,8 @@ const FLAT_EVENTS = new Set([
 const GROUPED_EVENTS = new Set(["PreToolUse", "PostToolUse"]);
 
 function isHandler(v: unknown): boolean {
-  return isObj(v) && typeof v.command === "string";
+  return isObj(v) && typeof v.command === "string" &&
+    (v.type === undefined || v.type === "command");
 }
 
 function validateRootHooks(doc: unknown): string | null {

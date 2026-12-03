@@ -126,13 +126,14 @@ export function syncPlugins(
       );
       continue;
     }
-    const agyManifest = join(pluginDir, ".antigravity-plugin", "plugin.json");
-    if (!existsSync(agyManifest)) {
-      result.errors.push(
-        `${rel(sharedFile)}: missing .antigravity-plugin/plugin.json in ${
-          rel(pluginDir)
-        }`,
-      );
+    for (const harness of [".claude-plugin", ".antigravity-plugin"]) {
+      if (!existsSync(join(pluginDir, harness, "plugin.json"))) {
+        result.errors.push(
+          `${rel(sharedFile)}: missing ${harness}/plugin.json in ${
+            rel(pluginDir)
+          }`,
+        );
+      }
     }
 
     const shared = readJsonObject(sharedFile);
