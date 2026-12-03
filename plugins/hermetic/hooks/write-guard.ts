@@ -1,11 +1,7 @@
-// Claude Code adapter for lib/write-guard.ts: a PreToolUse hook on every tool.
-// It refreshes the session's lease on each tool call, so the lease lasts as
-// long as the session works, and refuses a file tool's write outside the
-// session's own worktree. A subagent's events carry its parent's session_id,
-// so it shares the parent's worktree.
+// Claude Code adapter for lib/write-guard.ts: a PreToolUse hook on file tools
+// that refuses writes into the main checkout.
 import { resolve } from "node:path";
 import process from "node:process";
-import { agentPid, heartbeat } from "../lib/lease.ts";
 import { guard } from "../lib/write-guard.ts";
 
 // The file tools, by the input field that names the file they write.
@@ -28,12 +24,11 @@ try {
   if (typeof event.session_id !== "string" || !event.session_id) {
     process.exit(0);
   }
-  const who = { session: event.session_id, pid: agentPid() };
+  const who = { session: event.session_id };
   const opts = { deadline: Date.now() + 8000 };
   const field = WRITES[String(event.tool_name)];
   const path = field ? event.tool_input?.[field] : undefined;
   if (typeof path !== "string" || !path) {
-    heartbeat(who, opts);
     process.exit(0);
   }
   const cwd = typeof event.cwd === "string" ? event.cwd : process.cwd();

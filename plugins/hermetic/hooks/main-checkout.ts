@@ -2,7 +2,6 @@
 // that passes the command, folder and session to the decision, and turns its
 // answer into Claude Code's hook output.
 import process from "node:process";
-import { agentPid } from "../lib/lease.ts";
 import { decide } from "../lib/main-checkout.ts";
 
 type Event = {
@@ -29,7 +28,7 @@ try {
   // With the session, the command guard judges every file the command
   // changes; without one, only a branch change.
   const session = typeof event.session_id === "string" && event.session_id
-    ? { who: { session: event.session_id, pid: agentPid() } }
+    ? { who: { session: event.session_id } }
     : {};
   d = decide(input.command, event.cwd ?? process.cwd(), {
     worktreeTool: "your EnterWorktree tool",

@@ -419,3 +419,10 @@ test("wrapped, quoted, bundled -o, subshell-adjacent and multi-repo pushes are s
     assert.equal(decide(c as string, cwd as string).kind, "refuse", c);
   }
 });
+
+test("pushing to main from a worktree passes even when origin/main is ahead", () => {
+  const r = repo();
+  r.landed("style.md", "Style guide");
+  assert.equal(decide("git push origin HEAD:main", r.dir).kind, "pass");
+  assert.equal(decide("git push origin main", r.dir).kind, "pass");
+});

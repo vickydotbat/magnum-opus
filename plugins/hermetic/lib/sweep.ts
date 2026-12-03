@@ -6,8 +6,7 @@
 // - its branch holds a commit made on it, so a fresh worktree stays, even
 //   one that only caught up with the base;
 // - it holds no uncommitted, untracked or ignored file, and is not locked,
-//   unless the lock is one a Claude Code session left when it ended, or a
-//   hermetic lease's lock with no live lease behind it;
+//   unless the lock is one a Claude Code session left when it ended;
 // - no one has worked in it for an hour, and the session is not inside it.
 // Every branch stays: removing a worktree loses only its folder. The base is
 // the remote's default branch, or with no remote, the main checkout's branch.
@@ -22,7 +21,7 @@ import {
 import { dirname, join, sep } from "node:path";
 import process from "node:process";
 import { guardOff } from "./opt-out.ts";
-import { holderOf, listWorktrees } from "./lease.ts";
+import { listWorktrees } from "./worktrees.ts";
 
 export const FOLDER = ".worktrees";
 const FOLDERS = [FOLDER, join(".claude", "worktrees")];
@@ -112,14 +111,8 @@ function landed(top: string, baseRef: string, tip: string): boolean {
 // "claude session <name> (pid <id> start <time>)", the time being the one
 // Linux keeps in /proc/<id>/stat. The session has ended when no process has
 // that id, or, where /proc shows it, the process with that id started at
-// another time. hermetic locks a leased worktree with the reason
-// "hermetic lease <session> (pid <id> start <time>)"; that lock has ended
-// when the worktree has no live lease, whatever pid the reason names, since a
-// resumed session keeps its lease under a new pid. Any other lock stays.
-function ended(reason: string | undefined, path: string): boolean {
-  if ((reason ?? "").startsWith("hermetic lease ")) {
-    return holderOf(path, { deadline: until }) === null;
-  }
+// another time. Any other lock stays.
+function ended(reason: string | undefined): boolean {
   const m = /^claude session .* \(pid (\d+) start (\d+)\)$/.exec(reason ?? "");
   if (!m) return false;
   const pid = Number(m[1]);
@@ -179,16 +172,7 @@ function sweepUntil(cwd: string, fetch: boolean): Swept {
   const here = real(cwd);
   for (const t of ours) {
     if (Date.now() >= until) break;
-    if (
-      t.locked &&
-      (t.reason ?? "").startsWith("hermetic lease ") &&
-      ended(t.reason, t.path) &&
-      git(top, ["worktree", "unlock", t.path]).ok
-    ) {
-      t.locked = false;
-      t.reason = undefined;
-    }
-    if (t.locked && !ended(t.reason, t.path)) continue;
+    if (t.locked && !ended(t.reason)) continue;
     if (!t.branch || inside(here, real(t.path))) continue;
     if (!ownCommit(top, t.branch) || !idle(t.path)) continue;
     if (!changed(top, baseRef, t.head)) continue;
@@ -208,7 +192,7 @@ function sweepUntil(cwd: string, fetch: boolean): Swept {
     if (t.locked && !git(top, ["worktree", "unlock", t.path]).ok) continue;
     const gone = git(top, ["worktree", "remove", t.path], 10000);
     if (!gone.ok) {
-      if (t.locked && !(t.reason ?? "").startsWith("hermetic lease ")) {
+      if (t.locked) {
         git(top, ["worktree", "lock", "--reason", t.reason ?? "", t.path]);
       }
       continue;

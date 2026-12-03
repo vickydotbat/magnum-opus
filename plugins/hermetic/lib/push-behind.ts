@@ -10,7 +10,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
 import { guardOff } from "./opt-out.ts";
-import { listWorktrees } from "./lease.ts";
+import { listWorktrees } from "./worktrees.ts";
 import {
   enterSeg,
   FETCH_MS,

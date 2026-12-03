@@ -7,8 +7,8 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
-import { type Holder, holderOf, listWorktrees, noteMade } from "./lease.ts";
-import { guard, place, unlockCommand } from "./write-guard.ts";
+import { type Holder, listWorktrees, noteMade, quote } from "./worktrees.ts";
+import { guard, isGitConfig, place } from "./write-guard.ts";
 import { sweep } from "./sweep.ts";
 import { guardOff, KEY, optOutMessage } from "./opt-out.ts";
 
@@ -16,12 +16,11 @@ import { guardOff, KEY, optOutMessage } from "./opt-out.ts";
 // worktree, as under Claude Code's sandbox: the words that name its worktree
 // tool.
 // who: the session the command runs for. With it, a command that changes
-// files outside the session's own worktree is refused as the write guard
-// refuses a write; without it, only a branch change is judged.
+// files in the main checkout is refused as the write guard refuses a write;
+// without it, only a branch change is judged.
 export type Options = {
   worktreeTool?: string;
   who?: Holder;
-  now?: number;
   deadline?: number;
   rewrite?: boolean;
   // The folder the command starts in, which decide sets for the write guard.
@@ -45,8 +44,7 @@ function git(cwd: string, ...args: string[]) {
   return { ok: r.status === 0, out: (r.stdout ?? "").trim() };
 }
 
-export const quote = (s: string) =>
-  /^[\w@%+=:,./-]+$/.test(s) ? s : "'" + s.replaceAll("'", "'\\''") + "'";
+export { quote };
 
 // A shell word, flagged when the shell would expand any part of it, with
 // where it starts in the source, and any unescaped command substitutions.
@@ -814,11 +812,11 @@ export function decide(
     if (!call) continue;
     let top: string | null = null;
     if (call.gitDir) {
-      if (guardOff(call.gitDir)) continue;
+      if (guardOff(call.workTree ?? call.gitDir)) continue;
       const at = place(call.gitDir, options.deadline ?? Date.now() + 5000);
       top = at?.main ? at.top : null;
     } else {
-      if (guardOff(call.dir)) continue;
+      if (guardOff(call.workTree ?? call.dir)) continue;
       top = mainCheckout(call.dir);
     }
     if (!top) {
@@ -839,8 +837,9 @@ export function decide(
       const restores = call.sub === "checkout" &&
         !call.args.some((w) => w.text === "-h" || w.text === "--help") &&
         call.args.some((w) => w.text === "--" || !w.text.startsWith("-"));
+      const checkDirs = call.workTree ? [call.dir, call.workTree] : [call.dir];
       const stop = restores && options.who &&
-        judge([call.dir], options as Options & { who: Holder });
+        judge(checkDirs, options as Options & { who: Holder });
       if (stop) return stop;
       continue;
     }
@@ -978,13 +977,22 @@ function targets(
   const cmd = basename(words[i]?.text ?? "");
   const args = words.slice(i + 1);
   if (cmd === "git") {
-    // GIT_WORK_TREE before git names the worktree it changes.
-    const env = words.slice(0, i).findLast((w) =>
+    // GIT_WORK_TREE / GIT_DIR before git name the worktree / repo it changes.
+    const envTree = words.slice(0, i).findLast((w) =>
       w.text.startsWith("GIT_WORK_TREE=")
     );
-    const tree = env ? at({ ...env, text: env.text.slice(14) }) : undefined;
+    const tree = envTree
+      ? at({ ...envTree, text: envTree.text.slice(14) })
+      : undefined;
     if (tree === null) return [];
-    return gitTargets(args, dir, known, tree);
+    const envDir = words.slice(0, i).findLast((w) =>
+      w.text.startsWith("GIT_DIR=")
+    );
+    const gdir = envDir
+      ? at({ ...envDir, text: envDir.text.slice(8) })
+      : undefined;
+    if (gdir === null) return [];
+    return gitTargets(args, dir, known, tree, gdir);
   }
   if (cmd === "find") {
     // find -delete, or -exec with a command that changes what it names,
@@ -1130,8 +1138,10 @@ function gitTargets(
   dir: string,
   known: boolean,
   tree?: string,
+  initGitDir?: string,
 ): string[] {
   let where: string | null = known ? dir : null;
+  let gitDir: string | undefined = initGitDir;
   let i = 0;
   for (; i < args.length; i++) {
     const w = args[i] as Word;
@@ -1140,14 +1150,18 @@ function gitTargets(
       if (!p || p.expands) where = null;
       else if (isAbsolute(p.text)) where = p.text;
       else where = where === null ? null : resolve(where, p.text);
-    } else if (w.text === "--work-tree" || w.text === "--git-dir") {
+    } else if (w.text === "--work-tree") {
       const p = args[++i];
-      if (w.text === "--work-tree") {
-        where = !p || p.expands ? null : resolve(where ?? "/", p.text);
-      }
+      where = !p || p.expands ? null : resolve(where ?? "/", p.text);
     } else if (w.text.startsWith("--work-tree=")) {
       const p = w.text.slice(12);
       where = w.expands ? null : resolve(where ?? "/", p);
+    } else if (w.text === "--git-dir") {
+      const p = args[++i];
+      gitDir = !p || p.expands ? undefined : resolve(where ?? "/", p.text);
+    } else if (w.text.startsWith("--git-dir=")) {
+      const p = w.text.slice(10);
+      gitDir = w.expands ? undefined : resolve(where ?? "/", p);
     } else if (
       w.text === "-c" || w.text === "--namespace" || w.text === "--config-env"
     ) i++;
@@ -1189,6 +1203,7 @@ function gitTargets(
       named.push(w);
     }
     if (named.length === 1 && !named[0]?.expands && !deletes) return [];
+    return gitDir ? [gitDir] : where === null ? [] : [where];
   }
   if (sub === "worktree") {
     const verb = args[i + 1]?.text ?? "";
@@ -1199,6 +1214,7 @@ function gitTargets(
   }
   if (!sub || READS_ONLY_GIT.includes(sub)) return [];
   if (tree) return [tree];
+  if (gitDir) return [gitDir];
   return where === null ? [] : [where];
 }
 
@@ -1282,10 +1298,7 @@ function setsOptOut(
     ).filter((p): p is string => p !== null),
     ...targets(words, dir, known),
   ];
-  return paths.some((p) =>
-    ["config", "config.worktree"].includes(basename(p)) &&
-    p.split(/[\\/]/).includes(".git")
-  );
+  return paths.some(isGitConfig);
 }
 
 function barrier(
@@ -1296,26 +1309,8 @@ function barrier(
   options: Options,
 ): Decision | null {
   const who = options.who as Holder;
-  const j = words.findIndex((w, k) =>
-    basename(w.text) === "lease.ts" && words[k + 1]?.text === "unlock"
-  );
-  const path = j >= 0 ? words[j + 2] : undefined;
-  if (path && !path.expands && (known || isAbsolute(path.text))) {
-    const held = holderOf(resolve(dir, path.text), options);
-    if (held && held.session !== who.session) {
-      return {
-        kind: "refuse",
-        barrier: true,
-        message:
-          `hermetic: refused. ${held.worktree} belongs to another live session, ${held.session} (pid ${held.pid}), and taking it back is the person's call, never an agent's. ` +
-          `If they want it, ask them to run this in their own terminal: ${
-            unlockCommand(held.worktree)
-          }`,
-      };
-    }
-  }
   const leftover = removal(words, dir, known, options);
-  if (leftover !== undefined && writes.length === 0) return leftover;
+  if (leftover) return leftover;
   const paths = [
     ...writes.map((w) =>
       w.expands
@@ -1326,16 +1321,15 @@ function barrier(
         ? resolve(dir, w.text)
         : null
     ).filter((p): p is string => p !== null),
-    ...targets(words, dir, known),
+    ...(leftover === null ? [] : targets(words, dir, known)),
   ];
   return judge(paths, { ...options, who });
 }
 
-// git worktree remove on a worktree the session does not hold: null when it
-// may go, that is when no live session holds it and it is unlocked, without
-// --force, and has no uncommitted, untracked or ignored files; else a refusal
-// naming the command the person runs. Undefined for any other command, or
-// for the session's own worktree, which the write guard judges.
+// git worktree remove on a leftover worktree: null when it may go (unlocked,
+// without --force, and no uncommitted, untracked or ignored files), else a
+// refusal naming the command the person runs. Undefined for any other command
+// or the main checkout.
 function removal(
   words: Word[],
   dir: string,
@@ -1345,6 +1339,16 @@ function removal(
   const g = skipWrappers(words);
   if (basename(words[g]?.text ?? "") !== "git") return undefined;
   let where: string | null = known ? dir : null;
+  let gitDir: string | undefined;
+  const envDir = words.slice(0, g).findLast((w) =>
+    w.text.startsWith("GIT_DIR=")
+  );
+  if (envDir) {
+    const raw = envDir.text.slice(8);
+    if (!envDir.expands && (known || isAbsolute(raw))) {
+      gitDir = resolve(dir, raw);
+    }
+  }
   let i = g + 1;
   for (; i < words.length; i++) {
     const w = words[i] as Word;
@@ -1353,6 +1357,16 @@ function removal(
       where = !p || p.expands || where === null && !isAbsolute(p.text)
         ? null
         : resolve(where ?? "/", p.text);
+    } else if (w.text === "--git-dir") {
+      const p = words[++i];
+      gitDir = !p || p.expands || where === null && !isAbsolute(p.text)
+        ? undefined
+        : resolve(where ?? "/", p.text);
+    } else if (w.text.startsWith("--git-dir=")) {
+      const p = w.text.slice(10);
+      gitDir = w.expands || where === null && !isAbsolute(p)
+        ? undefined
+        : resolve(where ?? "/", p);
     } else if (GIT_VALUED.includes(w.text)) i++;
     else if (!w.text.startsWith("-")) break;
   }
@@ -1384,7 +1398,7 @@ function removal(
     };
   }
   const path = resolve(where ?? "/", named.text);
-  const trees = listWorktrees(where ?? dir, options.deadline);
+  const trees = listWorktrees(gitDir ?? where ?? dir, options.deadline);
   if (!trees.length) return undefined;
   const main = trees[0]?.path ?? "";
   const entry = trees.find((w) => {
@@ -1396,23 +1410,8 @@ function removal(
     }
   }) ?? null;
   if (!entry || entry.path === main || guardOff(entry.path)) return undefined;
-  const who = options.who as Holder;
-  const held = holderOf(entry.path, options);
-  if (held && held.session === who.session) return undefined;
-  if (held) {
-    return {
-      kind: "refuse",
-      barrier: true,
-      message:
-        `hermetic: refused. ${entry.path} belongs to another live session, ${held.session} (pid ${held.pid}), and taking it back is the person's call, never an agent's. ` +
-        `If they want it, ask them to run this in their own terminal: ${
-          unlockCommand(entry.path)
-        }`,
-    };
-  }
   if (!existsSync(entry.path)) return null;
-  const userLocked = entry.locked &&
-    !(entry.reason ?? "").startsWith("hermetic lease ");
+  const userLocked = entry.locked;
   const status = git(
     entry.path,
     "status",
