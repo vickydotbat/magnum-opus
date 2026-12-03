@@ -351,15 +351,51 @@ test("a refusal for a push of a commit that is no branch can be followed as writ
   assert.equal(decide("git push origin HEAD:fix", wt).kind, "pass");
 });
 
-test("under Antigravity's event form, a push notice is kept when the rest of the command passes", () => {
+test("under Antigravity's event form, an offline push passes without returning decision ask", () => {
   const r = repo();
   ok(r.dir, "switch", "-q", "main");
   renameSync(r.origin, r.origin + ".gone");
   const out = agyHook(r.dir, "run_command", {
     CommandLine: "git push origin fix; git status",
   });
-  assert.equal(out.decision, "ask");
-  assert.match(out.reason ?? "", /not checked/);
+  assert.notEqual(out.decision, "ask");
+  assert.equal(out.decision, "allow");
+});
+
+test("Slice 4: behind-push refusal prints landed-intent log, authority-table step, stacked --onto guidance within 40 lines, and fresh remote tip", () => {
+  const r = repo();
+  // Push fix first, then advance origin/fix from another clone without fetching locally.
+  ok(r.dir, "push", "-q", "origin", "fix");
+  const other = join(scratch, `other-dst-${Date.now()}`);
+  ok(scratch, "clone", "-q", r.origin, other);
+  ok(other, "switch", "-q", "fix");
+  writeFileSync(join(other, "remote-fix.txt"), "updated\n");
+  ok(other, "add", "remote-fix.txt");
+  ok(other, "commit", "-q", "-m", "remote update on fix");
+  ok(other, "push", "-q", "origin", "fix");
+  const freshDstTip = ok(other, "rev-parse", "HEAD");
+  // Land 25 commits with multi-line bodies on origin/main.
+  for (let i = 0; i < 25; i++) {
+    r.landed(
+      `landed-${i}.txt`,
+      `PR #${i}: landed change\n\nBody line 1\nBody line 2`,
+    );
+  }
+  const v = decide("git push origin fix", r.dir);
+  assert.equal(v.kind, "refuse");
+  const msg = (v as { kind: "refuse"; message: string }).message;
+  const lines = msg.split("\n");
+  assert.ok(
+    lines.length <= 40,
+    `expected <= 40 lines, got ${lines.length}:\n${msg}`,
+  );
+  assert.match(msg, /git log --first-parent/);
+  assert.match(msg, /authority|owns/i);
+  assert.match(msg, /--onto origin\/main <[^>]+>/);
+  assert.ok(
+    msg.includes(`--force-with-lease=fix:${freshDstTip}`),
+    `expected fresh remote tip ${freshDstTip} in:\n${msg}`,
+  );
 });
 
 test("wrapped, quoted, bundled -o, subshell-adjacent and multi-repo pushes are still caught", () => {
@@ -382,4 +418,11 @@ test("wrapped, quoted, bundled -o, subshell-adjacent and multi-repo pushes are s
   ) {
     assert.equal(decide(c as string, cwd as string).kind, "refuse", c);
   }
+});
+
+test("pushing to main from a worktree passes even when origin/main is ahead", () => {
+  const r = repo();
+  r.landed("style.md", "Style guide");
+  assert.equal(decide("git push origin HEAD:main", r.dir).kind, "pass");
+  assert.equal(decide("git push origin main", r.dir).kind, "pass");
 });

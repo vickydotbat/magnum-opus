@@ -6,8 +6,7 @@
 // - its branch holds a commit made on it, so a fresh worktree stays, even
 //   one that only caught up with the base;
 // - it holds no uncommitted, untracked or ignored file, and is not locked,
-//   unless the lock is one a Claude Code session left when it ended, or a
-//   hermetic lease's lock with no live lease behind it;
+//   unless the lock is one a Claude Code session left when it ended;
 // - no one has worked in it for an hour, and the session is not inside it.
 // Every branch stays: removing a worktree loses only its folder. The base is
 // the remote's default branch, or with no remote, the main checkout's branch.
@@ -22,7 +21,7 @@ import {
 import { dirname, join, sep } from "node:path";
 import process from "node:process";
 import { guardOff } from "./opt-out.ts";
-import { holderOf } from "./lease.ts";
+import { listWorktrees } from "./worktrees.ts";
 
 export const FOLDER = ".worktrees";
 const FOLDERS = [FOLDER, join(".claude", "worktrees")];
@@ -40,34 +39,6 @@ function git(cwd: string, args: string[], timeout = 5000) {
     env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
   });
   return { ok: r.status === 0, out: (r.stdout ?? "").trim() };
-}
-
-type Tree = {
-  path: string;
-  head: string;
-  branch?: string;
-  locked: boolean;
-  reason?: string;
-};
-
-function list(top: string): Tree[] {
-  const out: Tree[] = [];
-  let cur: Tree | null = null;
-  for (
-    const line of git(top, ["worktree", "list", "--porcelain"]).out.split("\n")
-  ) {
-    if (line.startsWith("worktree ")) {
-      cur = { path: line.slice(9), head: "", locked: false };
-      out.push(cur);
-    } else if (!cur) continue;
-    else if (line.startsWith("HEAD ")) cur.head = line.slice(5);
-    else if (line.startsWith("branch refs/heads/")) cur.branch = line.slice(18);
-    else if (line === "locked" || line.startsWith("locked ")) {
-      cur.locked = true;
-      cur.reason = line.slice(7);
-    }
-  }
-  return out;
 }
 
 function base(top: string): string | null {
@@ -140,14 +111,8 @@ function landed(top: string, baseRef: string, tip: string): boolean {
 // "claude session <name> (pid <id> start <time>)", the time being the one
 // Linux keeps in /proc/<id>/stat. The session has ended when no process has
 // that id, or, where /proc shows it, the process with that id started at
-// another time. hermetic locks a leased worktree with the reason
-// "hermetic lease <session> (pid <id> start <time>)"; that lock has ended
-// when the worktree has no live lease, whatever pid the reason names, since a
-// resumed session keeps its lease under a new pid. Any other lock stays.
-function ended(reason: string | undefined, path: string): boolean {
-  if ((reason ?? "").startsWith("hermetic lease ")) {
-    return holderOf(path, { deadline: until }) === null;
-  }
+// another time. Any other lock stays.
+function ended(reason: string | undefined): boolean {
   const m = /^claude session .* \(pid (\d+) start (\d+)\)$/.exec(reason ?? "");
   if (!m) return false;
   const pid = Number(m[1]);
@@ -191,7 +156,7 @@ export function sweep(
 
 function sweepUntil(cwd: string, fetch: boolean): Swept {
   const removed: string[] = [];
-  const trees = list(cwd);
+  const trees = listWorktrees(cwd, until);
   const main = trees[0];
   if (!main) return { removed };
   const top = main.path;
@@ -207,7 +172,7 @@ function sweepUntil(cwd: string, fetch: boolean): Swept {
   const here = real(cwd);
   for (const t of ours) {
     if (Date.now() >= until) break;
-    if (t.locked && !ended(t.reason, t.path)) continue;
+    if (t.locked && !ended(t.reason)) continue;
     if (!t.branch || inside(here, real(t.path))) continue;
     if (!ownCommit(top, t.branch) || !idle(t.path)) continue;
     if (!changed(top, baseRef, t.head)) continue;
@@ -225,12 +190,8 @@ function sweepUntil(cwd: string, fetch: boolean): Swept {
     if (!flags.ok || /^([a-z]|S) /m.test(flags.out)) continue;
     if (until - Date.now() < 1000) break;
     if (t.locked && !git(top, ["worktree", "unlock", t.path]).ok) continue;
-    const gone = spawnSync("git", ["worktree", "remove", t.path], {
-      cwd: top,
-      timeout: Math.max(1, Math.min(10000, until - Date.now())),
-      stdio: "ignore",
-    });
-    if (gone.status !== 0) {
+    const gone = git(top, ["worktree", "remove", t.path], 10000);
+    if (!gone.ok) {
       if (t.locked) {
         git(top, ["worktree", "lock", "--reason", t.reason ?? "", t.path]);
       }

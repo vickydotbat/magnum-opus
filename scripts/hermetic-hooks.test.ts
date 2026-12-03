@@ -2,7 +2,7 @@
 // each runs through lib/run-ts as the agent runs it, reads a real event shape,
 // and answers in that agent's own output form.
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdtempSync,
@@ -16,21 +16,12 @@ import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { claim, holderOf } from "../plugins/hermetic/lib/lease.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const plugin = join(root, "plugins", "hermetic");
 const runTs = join(plugin, "lib", "run-ts");
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), "hermetic-hooks.")));
-const children: number[] = [];
 after(() => {
-  for (const pid of children) {
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {
-      // already gone
-    }
-  }
   rmSync(scratch, { recursive: true, force: true });
 });
 process.env.XDG_STATE_HOME = join(scratch, "state");
@@ -65,15 +56,9 @@ function repo() {
     b: join(top, ".worktrees", "b"),
   };
 }
-function otherAgent(): number {
-  const c = spawn("sleep", ["120"], { stdio: "ignore" });
-  children.push(c.pid as number);
-  return c.pid as number;
-}
 
 // Runs a hook as an agent does: through a shell, from the plugin folder, with
-// the event on stdin. The shell stays between this test and the hook, as the
-// agent's own shell may, so the lease must name this test's process.
+// the event on stdin.
 function hook(script: string, event: unknown, ...args: string[]) {
   const input = typeof event === "string" ? event : JSON.stringify(event);
   const cmd = [runTs, "--hook", join(plugin, "hooks", script), ...args]
@@ -135,15 +120,11 @@ test("Claude Code: a Write in the main checkout is denied, and one in a free wor
     ),
     null,
   );
-  const held = holderOf(a);
-  assert.equal(held?.session, session);
-  assert.equal(held?.pid, process.pid);
 });
 
-test("Claude Code: a subagent's write in its parent's worktree passes, and a NotebookEdit in a sibling is denied", () => {
-  const { a, b } = repo();
+test("Claude Code: a subagent's write in a worktree passes, and a NotebookEdit in the main checkout is denied", () => {
+  const { top, a } = repo();
   const session = sid();
-  assert.equal(claim(a, { session, pid: process.pid }).kind, "claimed");
   const sub = { agent_id: "a1", agent_type: "general-purpose" };
   assert.equal(
     hook(
@@ -159,44 +140,24 @@ test("Claude Code: a subagent's write in its parent's worktree passes, and a Not
     hook(
       "write-guard.ts",
       claude(session, a, "NotebookEdit", {
-        notebook_path: join(b, "n.ipynb"),
+        notebook_path: join(top, "n.ipynb"),
         new_source: "",
       }),
     ),
   );
-  assert.ok(reason.includes(a), reason);
+  assert.ok(reason.includes(top), reason);
 });
 
-test("Claude Code: any tool call refreshes the session's lease, so it lasts across turns", () => {
-  const { a } = repo();
+test("Claude Code: a Bash command into the main checkout is denied by the command guard", () => {
+  const { top, a } = repo();
   const session = sid();
-  const t0 = Date.now() - 9 * 60 * 1000;
-  assert.equal(
-    claim(a, { session, pid: process.pid }, { now: t0 }).kind,
-    "claimed",
-  );
-  assert.equal(
-    hook(
-      "write-guard.ts",
-      claude(session, a, "Read", { file_path: join(a, "README.md") }),
-    ),
-    null,
-  );
-  const lease = holderOf(a);
-  assert.ok(lease && lease.updated > t0 + 60 * 1000, JSON.stringify(lease));
-});
-
-test("Claude Code: a Bash command into a sibling worktree is denied by the command guard", () => {
-  const { a } = repo();
-  const session = sid();
-  assert.equal(claim(a, { session, pid: process.pid }).kind, "claimed");
   const reason = denied(
     hook(
       "main-checkout.ts",
-      claude(session, a, "Bash", { command: "rm -rf ../b/README.md" }),
+      claude(session, a, "Bash", { command: `rm -rf ${top}/README.md` }),
     ),
   );
-  assert.ok(reason.includes(a), reason);
+  assert.ok(reason.includes(top), reason);
   assert.equal(
     hook(
       "main-checkout.ts",
@@ -206,27 +167,9 @@ test("Claude Code: a Bash command into a sibling worktree is denied by the comma
   );
 });
 
-test("Claude Code: SessionEnd frees the session's worktree", () => {
-  const { a } = repo();
-  const session = sid();
-  assert.equal(claim(a, { session, pid: process.pid }).kind, "claimed");
-  assert.equal(
-    hook("session-end.ts", {
-      session_id: session,
-      cwd: a,
-      hook_event_name: "SessionEnd",
-      reason: "other",
-    }),
-    null,
-  );
-  assert.equal(holderOf(a), null);
-});
-
 test("Claude Code: an unreadable event, or one with no session_id, fails open", () => {
   const { top } = repo();
-  for (
-    const script of ["write-guard.ts", "main-checkout.ts", "session-end.ts"]
-  ) {
+  for (const script of ["write-guard.ts", "main-checkout.ts"]) {
     assert.equal(hook(script, "{not json"), null);
   }
   assert.equal(
@@ -263,7 +206,7 @@ const agy = (
   stepIdx: 1,
 });
 
-test("Antigravity: write_to_file in the main checkout is denied, and in a free worktree passes as ask and binds the session", () => {
+test("Antigravity: write_to_file in the main checkout is denied, and in any worktree passes as ask", () => {
   const { top, a } = repo();
   const session = sid();
   const out = hook(
@@ -284,18 +227,15 @@ test("Antigravity: write_to_file in the main checkout is denied, and in a free w
     ),
     { decision: "ask" },
   );
-  assert.equal(holderOf(a)?.session, session);
-  assert.equal(holderOf(a)?.pid, process.pid);
 });
 
 test("Antigravity: run_command is judged in its Cwd, and a branch switch in the main checkout is refused", () => {
   const { top, a } = repo();
   const session = sid();
-  assert.equal(claim(a, { session, pid: process.pid }).kind, "claimed");
   const out = hook(
     "antigravity.ts",
     agy(session, top, "run_command", {
-      CommandLine: "rm ../b/README.md",
+      CommandLine: `rm ${top}/README.md`,
       Cwd: a,
     }),
     "PreToolUse",
@@ -311,19 +251,6 @@ test("Antigravity: run_command is judged in its Cwd, and a branch switch in the 
   );
   assert.equal(sw?.decision, "deny", JSON.stringify(sw));
   assert.ok(String(sw?.reason).includes("worktree add"), String(sw?.reason));
-});
-
-test("Antigravity: another live session's worktree is refused, naming it", () => {
-  const { top, b } = repo();
-  const pid = otherAgent();
-  assert.equal(claim(b, { session: "holder", pid }).kind, "claimed");
-  const out = hook(
-    "antigravity.ts",
-    agy(sid(), top, "write_to_file", { TargetFile: join(b, "x.txt") }),
-    "PreToolUse",
-  );
-  assert.equal(out?.decision, "deny");
-  assert.ok(String(out?.reason).includes("holder"));
 });
 
 test("Antigravity: an unreadable event or a missing conversationId passes as ask; SessionStart answers {}", () => {
@@ -362,13 +289,13 @@ const events = (f: string) => {
     : Object.keys(j.hooks ?? {});
 };
 
-test("each agent's hook file wires every tool call and session start, and Claude Code's its session end, never a Stop", () => {
+test("each agent's hook file wires every tool call and session start, never a Stop or SessionEnd", () => {
   assert.ok(
     existsSync(join(plugin, "hooks.json")),
     "no Antigravity hooks.json at the plugin root",
   );
   const c = events(join("hooks", "hooks.json"));
-  for (const e of ["PreToolUse", "SessionStart", "SessionEnd"]) {
+  for (const e of ["PreToolUse", "SessionStart"]) {
     assert.ok(c.includes(e), `Claude Code lacks ${e}`);
   }
   const a = events("hooks.json");
@@ -376,6 +303,7 @@ test("each agent's hook file wires every tool call and session start, and Claude
     assert.ok(a.includes(e), `Antigravity lacks ${e}`);
   }
   assert.ok(!c.includes("Stop") && !a.includes("Stop"));
+  assert.ok(!c.includes("SessionEnd") && !a.includes("SessionEnd"));
   const claudeHooks = JSON.parse(
     readFileSync(join(plugin, "hooks", "hooks.json"), "utf8"),
   ).hooks.PreToolUse as { matcher?: string }[];

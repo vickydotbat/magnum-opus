@@ -1,36 +1,20 @@
 // Checks hermetic's command guard against real repos: a shell command that
-// changes files outside the session's own worktree is refused, and one that
-// only reads, or works in the session's own worktree, passes.
+// changes files in the main checkout is refused, and one that only reads or
+// works in any worktree passes.
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
-import {
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import { after, test } from "node:test";
-import { claim, heartbeat, unlock } from "../plugins/hermetic/lib/lease.ts";
-import { guard } from "../plugins/hermetic/lib/write-guard.ts";
 import {
   decide,
   type Decision,
 } from "../plugins/hermetic/lib/main-checkout.ts";
 
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), "hermetic-cmd.")));
-const children: number[] = [];
 after(() => {
-  for (const pid of children) {
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {
-      // already gone
-    }
-  }
   rmSync(scratch, { recursive: true, force: true });
 });
 process.env.XDG_STATE_HOME = join(scratch, "state");
@@ -66,20 +50,13 @@ function repo() {
     b: join(top, ".worktrees", "b"),
   };
 }
-function otherAgent(): number {
-  const c = spawn("sleep", ["120"], { stdio: "ignore" });
-  children.push(c.pid as number);
-  return c.pid as number;
-}
 let s = 0;
-// A session bound to worktree a of a fresh repo.
 function boundToA() {
   const r = repo();
-  const who = { session: `s${s++}`, pid: process.pid };
-  assert.equal(claim(r.a, who).kind, "claimed");
+  const who = { session: `s${s++}` };
   return { ...r, who };
 }
-const run = (cmd: string, cwd: string, who: { session: string; pid: number }) =>
+const run = (cmd: string, cwd: string, who: { session: string }) =>
   decide(cmd, cwd, { who });
 const refused = (d: Decision, ...words: string[]) => {
   assert.equal(d.kind, "refuse", JSON.stringify(d));
@@ -106,31 +83,18 @@ test("a read-only command passes anywhere, and git status passes in the main che
   passes(run("cat README.md | grep one", b, who));
 });
 
-test("rm aimed at a sibling worktree is refused, naming the session's own worktree", () => {
-  const { a, who } = boundToA();
-  refused(run("rm -rf ../b/README.md", a, who), a, "lease.ts unlock");
-});
-
-test("a mutating command in the main checkout is refused", () => {
-  const { top, who } = boundToA();
+test("mutating commands in a sibling worktree pass for any session, while main-checkout mutations are refused", () => {
+  const { top, a, who } = boundToA();
+  passes(run("rm -rf ../b/README.md", a, who));
+  passes(
+    run("git -C .worktrees/b commit --allow-empty -m x", top, {
+      session: "other",
+    }),
+  );
+  passes(run("git push origin HEAD:main", a, who));
+  passes(run("git push origin main", a, who));
   refused(run("git commit --allow-empty -m x", top, who), top);
   refused(run("touch new.txt", top, who), top);
-});
-
-test("a command aimed at another live session's worktree is refused, naming its session, pid and the unlock command", () => {
-  const { top, b } = repo();
-  const pid = otherAgent();
-  assert.equal(claim(b, { session: "other-session", pid }).kind, "claimed");
-  refused(
-    run("git -C .worktrees/b commit --allow-empty -m x", top, {
-      session: "me",
-      pid: process.pid,
-    }),
-    "other-session",
-    String(pid),
-    "lease.ts unlock",
-    b,
-  );
 });
 
 test("a command the guard cannot read fails open", () => {
@@ -139,87 +103,48 @@ test("a command the guard cannot read fails open", () => {
   passes(run("", top, who));
 });
 
-test("a redirect into a sibling worktree is refused", () => {
-  const { a, who } = boundToA();
-  refused(run("echo hi > ../b/x.txt", a, who), a);
-  refused(run("echo hi >> ../b/x.txt", a, who), a);
+test("a redirect into the main checkout is refused, and into a worktree passes", () => {
+  const { top, a, who } = boundToA();
+  refused(run(`echo hi > ${top}/x.txt`, a, who), top);
+  refused(run("echo hi >> ../../x.txt", a, who), top);
+  passes(run("echo hi > ../b/x.txt", a, who));
   passes(run("echo hi 2>&1 >/dev/null", a, who));
 });
 
 test("after a cd the guard cannot follow, a relative target passes", () => {
-  const { top, b, who } = boundToA();
+  const { top, who } = boundToA();
   passes(run('cd "$WT" && touch x', top, who));
-  refused(run(`cd "$WT" && touch ${b}/x`, top, who), "refused");
+  refused(run(`cd "$WT" && touch ${top}/x`, top, who), "refused");
 });
 
 test("sh -c runs its command through the same guard", () => {
-  const { a, who } = boundToA();
-  refused(run("sh -c 'rm ../b/README.md'", a, who), a);
+  const { top, a, who } = boundToA();
+  refused(run(`sh -c 'rm ${top}/README.md'`, a, who), top);
   passes(run("bash -c 'touch here.txt'", a, who));
 });
 
 test("cp and mv judge where they write, and mv where it removes from", () => {
-  const { a, b, who } = boundToA();
+  const { top, a, b, who } = boundToA();
   passes(run(`cp ${b}/README.md copy.md`, a, who));
-  refused(run(`cp README.md ${b}/`, a, who), a);
-  refused(run(`mv ${b}/README.md .`, a, who), a);
+  refused(run(`cp README.md ${top}/`, a, who), top);
+  refused(run(`mv ${top}/README.md .`, a, who), top);
   passes(run("cp -t sub README.md", a, who));
-  refused(run(`cp -t ${b} README.md`, a, who), a);
+  refused(run(`cp -t ${top} README.md`, a, who), top);
 });
 
-test("a branch change in a sibling worktree is refused", () => {
-  const { top, a, who } = boundToA();
-  refused(run("git -C .worktrees/b switch -c c", top, who), a);
+test("a branch change in any worktree passes, and in the main checkout is rewritten", () => {
+  const { top, who } = boundToA();
+  assert.equal(run("git switch -c c", top, who).kind, "rewrite");
+  passes(run("git -C .worktrees/b switch -c c", top, who));
   passes(run("git -C .worktrees/a switch -c c2", top, who));
 });
 
-test("git worktree remove of a worktree another live session holds is refused", () => {
-  const { top, b } = repo();
-  const pid = otherAgent();
-  assert.equal(claim(b, { session: "holder", pid }).kind, "claimed");
-  refused(
-    run("git worktree remove --force .worktrees/b", top, {
-      session: "me",
-      pid: process.pid,
-    }),
-    "holder",
-  );
-  passes(
-    run("git worktree add -b c .worktrees/c", top, {
-      session: "me",
-      pid: process.pid,
-    }),
-  );
-});
-
-test("lease.ts unlock on another live session's worktree is the person's to run; on the session's own it passes", () => {
-  const { top, a, b, who } = boundToA();
-  const pid = otherAgent();
-  assert.equal(claim(b, { session: "holder", pid }).kind, "claimed");
-  refused(
-    run(`./lib/run-ts ./lib/lease.ts unlock ${b}`, top, who),
-    "person",
-    "holder",
-  );
-  passes(run(`./lib/run-ts ./lib/lease.ts unlock ${a}`, top, who));
-});
-
-test("a refused command claims nothing, and a passing one in a free worktree claims it", () => {
-  const { top, a } = repo();
-  const who = { session: "fresh", pid: process.pid };
-  refused(run("touch x", top, who), top);
-  assert.deepEqual(heartbeat(who), []);
-  passes(run("touch x", a, who));
-  assert.deepEqual(heartbeat(who).map((l) => l.worktree), [a]);
-  assert.equal(readFileSync(join(top, "README.md"), "utf8"), "one\n");
-});
-
-test("git checkout restoring files in the main checkout is refused, as in a sibling", () => {
+test("git checkout restoring files in the main checkout is refused, and in a worktree passes", () => {
   const { top, b, who } = boundToA();
   refused(run("git checkout -- README.md", top, who), top);
   refused(run("git checkout .", top, who), top);
   refused(run("git checkout HEAD~0 README.md", top, who), top);
-  refused(run("git checkout -- README.md", b, who), b);
+  passes(run("git checkout -- README.md", b, who));
   passes(run("git checkout -- README.md", join(top, ".worktrees", "a"), who));
 });
 
@@ -228,9 +153,10 @@ test("a path under ~ is the home folder's, as the shell reads it", () => {
   const home = process.env.HOME;
   process.env.HOME = top;
   try {
-    refused(run("rm ~/.worktrees/b/README.md", a, who), a);
-    refused(run("touch ~/x", a, who), a);
+    refused(run("rm ~/README.md", a, who), top);
+    refused(run("touch ~/x", a, who), top);
     passes(run("touch ~/.worktrees/a/x", a, who));
+    passes(run("touch ~/.worktrees/b/x", a, who));
     passes(run("touch '~/x'", a, who));
   } finally {
     process.env.HOME = home;
@@ -238,42 +164,29 @@ test("a path under ~ is the home folder's, as the shell reads it", () => {
 });
 
 test("GIT_WORK_TREE before a git command names the worktree it changes", () => {
-  const { a, b, who } = boundToA();
-  refused(run("GIT_WORK_TREE=../b git add -A", a, who), a);
-  refused(run(`GIT_WORK_TREE=${b} git commit -m x`, a, who), a);
+  const { top, a, b, who } = boundToA();
+  refused(run(`GIT_WORK_TREE=${top} git add -A`, a, who), top);
+  refused(run("GIT_WORK_TREE=../.. git commit -m x", a, who), top);
+  passes(run(`GIT_WORK_TREE=${b} git add -A`, a, who));
   passes(run("GIT_WORK_TREE=. git add -A", a, who));
 });
 
 test("pushd moves like cd, and after popd a relative target passes", () => {
   const { top, a, who } = boundToA();
-  refused(run("pushd ../b && rm README.md", a, who), a);
+  refused(run(`pushd ${top} && rm README.md`, a, who), top);
   passes(run("pushd .worktrees/a && touch x", top, who));
-  passes(run("pushd ../b && popd && touch x", a, who));
+  passes(run(`pushd ${top} && popd && touch x`, a, who));
 });
 
 test("find -delete and perl -i judge the files they change", () => {
-  const { a, who } = boundToA();
-  refused(run("find ../b -name '*.md' -delete", a, who), a);
-  passes(run("find ../b -name '*.md' -print", a, who));
-  passes(run("find . -name '*.tmp' -delete", a, who));
-  refused(run("perl -pi -e 's/one/two/' ../b/README.md", a, who), a);
-  refused(run("perl -i.bak -pe 's/one/two/' ../b/README.md", a, who), a);
-  passes(run("perl -ne 'print' ../b/README.md", a, who));
-  passes(run("perl -pi -e 's/one/two/' README.md", a, who));
-});
-
-test("a session that moves to a new branch can free its own worktree and take the new one, without the person", () => {
   const { top, a, who } = boundToA();
-  const next = join(top, ".worktrees", "next");
-  ok(top, "worktree", "add", "-q", "-b", "next", next);
-  const v = guard(join(next, "x.txt"), who);
-  assert.equal(v.kind, "deny");
-  const msg = (v as { message: string }).message;
-  assert.ok(msg.includes(a) && msg.includes("lease.ts unlock"), msg);
-  passes(run(`./lib/run-ts ./lib/lease.ts unlock ${a}`, next, who));
-  unlock(a);
-  assert.equal(guard(join(next, "x.txt"), who).kind, "pass");
-  assert.deepEqual(heartbeat(who).map((l) => l.worktree), [next]);
+  refused(run(`find ${top} -maxdepth 1 -name '*.md' -delete`, a, who), top);
+  passes(run(`find ${top} -maxdepth 1 -name '*.md' -print`, a, who));
+  passes(run("find . -name '*.tmp' -delete", a, who));
+  refused(run(`perl -pi -e 's/one/two/' ${top}/README.md`, a, who), top);
+  refused(run(`perl -i.bak -pe 's/one/two/' ${top}/README.md`, a, who), top);
+  passes(run(`perl -ne 'print' ${top}/README.md`, a, who));
+  passes(run("perl -pi -e 's/one/two/' README.md", a, who));
 });
 
 test("a cd inside a subshell ends with it", () => {
@@ -321,8 +234,119 @@ test("env bash -c, rtk wrappers, and git --work-tree checkout are judged", () =>
   refused(run(`git --work-tree=${top} checkout -- README.md`, a, who), top);
 });
 
-test("the session's own git folder inside the main checkout's .git is its own", () => {
+test("worktree git folders pass, while the main checkout's .git is refused", () => {
   const { top, a, who } = boundToA();
   passes(run(`rm -f ${top}/.git/worktrees/a/index.lock`, a, who));
-  refused(run(`rm -f ${top}/.git/worktrees/b/index.lock`, a, who), top);
+  passes(run(`rm -f ${top}/.git/worktrees/b/index.lock`, a, who));
+  refused(run(`rm -f ${top}/.git/index.lock`, a, who), top);
+});
+
+test("Slice 2: escaped and single-quoted substitutions pass, while unescaped substitutions are scanned", () => {
+  const { top, a, who } = boundToA();
+  passes(run(`echo "$FOO \\$(rm ${top}/README.md)"`, a, who));
+  passes(run(`echo '$(rm ${top}/README.md)'"$FOO"`, a, who));
+  passes(run(`echo "\\\`rm ${top}/README.md\\\`"`, a, who));
+  passes(run(`echo '$(git switch -c x)'"$FOO"`, top, who));
+  refused(
+    run(`echo $(git config hermetic.guard off)`, a, who),
+    "hermetic.guard",
+  );
+  refused(run(`echo $(git switch -c x)`, top, who));
+  refused(run(`echo "$(git switch -c x)"`, top, who));
+  refused(run(`echo \`git switch -c x\``, top, who));
+  const leaked = run(`echo $(cd /tmp; pwd) && git switch -c x`, top, who);
+  assert.notEqual(leaked.kind, "pass");
+  passes(run(`(cd /tmp; echo $(rm a))`, top, who));
+  refused(run(`(cd ${top}; echo $(rm README.md))`, a, who), top);
+});
+
+test("Slice 2: case/esac parens do not corrupt subshell dir tracking", () => {
+  const { top, who } = boundToA();
+  passes(run(`(cd /tmp; case x in y) ls;; esac; echo > a)`, top, who));
+  refused(run(`(cd /tmp; case x in (y) ls;; esac); echo > a`, top, who), top);
+  refused(run(`case x in y) (cd /tmp; :);; esac; echo > a`, top, who), top);
+});
+
+test("Slice 3: symbolic-ref reads pass while writes, deletes and expanded args are refused", () => {
+  const { top, a, who } = boundToA();
+  passes(run("git symbolic-ref --short refs/remotes/origin/HEAD", top, who));
+  for (
+    const cmd of [
+      "git symbolic-ref -qd HEAD",
+      "git symbolic-ref --del HEAD",
+      "git symbolic-ref -m msg HEAD refs/heads/x",
+      'git symbolic-ref HEAD "$T"',
+      'git symbolic-ref "$R"',
+    ]
+  ) {
+    refused(run(cmd, top, who), top);
+  }
+  // Even from the session's own worktree, symbolic-ref targeting main checkout via -C is refused.
+  refused(run(`git -C ${top} symbolic-ref -qd HEAD`, a, who), top);
+});
+
+test("Slice 3: wrapped, forced, expanded and user-locked worktree remove are refused", () => {
+  const { top, a, who } = boundToA();
+  const dirty = join(top, ".worktrees", "dirty");
+  ok(top, "worktree", "add", "-q", "-b", "dirty", dirty);
+  writeFileSync(join(dirty, "untracked.txt"), "keep\n");
+  for (
+    const cmd of [
+      "env git worktree remove .worktrees/dirty -f",
+      "FOO=1 git worktree remove .worktrees/dirty -f",
+      'git worktree remove "$WT"',
+    ]
+  ) {
+    refused(run(cmd, top, who));
+  }
+  const clean = join(top, ".worktrees", "clean");
+  ok(top, "worktree", "add", "-q", "-b", "clean", clean);
+  passes(run(`git worktree remove ${clean}`, a, who));
+  ok(top, "worktree", "remove", clean);
+  const userLocked = join(top, ".worktrees", "user-locked");
+  ok(top, "worktree", "add", "-q", "-b", "user-locked", userLocked);
+  ok(top, "worktree", "lock", "--reason", "keep me", userLocked);
+  refused(run(`git worktree remove ${userLocked}`, a, who), "locked");
+});
+
+test("review fixes: redirects, --git-dir/GIT_DIR, --work-tree checkout, and config symlinks cannot bypass guards", () => {
+  const { top, a, who } = boundToA();
+  const dirty = join(top, ".worktrees", "dirty2");
+  ok(top, "worktree", "add", "-q", "-b", "dirty2", dirty);
+  writeFileSync(join(dirty, "untracked.txt"), "keep\n");
+  // 1. Output redirect on git worktree remove --force
+  refused(run(`git worktree remove --force ${dirty} >/dev/null`, top, who));
+  // 2. --git-dir / GIT_DIR on git worktree remove from outside the repo
+  refused(
+    run(
+      `git --git-dir=${top}/.git worktree remove --force ${dirty}`,
+      scratch,
+      who,
+    ),
+  );
+  refused(
+    run(
+      `GIT_DIR=${top}/.git git worktree remove --force ${dirty}`,
+      scratch,
+      who,
+    ),
+  );
+  // 3. --git-dir / GIT_DIR on git symbolic-ref mutating the main checkout
+  refused(
+    run(`git --git-dir=${top}/.git symbolic-ref HEAD refs/heads/a`, a, who),
+  );
+  refused(
+    run(`GIT_DIR=${top}/.git git symbolic-ref HEAD refs/heads/a`, a, who),
+  );
+  // 4. --git-dir (even opted out) + --work-tree=<top> checkout -- README.md
+  const other = join(scratch, "other-opt-out");
+  ok(scratch, "init", "-q", "-b", "main", other);
+  ok(other, "config", "hermetic.guard", "off");
+  refused(
+    run(
+      `git --git-dir=${other}/.git --work-tree=${top} checkout -- README.md`,
+      a,
+      who,
+    ),
+  );
 });

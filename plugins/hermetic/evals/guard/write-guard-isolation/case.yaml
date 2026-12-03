@@ -1,0 +1,5 @@
+schema_version: "2"
+name: write-guard-isolation
+tags: [front-to-back]
+context:
+  scaffold_script: scaffold.sh

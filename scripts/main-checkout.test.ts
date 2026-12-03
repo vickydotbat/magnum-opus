@@ -1,7 +1,7 @@
 // Checks hermetic's main-checkout hook against real repos: a branch change in
 // the main checkout becomes a worktree, and everything else passes.
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -17,7 +17,6 @@ import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { claim } from "../plugins/hermetic/lib/lease.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const plugin = join(root, "plugins", "hermetic");
@@ -417,9 +416,21 @@ test("offline, with no record of origin's default branch, a new branch starts wh
   assert.equal(ok(join(dir, ".worktrees", "fix"), "rev-parse", "HEAD"), head);
 });
 
-test("git checkout -B on the current branch passes, since it stays on it", () => {
+test("git checkout -B and git switch -C on the current branch in the main checkout are refused", () => {
   const dir = repo();
-  assert.deepEqual(hookOn(dir, "git checkout -B main origin/main"), {});
+  writeFileSync(join(dir, "two.txt"), "two\n");
+  ok(dir, "add", "two.txt");
+  ok(dir, "commit", "-q", "-m", "two");
+  for (
+    const cmd of [
+      "git checkout -B main HEAD~1",
+      "git switch -C main HEAD~1",
+      "git checkout -B main origin/main",
+    ]
+  ) {
+    const out = hookOn(dir, cmd);
+    assert.equal(out.hookSpecificOutput?.permissionDecision, "deny", cmd);
+  }
 });
 
 test("wrapped, expanded and trailing-dash forms are caught", () => {
@@ -721,7 +732,7 @@ test("Slice 5: a session removes a clean leftover worktree no live session holds
   assert.ok(!existsSync(old));
 });
 
-test("Slice 5: a leftover with work in it, locked, held or forced is refused, naming the person's command", () => {
+test("Slice 5: a leftover with work in it, locked or forced is refused, naming the person's command", () => {
   const cases: [string, (l: ReturnType<typeof leftover>) => string, RegExp][] =
     [
       ["untracked", (l) => {
@@ -746,15 +757,6 @@ test("Slice 5: a leftover with work in it, locked, held or forced is refused, na
         (l) => `git worktree remove --force ${l.old}`,
         /worktree remove --force/,
       ],
-      ["held", (l) => {
-        const c = spawn("sleep", ["120"], { stdio: "ignore" });
-        after(() => c.kill("SIGKILL"));
-        assert.equal(
-          claim(l.old, { session: "other-live", pid: c.pid as number }).kind,
-          "claimed",
-        );
-        return `git worktree remove ${l.old}`;
-      }, /lease\.ts unlock/],
     ];
   for (const [name, setUp, steer] of cases) {
     const l = leftover(`s5-${name}`);

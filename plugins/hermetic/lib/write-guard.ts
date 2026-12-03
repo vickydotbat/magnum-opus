@@ -1,15 +1,12 @@
-// The file-write guard behind hermetic, for any coding agent: a session
-// writes only inside the one worktree it holds in a repository. A write is
-// refused when it lands in the main checkout, in a worktree other than the
-// session's own, or in a worktree another live session holds. A session with
-// no worktree in a repository yet claims the free worktree it first writes
-// in. A path outside every repository passes, as does one in a repository
-// under the temp folder that the session does not work in.
+// The file-write guard behind hermetic, for any coding agent: a write is
+// refused when it lands in the main checkout of a repository. Writes inside
+// any worktree, outside every repository, or in a repository under the temp
+// folder that the session does not work in pass.
 //
 // The path is judged where it really lands: the guard walks up to the nearest
 // folder that exists and resolves it, so ../ and a symlinked folder that leads
-// out of the worktree are caught. It reads the files and git's state, nothing
-// else.
+// into the main checkout are caught. It reads the files and git's state,
+// nothing else.
 import { spawnSync } from "node:child_process";
 import {
   lstatSync,
@@ -19,24 +16,15 @@ import {
   statSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import process from "node:process";
-import { guardOff } from "./opt-out.ts";
-import { fileURLToPath } from "node:url";
-import {
-  claim,
-  heartbeat,
-  type Holder,
-  holderOf,
-  lastMade,
-  type Lease,
-} from "./lease.ts";
+import { guardOff, optOutMessage } from "./opt-out.ts";
+import { type Holder, lastMade, quote } from "./worktrees.ts";
 
 export type Verdict = { kind: "pass" } | { kind: "deny"; message: string };
 // cwd: the session's working folder. With it, a repository under the temp
 // folder that the session does not work in is left alone, as a throwaway.
 export type Options = {
-  now?: number;
   deadline?: number;
   cwd?: string;
   tempRoots?: string[];
@@ -62,29 +50,12 @@ const under = (path: string, root: string) =>
 
 const PASS: Verdict = { kind: "pass" };
 const BUDGET_MS = 5000;
-const lib = dirname(fileURLToPath(import.meta.url));
 
-export const quote = (s: string) =>
-  /^[\w@%+=:,./-]+$/.test(s) ? s : "'" + s.replaceAll("'", "'\\''") + "'";
-
-// The command a person runs to take a worktree back from its session.
-export const unlockCommand = (worktree: string) =>
-  `${quote(join(lib, "run-ts"))} ${quote(join(lib, "lease.ts"))} unlock ${
-    quote(worktree)
-  }`;
-
-// Where a path really lands: the real top of its worktree, the repository's
-// real git common folder, and whether that worktree is the main checkout. Null
-// outside every repository. A path inside a .git folder is judged as the
-// checkout that holds that folder.
-type Place = { top: string; repo: string; main: boolean };
-export function place(path: string, deadline: number): Place | null {
+function realPath(path: string): string | null {
   let p = resolve(path);
-  let real: string | null = null;
-  for (let i = 0; i < 64 && real === null; i++) {
+  for (let i = 0; i < 64; i++) {
     try {
-      real = realpathSync(p);
-      break;
+      return realpathSync(p);
     } catch {
       // not there yet, or a symlink to nowhere
     }
@@ -101,6 +72,32 @@ export function place(path: string, deadline: number): Place | null {
       p = up;
     }
   }
+  return null;
+}
+
+export const isGitConfig = (path: string): boolean => {
+  let p = resolve(path);
+  for (let i = 0; i < 64; i++) {
+    try {
+      if (!lstatSync(p).isSymbolicLink()) break;
+      p = resolve(dirname(p), readlinkSync(p));
+    } catch {
+      break;
+    }
+  }
+  const real = realPath(dirname(p));
+  const full = real ? join(real, basename(p)) : p;
+  return ["config", "config.worktree"].includes(basename(full)) &&
+    full.split(/[\\/]/).includes(".git");
+};
+
+// Where a path really lands: the real top of its worktree, the repository's
+// real git common folder, and whether that worktree is the main checkout. Null
+// outside every repository. A path inside a .git folder is judged as the
+// checkout that holds that folder.
+type Place = { top: string; repo: string; main: boolean };
+export function place(path: string, deadline: number): Place | null {
+  let real = realPath(path);
   if (real === null) return null;
   const parts = real.split(sep);
   const g = parts.indexOf(".git");
@@ -159,18 +156,6 @@ export function place(path: string, deadline: number): Place | null {
 
 const deny = (message: string): Verdict => ({ kind: "deny", message });
 
-export const heldMessage = (top: string, l: Lease) =>
-  `hermetic: refused. ${top} is the worktree of another live session, ${l.session} (pid ${l.pid}), and two sessions never share one. ` +
-  `Work in your own worktree. If the person wants this one back, ask them to run: ${
-    unlockCommand(top)
-  }`;
-
-const ownMessage = (target: string, own: Lease) =>
-  `hermetic: refused. ${target} is outside this session's worktree, ${own.worktree}, and a session writes only in its own. ` +
-  `Work there. If this session has finished there and moved on, as after a branch change made a new worktree, free it yourself, then try again: ${
-    unlockCommand(own.worktree)
-  }`;
-
 const mainMessage = (top: string) =>
   `hermetic: refused. This lands in the main checkout, ${top}, and an agent works only in a worktree. ` +
   `In ${top}, run git worktree add -b <name> .worktrees/<name> for a new branch, then work in .worktrees/<name>.`;
@@ -181,41 +166,37 @@ const thereMessage = (top: string, own: string) =>
     quote(own)
   } first.`;
 
-// Whether a session may change what is at path, claiming a free worktree for
-// a session that holds none in its repository yet.
-export function guard(path: string, who: Holder, opts: Options = {}): Verdict {
+// Whether a write may land at path: refused in the main checkout, allowed in
+// any worktree or outside any repository.
+export function guard(
+  path: string,
+  who?: Holder,
+  opts: Options = {},
+): Verdict {
   const deadline = opts.deadline ?? Date.now() + BUDGET_MS;
-  const now = opts.now ?? Date.now();
+  const configEdit = isGitConfig(path);
   const at = place(path, deadline);
-  if (!at || guardOff(at.top)) return PASS;
-  const mine = heartbeat(who, { deadline, now });
-  const own = mine.find((l) => l.repo === at.repo);
-  const held = holderOf(at.top, { deadline, now });
-  if (held && held.session !== who.session && held.pid !== who.pid) {
-    return deny(heldMessage(at.top, held));
+  if (!at || guardOff(at.top)) {
+    return configEdit ? deny(optOutMessage) : PASS;
   }
   if (
     opts.cwd !== undefined &&
     (opts.tempRoots ?? tempRoots()).some((r) => under(at.top, r)) &&
     place(opts.cwd, deadline)?.repo !== at.repo
-  ) return PASS;
-  // Another repository nested in the session's own worktree is part of it.
-  if (
-    mine.some((l) => l.repo !== at.repo && at.top.startsWith(l.worktree + sep))
-  ) return PASS;
+  ) return configEdit ? deny(optOutMessage) : PASS;
+  // A repository nested inside a worktree is part of that worktree.
+  const parent = place(dirname(at.top), deadline);
+  if (parent && parent.repo !== at.repo && !parent.main) {
+    return configEdit ? deny(optOutMessage) : PASS;
+  }
   if (at.main) {
-    // The session's worktree in this repository: the one it holds, or the
-    // one a branch change it made was rewritten into.
-    // A worktree the rewrite never made, or one since removed, is not named.
-    const made = lastMade(who.session);
+    const made = who?.session ? lastMade(who.session) : null;
     const it = made ? place(made, deadline) : null;
-    const there = own?.worktree ??
-      (it && !it.main && it.top === made && it.repo === at.repo ? made : null);
+    const there = it && !it.main && it.top === made && it.repo === at.repo
+      ? made
+      : null;
     return deny(there ? thereMessage(at.top, there) : mainMessage(at.top));
   }
-  if (own && own.worktree !== at.top) return deny(ownMessage(at.top, own));
-  if (own || held) return PASS;
-  const c = claim(at.top, who, { deadline, now });
-  if (c.kind === "denied") return deny(heldMessage(at.top, c.holder));
+  if (configEdit) return deny(optOutMessage);
   return PASS;
 }

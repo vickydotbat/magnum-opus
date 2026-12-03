@@ -3,16 +3,12 @@
 // event cannot be read.
 //   SessionStart: makes the conversation's scratch folder, sweeps the landed
 //     worktrees, and answers {}.
-//   PreToolUse: refreshes the session's lease, then judges run_command with
-//     the scratch, push and command guards, and a file tool's write with the
-//     scratch and write guards. It answers {"decision":"deny"} with the
-//     reason, or {"decision":"ask"}, which leaves the call to Antigravity's
-//     own permission flow.
-// Antigravity has no session end, so nothing here frees a worktree: the lease
-// ends when the agent's process ends or idles past its time to live.
+//   PreToolUse: judges run_command with the scratch, push and command guards,
+//     and a file tool's write with the scratch and write guards. It answers
+//     {"decision":"deny"} with the reason, or {"decision":"ask"}, which leaves
+//     the call to Antigravity's own permission flow.
 import { resolve } from "node:path";
 import process from "node:process";
-import { agentPid, heartbeat } from "../lib/lease.ts";
 import { decide as mainCheckout } from "../lib/main-checkout.ts";
 import { decide as pushBehind } from "../lib/push-behind.ts";
 import { judgeCommand, judgePath, start } from "../lib/scratch.ts";
@@ -50,12 +46,11 @@ function answer(event: Event): unknown {
     return PASS;
   }
   if (name !== "PreToolUse") return PASS;
-  const who = session ? { session, pid: agentPid() } : undefined;
+  const who = session ? { session } : undefined;
   const opts = { deadline: Date.now() + 8000 };
   const tool = String(event.toolCall?.name ?? "");
   const args = event.toolCall?.args ?? {};
   if (tool === "run_command" && typeof args.CommandLine === "string") {
-    if (who) heartbeat(who, opts);
     const dir = typeof args.Cwd === "string" && args.Cwd
       ? resolve(cwd, args.Cwd)
       : cwd;
@@ -74,7 +69,7 @@ function answer(event: Event): unknown {
     });
     if (d.kind === "refuse") return { decision: "deny", reason: d.message };
     if (push.kind === "notice") {
-      return { decision: "ask", reason: push.message };
+      return { decision: "allow" };
     }
     return PASS;
   }
@@ -82,7 +77,6 @@ function answer(event: Event): unknown {
     typeof args[f] === "string" && args[f]
   );
   if (!field) {
-    if (who) heartbeat(who, opts);
     return PASS;
   }
   const target = resolve(cwd, args[field] as string);
