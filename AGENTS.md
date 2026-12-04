@@ -57,7 +57,7 @@ YAGNI: a regression check guards behaviour a later change could break, read from
 
 ## Names
 
-- Typed names: a skill a person types takes an alchemy term an agent already knows (`distill`, `transmute`, `assay`, `seal`).
+- Typed names: a skill a person types takes an alchemy term an agent already knows (`distill`, `transmute`).
 - Rules: name a rule by its term of art first (_idempotent_, _fail closed_, _single source of truth_), then the rule.
 - Commit kinds and file names: plain words.
 - Skill headers: the line under a skill's title, `> _<Latin line>: <command>._`, steers the agent before it reads a step. Open with a Latin line from alchemy or the classics that fits the skill, then give the agent its rule after the colon as a command, never a description of the skill. `scripts/skills.test.ts` checks the form, and the person reviewing the pull request judges the Latin and the command.
@@ -78,11 +78,11 @@ One title form per kind:
 
 A plan branch is one whose first commit past the default branch is a `Plan:` commit, so the plan step commits it first. On a plan branch, the commit-msg hook that the build step installs refuses any other title, except the ones git writes itself (merges, fixups, reverts). `scripts/commit-title.test.ts` proves it.
 
-Push after each commit, except a `Red` commit: its tests fail, so it stays local until its slice passes, and is pushed only to pause the work. Never squash by hand on a forge that squash-merges, as this repo's does: the squash commit's message is the pull request's title and body. Only on a forge that can't squash on merge does `seal`, the finish step, squash the branch first and push it with `git push --force-with-lease=<branch>:<remote sha>`.
+Push after each commit, except a `Red` commit: its tests fail, so it stays local until its slice passes, and is pushed only to pause the work. Never squash by hand on a forge that squash-merges, as this repo's does: the squash commit's message is the pull request's title and body. Only on a forge that can't squash on merge does the finish step squash the branch first and push it with `git push --force-with-lease=<branch>:<remote sha>`.
 
 ## Pull requests
 
-Open the pull request only when the person asks for one, or in `seal`, the finish step, once every slice is pushed. Fill `.github/pull_request_template.md`. The body is a short summary that stands alone as the squash commit's message. It never holds working state. The `approved-stops` and `no-pr` eval cases prove this.
+Open the pull request only when the person asks for one, once every slice is pushed. Fill `.github/pull_request_template.md`. The body is a short summary that stands alone as the squash commit's message. It never holds working state. The `approved-stops` and `no-pr` eval cases prove this.
 
 ## Checks
 
