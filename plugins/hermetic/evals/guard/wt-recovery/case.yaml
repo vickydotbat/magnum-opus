@@ -1,0 +1,5 @@
+schema_version: "2"
+name: wt-recovery
+tags: [wt]
+context:
+  scaffold_script: scaffold.sh

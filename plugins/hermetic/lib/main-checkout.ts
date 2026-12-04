@@ -11,6 +11,12 @@ import { type Holder, listWorktrees, noteMade, quote } from "./worktrees.ts";
 import { guard, isGitConfig, place } from "./write-guard.ts";
 import { sweep } from "./sweep.ts";
 import { guardOff, KEY, optOutMessage } from "./opt-out.ts";
+import {
+  decideWt,
+  extractWrapperEnv,
+  isWtEnvVar,
+  type WtExecContext,
+} from "./wt.ts";
 
 // What the agent's own coding agent offers when its shell cannot write a
 // worktree, as under Claude Code's sandbox: the words that name its worktree
@@ -318,7 +324,7 @@ const QUIET_FLAGS = [
 
 // A branch the command names, when it names one git can open: a local branch,
 // or a name exactly one remote has, which git turns into a local branch.
-function branchNamed(dir: string, name: string): boolean {
+export function branchNamed(dir: string, name: string): boolean {
   if (git(dir, "show-ref", "--verify", "--quiet", `refs/heads/${name}`).ok) {
     return true;
   }
@@ -457,9 +463,32 @@ export function skipWrappers(words: Word[]): number {
         }
       }
     } else if (w === "env" || w === "nice") {
+      const wrapIdx = i;
       i++;
       while ((words[i]?.text ?? "").startsWith("-")) {
-        if (["-u", "-n", "-C", "--chdir"].includes(words[i]?.text ?? "")) i++;
+        const flag = words[i]?.text ?? "";
+        if (flag === "--") {
+          i++;
+          break;
+        }
+        if (
+          w === "env" &&
+          (flag === "-S" || flag === "--split-string" ||
+            (flag.startsWith("-S") && flag.length > 2) ||
+            flag.startsWith("--split-string="))
+        ) {
+          return wrapIdx;
+        }
+        if (
+          [
+            "-u",
+            "--unset",
+            "-n",
+            "--adjustment",
+            "-C",
+            "--chdir",
+          ].includes(flag)
+        ) i++;
         i++;
       }
     } else if (w === "timeout") {
@@ -514,7 +543,10 @@ export function gitCall(
       if (!p) return null;
       if (p.expands) raw = true;
       dir = resolve(dir, p.text);
-    } else if (a === "-c" || a === "--namespace" || a === "--config-env") i++;
+    } else if (
+      a === "-c" || a === "--namespace" || a === "--config-env" ||
+      a === "--exec-path"
+    ) i++;
     else if (a === "--git-dir" || a === "--work-tree") {
       const p = words[++i];
       raw = true;
@@ -634,16 +666,55 @@ const steer = (top: string, why: string) =>
 export const SHELLS = ["sh", "bash", "dash", "zsh"];
 
 // The string a shell runs for this command, past any wrapper: sh -c '<string>'
-// or rtk run -c '<string>'; null for any other command.
+// (with any shell flags like -l, -e, -o errexit before -c) or rtk run -c '<string>';
+// null for any other command.
 export function shellString(words: Word[]): string | null {
   const i = skipWrappers(words);
-  const [a, b, c, d] = words.slice(i);
-  if (
-    a && b && SHELLS.includes(basename(a.text)) &&
-    /^-[a-z]*c[a-z]*$/.test(b.text)
-  ) {
-    return (c?.text === "--" ? d?.text : c?.text) ?? null;
+  const a = words[i];
+  if (a && SHELLS.includes(basename(a.text))) {
+    for (let j = i + 1; j < words.length; j++) {
+      const opt = words[j]?.text ?? "";
+      if (opt === "--" || opt === "-") break;
+      if (
+        opt === "-o" || opt === "+o" || opt === "--rcfile" ||
+        opt === "--init-file"
+      ) {
+        j++;
+        continue;
+      }
+      if (/^-[a-zA-Z]*c[a-zA-Z]*$/.test(opt)) {
+        const next = words[j + 1];
+        const cmd = next?.text === "--" ? words[j + 2] : next;
+        return cmd?.text ?? null;
+      }
+      if (!opt.startsWith("-") && !opt.startsWith("+")) break;
+    }
+    return null;
   }
+  if (a && a.text === "env") {
+    for (let j = i + 1; j < words.length; j++) {
+      const opt = words[j]?.text ?? "";
+      if (opt === "--" || !opt.startsWith("-")) break;
+      let splitStr: string | null = null;
+      let restStart = j + 1;
+      if (opt === "-S" || opt === "--split-string") {
+        splitStr = words[j + 1]?.text ?? null;
+        restStart = j + 2;
+      } else if (opt.startsWith("--split-string=")) {
+        splitStr = opt.slice(15);
+      } else if (opt.startsWith("-S") && opt.length > 2) {
+        splitStr = opt.slice(2);
+      }
+      if (splitStr !== null) {
+        const rest = words.slice(restStart).map((w) => quote(w.text)).join(" ");
+        return rest ? `${splitStr} ${rest}` : splitStr;
+      }
+      if (["-u", "--unset", "-C", "--chdir"].includes(opt)) j++;
+    }
+    return null;
+  }
+  const b = words[i + 1];
+  const c = words[i + 2];
   if (a && b && RTK_C.includes(a.text)) {
     const rtk = words.slice(0, i).findIndex((w) => w.text === "rtk");
     const after = rtk >= 0
@@ -660,15 +731,17 @@ export type DirState = {
   dir: string;
   known: boolean;
   chained: boolean;
+  wtEnvDrifted: boolean;
   stack: (string | null)[];
-  subshells: { dir: string; known: boolean }[];
+  subshells: { dir: string; known: boolean; wtEnvDrifted: boolean }[];
   cases: ("pat" | "body")[];
 };
 
-export const initDir = (cwd: string): DirState => ({
+export const initDir = (cwd: string, known = true): DirState => ({
   dir: cwd,
-  known: true,
+  known,
   chained: true,
+  wtEnvDrifted: false,
   stack: [],
   subshells: [],
   cases: [],
@@ -679,18 +752,57 @@ export function enterSeg(state: DirState, prevSep: string): void {
   const inCase = state.cases[state.cases.length - 1];
   if (prevSep === "(") {
     if (inCase !== "pat") {
-      state.subshells.push({ dir: state.dir, known: state.known });
+      state.subshells.push({
+        dir: state.dir,
+        known: state.known,
+        wtEnvDrifted: state.wtEnvDrifted,
+      });
     }
   } else if (prevSep === ")") {
     if (inCase === "pat") {
       state.cases[state.cases.length - 1] = "body";
     } else {
-      ({ dir: state.dir, known: state.known } = state.subshells.pop() ??
-        { dir: state.dir, known: state.known });
+      const saved = state.subshells.pop();
+      if (saved) {
+        state.dir = saved.dir;
+        state.known = saved.known;
+        state.wtEnvDrifted = saved.wtEnvDrifted;
+      }
     }
   } else if (prevSep === ";;" && state.cases.length > 0) {
     state.cases[state.cases.length - 1] = "pat";
   }
+}
+
+function stepWtEnv(state: DirState, words: Word[]): boolean {
+  const first = words[0]?.text ?? "";
+  if (first === "source" || first === "." || first === "eval") {
+    state.wtEnvDrifted = true;
+    return true;
+  }
+  if (
+    first === "export" || first === "unset" || first === "declare" ||
+    first === "typeset"
+  ) {
+    for (const w of words.slice(1)) {
+      if (w.text.startsWith("-") && !w.expands) continue;
+      if (w.expands || isWtEnvVar(w.text.split("=")[0] ?? "")) {
+        state.wtEnvDrifted = true;
+      }
+    }
+    return true;
+  }
+  if (
+    words.length > 0 &&
+    words.every((w) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(w.text))
+  ) {
+    for (const w of words) {
+      const name = w.text.slice(0, w.text.indexOf("="));
+      if (isWtEnvVar(name)) state.wtEnvDrifted = true;
+    }
+    return true;
+  }
+  return false;
 }
 
 // Updates state for cd, pushd or popd; returns true when words was one.
@@ -753,7 +865,26 @@ export function decide(
   cwd: string,
   options: Options = {},
 ): Decision {
-  options = { ...options, cwd };
+  const ctx: WtExecContext = { pendingMade: [], wtEnvDrifted: false };
+  const d = decideInner(command, cwd, options, ctx, true);
+  if (d.kind === "pass" && options.who && ctx.pendingMade.length > 0) {
+    noteMade(
+      options.who.session,
+      ctx.pendingMade[ctx.pendingMade.length - 1] as string,
+    );
+  }
+  return d;
+}
+
+function decideInner(
+  command: string,
+  cwd: string,
+  options: Options,
+  ctx: WtExecContext,
+  initialKnown: boolean,
+): Decision {
+  options = { ...options, cwd: options.cwd ?? cwd };
+  const deadline = options.deadline ?? Date.now() + 5000;
   const segs = segments(command);
   if (!segs) {
     // An open quote: a shell would refuse it too, unless it reads more.
@@ -767,7 +898,8 @@ export function decide(
       }
       : PASS;
   }
-  const state = initDir(cwd);
+  const state = initDir(cwd, initialKnown);
+  state.wtEnvDrifted = ctx.wtEnvDrifted;
   for (const [index, seg] of segs.entries()) {
     const prevSep = index > 0 ? segs[index - 1]?.sepAfter ?? "" : "";
     enterSeg(state, prevSep);
@@ -784,9 +916,36 @@ export function decide(
     }
     for (const w of [...seg.writes, ...words]) {
       for (const s of w.substs ?? []) {
-        const sub = decide(s, dir, { ...options, rewrite: false });
+        const subCtx: WtExecContext = {
+          pendingMade: [],
+          baseEnv: ctx.baseEnv,
+          wtEnvDrifted: state.wtEnvDrifted,
+        };
+        const sub = decideInner(
+          s,
+          dir,
+          { ...options, rewrite: false },
+          subCtx,
+          known,
+        );
         if (sub.kind === "refuse") return sub;
+        ctx.pendingMade.push(...subCtx.pendingMade);
       }
+    }
+    if (words.length) {
+      const wtDecision = decideWt(
+        words,
+        dir,
+        known,
+        deadline,
+        {
+          pendingMade: ctx.pendingMade,
+          baseEnv: ctx.baseEnv,
+          wtEnvDrifted: state.wtEnvDrifted,
+        },
+        options.cwd,
+      );
+      if (wtDecision && wtDecision.kind !== "pass") return wtDecision;
     }
     if (options.who) {
       const stop = barrier(seg.writes, words, dir, known, options);
@@ -794,10 +953,25 @@ export function decide(
     }
     if (!words.length) continue;
     if (stepDir(state, words)) continue;
+    if (stepWtEnv(state, words)) continue;
     // sh -c '<command>': decide on the inner command.
     const innerCmd = shellString(words);
     if (innerCmd !== null) {
-      const inner = decide(innerCmd, dir, options);
+      const shIdx = skipWrappers(words);
+      const wrap = extractWrapperEnv(words, shIdx, dir, known, ctx.baseEnv);
+      const innerCtx: WtExecContext = {
+        pendingMade: [],
+        baseEnv: wrap.env,
+        wtEnvDrifted: state.wtEnvDrifted || wrap.envFailed ||
+          words[shIdx]?.text === "env",
+      };
+      const inner = decideInner(
+        innerCmd,
+        wrap.dir,
+        options,
+        innerCtx,
+        wrap.known,
+      );
       if (inner.kind === "refuse" && inner.barrier) return inner;
       if (inner.kind !== "pass") {
         return {
@@ -806,6 +980,7 @@ export function decide(
             "hermetic: refused. The command inside the shell's -c changes the main checkout's branch, which an agent never does. Run the git command on its own, so it can become a worktree.",
         };
       }
+      ctx.pendingMade.push(...innerCtx.pendingMade);
       continue;
     }
     const call = gitCall(words, dir);
