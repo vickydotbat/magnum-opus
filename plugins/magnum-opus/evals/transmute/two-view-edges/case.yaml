@@ -1,0 +1,12 @@
+# Given a parked two-slice plan for bounded integer division and clamping
+# with 18 explicit edge requirements in packed prose or ID-tagged lines
+# When the person types transmute with the plan's branch
+# Then packed vs tagged variants encode identical requirements so ablation
+# measures missed edges and overhead
+schema_version: "2"
+name: two-view-edges
+proves: [transmute/red, transmute/green]
+tags: [ablation, two-view]
+context:
+  scaffold_script: scaffold.sh
+  variants: [packed, tagged]

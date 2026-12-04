@@ -245,6 +245,7 @@ type RunReport = {
   passed: boolean;
   score: number;
   durationMs: number;
+  toolCalls: number;
   failure?: string;
   infraFailure?: boolean;
   startupFailure?: boolean;
@@ -315,6 +316,7 @@ async function runSingleCase(
           passed: false,
           score: 0,
           durationMs: Date.now() - startMs,
+          toolCalls: 0,
           failure: msg,
           infraFailure: true,
           graders: [],
@@ -351,6 +353,7 @@ async function runSingleCase(
         passed: false,
         score: 0,
         durationMs: Date.now() - startMs,
+        toolCalls: 0,
         failure: `${adapter.name} failed to start: ${(e as Error).message}`,
         infraFailure: true,
         startupFailure: true,
@@ -364,6 +367,7 @@ async function runSingleCase(
         passed: false,
         score: 0,
         durationMs: Date.now() - startMs,
+        toolCalls: 0,
         failure: `timed out after ${evalCase.timeoutSeconds}s`,
         infraFailure: true,
         graders: [],
@@ -383,6 +387,7 @@ async function runSingleCase(
         passed: false,
         score: 0,
         durationMs: Date.now() - startMs,
+        toolCalls: result.executedTools.length,
         failure: `${adapter.name} failed: ${detail}`,
         infraFailure: true,
         ...(startupFailure ? { startupFailure } : {}),
@@ -400,6 +405,7 @@ async function runSingleCase(
           passed: false,
           score: 0,
           durationMs: Date.now() - startMs,
+          toolCalls: result.executedTools.length,
           failure:
             `baseline leaked skill '${evalCase.skill}' — global plugin was not disabled`,
           infraFailure: true,
@@ -415,6 +421,7 @@ async function runSingleCase(
         passed: false,
         score: 0,
         durationMs: Date.now() - startMs,
+        toolCalls: result.executedTools.length,
         failure:
           `skill '${evalCase.skill}' was not activated by ${adapter.name}`,
         graders: [],
@@ -438,6 +445,7 @@ async function runSingleCase(
       passed,
       score,
       durationMs: Date.now() - startMs,
+      toolCalls: result.executedTools.length,
       graders,
     };
   } finally {
@@ -500,17 +508,28 @@ function summarizeArm(runs: RunReport[]) {
   const meanScore = runs.length > 0
     ? runs.reduce((s, r) => s + r.score, 0) / runs.length
     : 0;
+  const missedRate = runs.length > 0 ? 1 - meanScore : 0;
+  const meanDurationMs = runs.length > 0
+    ? runs.reduce((s, r) => s + r.durationMs, 0) / runs.length
+    : 0;
+  const meanToolCalls = runs.length > 0
+    ? runs.reduce((s, r) => s + r.toolCalls, 0) / runs.length
+    : 0;
   return {
     passedCount,
     passed: runs.length > 0 && passedCount === runs.length,
     pass_rate: passRate,
     outcomes: outcomeCounts(runs),
     mean_score: meanScore,
+    missed_rate: missedRate,
+    mean_duration_ms: meanDurationMs,
+    mean_tool_calls: meanToolCalls,
     runs: runs.map((r) => ({
       run: r.run,
       passed: r.passed,
       score: r.score,
       duration_ms: r.durationMs,
+      tool_calls: r.toolCalls,
       ...(r.failure ? { failure: r.failure } : {}),
       graders: r.graders,
     })),
@@ -771,6 +790,9 @@ export async function runCli(
     pass_rate: 0,
     outcomes: outcomeCounts([]),
     mean_score: 0,
+    missed_rate: 0,
+    mean_duration_ms: 0,
+    mean_tool_calls: 0,
     runs: [],
   };
 
@@ -802,6 +824,9 @@ export async function runCli(
     pass_rate: arm.pass_rate,
     outcomes: arm.outcomes,
     mean_score: arm.mean_score,
+    missed_rate: arm.missed_rate,
+    mean_duration_ms: arm.mean_duration_ms,
+    mean_tool_calls: arm.mean_tool_calls,
     runs: arm.runs,
   });
 
@@ -824,6 +849,8 @@ export async function runCli(
         ...(specs
           ? {
             delta: 0,
+            duration_delta_ms: 0,
+            tool_calls_delta: 0,
             ...armFields(
               Object.fromEntries(specs.map((s) => [s.key, unrunArm])),
             ),
@@ -854,6 +881,8 @@ export async function runCli(
           outcomes: outcomeCounts([]),
           mean_score: 0,
           delta: 0,
+          duration_delta_ms: 0,
+          tool_calls_delta: 0,
           ...armFields({
             [first.key]: armOut(firstArm),
             [second.key]: unrunArm,
@@ -871,6 +900,10 @@ export async function runCli(
       const secondArm = summarizeArm(secondReports);
       if (!secondArm.passed) allPassed = false;
       const delta = secondArm.mean_score - firstArm.mean_score;
+      const durationDeltaMs = secondArm.mean_duration_ms -
+        firstArm.mean_duration_ms;
+      const toolCallsDelta = secondArm.mean_tool_calls -
+        firstArm.mean_tool_calls;
       console.log(
         `[${evalCase.name}] ${first.key}: ${
           firstArm.mean_score.toFixed(2)
@@ -880,6 +913,19 @@ export async function runCli(
           formatDelta(delta)
         }`,
       );
+      console.log(
+        `[${evalCase.name}] missed: ${
+          Math.round(firstArm.missed_rate * 100)
+        }% -> ${Math.round(secondArm.missed_rate * 100)}% | duration: ${
+          (firstArm.mean_duration_ms / 1000).toFixed(1)
+        }s -> ${(secondArm.mean_duration_ms / 1000).toFixed(1)}s (${
+          durationDeltaMs >= 0 ? "+" : ""
+        }${(durationDeltaMs / 1000).toFixed(1)}s) | tools: ${
+          firstArm.mean_tool_calls.toFixed(1)
+        } -> ${secondArm.mean_tool_calls.toFixed(1)} (${
+          formatDelta(toolCallsDelta)
+        })`,
+      );
       caseSummaries.push({
         name: evalCase.name,
         group: evalCase.group,
@@ -888,6 +934,8 @@ export async function runCli(
         outcomes: secondArm.outcomes,
         mean_score: secondArm.mean_score,
         delta,
+        duration_delta_ms: durationDeltaMs,
+        tool_calls_delta: toolCallsDelta,
         ...armFields({
           [first.key]: armOut(firstArm),
           [second.key]: armOut(secondArm),
@@ -959,7 +1007,13 @@ export async function runCli(
   if (options.ablation === "variant") {
     // Each case names its own two variants, so the suite compares by place:
     // every case's first variant against its second.
-    type Arm = { passed: boolean; mean_score: number };
+    type Arm = {
+      passed: boolean;
+      mean_score: number;
+      missed_rate: number;
+      mean_duration_ms: number;
+      mean_tool_calls: number;
+    };
     const at = (i: number) =>
       caseSummaries.map((c) =>
         Object.values(
@@ -973,6 +1027,15 @@ export async function runCli(
         : 0,
       mean_score: totalCases > 0
         ? arms.reduce((s, a) => s + a.mean_score, 0) / totalCases
+        : 0,
+      missed_rate: totalCases > 0
+        ? arms.reduce((s, a) => s + a.missed_rate, 0) / totalCases
+        : 0,
+      mean_duration_ms: totalCases > 0
+        ? arms.reduce((s, a) => s + a.mean_duration_ms, 0) / totalCases
+        : 0,
+      mean_tool_calls: totalCases > 0
+        ? arms.reduce((s, a) => s + a.mean_tool_calls, 0) / totalCases
         : 0,
     });
     const first = tally(at(0));
