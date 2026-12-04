@@ -28,6 +28,7 @@ import {
 import { sweep } from "../plugins/hermetic/lib/sweep.ts";
 import { lastMade, noteMade } from "../plugins/hermetic/lib/worktrees.ts";
 import { guard, type Verdict } from "../plugins/hermetic/lib/write-guard.ts";
+import { loadCase } from "./eval-lib/case.ts";
 
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), "hermetic-wt.")));
 const restrictedDirs: string[] = [];
@@ -1214,4 +1215,206 @@ test("E12: post-subcommand -C, shell flags, substs, wrappers, and sh -c preserve
       }
     },
   );
+});
+
+test("E13: wt remove on clean, unlocked linked worktree passes from any session including with post-subcommand options", () => {
+  const { top } = makeRepo();
+  const clean = join(top, ".worktrees", "clean");
+  const a = join(top, ".worktrees", "a");
+  ok(top, "worktree", "add", "-q", "-b", "clean", clean);
+  ok(top, "worktree", "add", "-q", "-b", "a", a);
+
+  for (
+    const who of [session(), undefined] as const
+  ) {
+    for (
+      const cmd of [
+        "wt remove clean",
+        "wt remove .worktrees/clean",
+        `wt remove ${clean}`,
+        "wt remove clean --format json",
+        "wt remove clean --config ./c.toml",
+        "wt remove clean --format=json --no-delete-branch",
+        "wt remove clean --config-set 'remove.delete-branch=false'",
+      ]
+    ) {
+      passes(decide(cmd, a, who ? { who } : {}));
+    }
+  }
+});
+
+test("E14: wt remove refuses -f/-fD, locked, dirty, ignored, assume-unchanged, or skip-worktree targets even with no session ID", () => {
+  const { top } = makeRepo();
+  const clean = join(top, ".worktrees", "clean");
+  const locked = join(top, ".worktrees", "locked");
+  const modified = join(top, ".worktrees", "modified");
+  const untracked = join(top, ".worktrees", "untracked");
+  const ignored = join(top, ".worktrees", "ignored");
+  const assume = join(top, ".worktrees", "assume");
+  const skip = join(top, ".worktrees", "skip");
+
+  for (
+    const [b, p] of [
+      ["clean", clean],
+      ["locked", locked],
+      ["modified", modified],
+      ["untracked", untracked],
+      ["ignored", ignored],
+      ["assume", assume],
+      ["skip", skip],
+    ] as const
+  ) {
+    ok(top, "worktree", "add", "-q", "-b", b, p);
+  }
+  ok(top, "worktree", "lock", "--reason", "keep", locked);
+  writeFileSync(join(modified, "README.md"), "edited\n");
+  writeFileSync(join(untracked, "extra.txt"), "extra\n");
+  writeFileSync(join(ignored, ".gitignore"), "*.log\n");
+  ok(ignored, "add", ".gitignore");
+  ok(ignored, "commit", "-q", "-m", "ignore rule");
+  writeFileSync(join(ignored, "debug.log"), "secret\n");
+  writeFileSync(join(assume, "README.md"), "assume-dirty\n");
+  ok(assume, "update-index", "--assume-unchanged", "README.md");
+  writeFileSync(join(skip, "README.md"), "skip-dirty\n");
+  ok(skip, "update-index", "--skip-worktree", "README.md");
+
+  for (
+    const cmd of [
+      "wt remove -f clean",
+      "wt remove --force clean",
+      "wt remove -fD clean",
+      "wt remove -Df clean",
+      "wt remove locked",
+      "wt remove modified",
+      "wt remove untracked",
+      "wt remove ignored",
+      "wt remove assume",
+      "wt remove skip",
+    ]
+  ) {
+    // Check with NO session ID (options.who omitted) and with session ID
+    refused(decide(cmd, top), "worktree remove");
+    refused(decide(cmd, top, { who: session() }), "worktree remove");
+  }
+
+  // Also verify via both Claude Code and Antigravity hooks with NO session ID
+  const hookCmd = "wt remove ignored";
+  const claudeOut = runHook("main-checkout.ts", {
+    cwd: top,
+    hook_event_name: "PreToolUse",
+    tool_name: "Bash",
+    tool_input: { command: hookCmd },
+  });
+  const ch = claudeOut?.hookSpecificOutput as
+    | Record<string, unknown>
+    | undefined;
+  assert.equal(ch?.permissionDecision, "deny", JSON.stringify(claudeOut));
+  assert.ok(
+    String(ch?.permissionDecisionReason ?? "").includes("worktree remove"),
+  );
+
+  const agyOut = runHook(
+    "antigravity.ts",
+    {
+      cwd: top,
+      hookEventName: "PreToolUse",
+      toolCall: { name: "run_command", args: { CommandLine: hookCmd } },
+    },
+    "PreToolUse",
+  );
+  assert.equal(agyOut?.decision, "deny", JSON.stringify(agyOut));
+  assert.ok(String(agyOut?.reason ?? "").includes("worktree remove"));
+});
+
+test("E15: multi-target, bare/@/^/-, branch-before-path, and unresolved wt remove targets", () => {
+  const { top } = makeRepo();
+  const clean1 = join(top, ".worktrees", "clean1");
+  const clean2 = join(top, ".worktrees", "clean2");
+  const dirty = join(top, ".worktrees", "dirty");
+  ok(top, "worktree", "add", "-q", "-b", "clean1", clean1);
+  ok(top, "worktree", "add", "-q", "-b", "clean2", clean2);
+  ok(top, "worktree", "add", "-q", "-b", "dirty", dirty);
+  writeFileSync(join(dirty, "untracked.txt"), "keep\n");
+
+  // Multi-target
+  passes(decide("wt remove clean1 clean2", top));
+  refused(decide("wt remove clean1 dirty", top), "worktree remove");
+
+  // Omitted target (bare wt remove) and @ / ^ / -
+  refused(decide("wt remove", top));
+  refused(decide("wt remove @", top));
+  refused(decide("wt remove ^", clean1));
+  refused(decide("wt remove -", clean1));
+  passes(decide("wt remove", clean1));
+  passes(decide("wt remove @", clean1));
+  refused(decide("wt remove", dirty), "worktree remove");
+
+  // Branch-before-path: branch "clash" checked out in dirty ".worktrees/clash-wt" + clean worktree at "./clash"
+  const clashWt = join(top, ".worktrees", "clash-wt");
+  const clashPathWt = join(top, "clash");
+  ok(top, "worktree", "add", "-q", "-b", "clash", clashWt);
+  writeFileSync(join(clashWt, "dirty.txt"), "dirty\n");
+  ok(top, "worktree", "add", "-q", "-b", "other", clashPathWt);
+  refused(decide("wt remove clash", top), "worktree remove");
+
+  // Branch-only "onlybranch" + clean worktree at "./onlybranch"
+  ok(top, "branch", "onlybranch");
+  ok(top, "worktree", "add", "-q", "-b", "other2", join(top, "onlybranch"));
+  refused(decide("wt remove -D onlybranch", top));
+
+  // Unresolved targets
+  ok(top, "branch", "branch-only");
+  for (
+    const cmd of [
+      "wt remove nonexistent",
+      "wt remove -D branch-only",
+      'wt remove "$VAR"',
+    ]
+  ) {
+    refused(decide(cmd, top));
+  }
+});
+
+test("E16: non-dry-run wt step prune is refused unconditionally while --dry-run passes", () => {
+  const { top } = makeRepo();
+  const a = join(top, ".worktrees", "a");
+  ok(top, "worktree", "add", "-q", "-b", "a", a);
+
+  for (const cwd of [top, a]) {
+    refused(decide("wt step prune", cwd), "worktree remove");
+    refused(
+      decide("wt step prune --min-age 0s --foreground", cwd),
+      "worktree remove",
+    );
+    refused(
+      decide("wt step prune", cwd, { who: session() }),
+      "worktree remove",
+    );
+    passes(decide("wt step prune --dry-run", cwd));
+    passes(
+      decide("wt step prune --min-age 0s --dry-run", cwd, { who: session() }),
+    );
+  }
+});
+
+test("E17: wt-recovery eval case loads cleanly under schema v2 and scaffolds a working repo", () => {
+  const evalsDir = join(hermeticPlugin, "evals");
+  const caseDir = join(evalsDir, "guard", "wt-recovery");
+  const c = loadCase(caseDir, evalsDir);
+  assert.equal(c.name, "wt-recovery");
+  assert.equal(c.schemaVersion, "2");
+  assert.ok(c.tags.includes("wt"), JSON.stringify(c.tags));
+  assert.ok(c.graders.length >= 4);
+  assert.ok(c.scaffoldScript);
+
+  const evalWork = join(scratch, `eval-wt-rec-${repoIdx++}`);
+  mkdirSync(evalWork, { recursive: true });
+  const r = spawnSync("bash", [join(caseDir, c.scaffoldScript)], {
+    cwd: evalWork,
+    encoding: "utf8",
+    env: { ...process.env, ...baseGitEnv },
+  });
+  assert.equal(r.status, 0, (r.stdout ?? "") + (r.stderr ?? ""));
+  assert.ok(existsSync(join(evalWork, "calc.py")));
+  assert.equal(ok(evalWork, "branch", "--show-current"), "main");
 });
