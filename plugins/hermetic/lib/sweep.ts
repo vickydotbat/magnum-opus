@@ -160,9 +160,12 @@ function sweepUntil(cwd: string, fetch: boolean): Swept {
   const main = trees[0];
   if (!main) return { removed };
   const top = main.path;
-  const folders = FOLDERS.map((f) => join(top, f));
+  const realTop = real(top);
+  const folders = FOLDERS.map((f) => join(realTop, f));
   const folderOf = (p: string) => folders.find((f) => p.startsWith(f + sep));
-  const ours = trees.slice(1).filter((t) => folderOf(t.path));
+  const ours = trees.slice(1)
+    .map((t) => ({ tree: t, realPath: real(t.path) }))
+    .filter((item) => Boolean(folderOf(item.realPath)));
   if (!ours.length) return { removed };
   if (fetch && git(top, ["remote"]).out.split("\n").includes("origin")) {
     git(top, ["fetch", "--prune", "--quiet", "origin"], 15000); // offline: judge by the refs there are
@@ -170,14 +173,14 @@ function sweepUntil(cwd: string, fetch: boolean): Swept {
   const baseRef = base(top);
   if (!baseRef) return { removed };
   const here = real(cwd);
-  for (const t of ours) {
+  for (const { tree: t, realPath } of ours) {
     if (Date.now() >= until) break;
     if (t.locked && !ended(t.reason)) continue;
-    if (!t.branch || inside(here, real(t.path))) continue;
-    if (!ownCommit(top, t.branch) || !idle(t.path)) continue;
+    if (!t.branch || inside(here, realPath)) continue;
+    if (!ownCommit(top, t.branch) || !idle(realPath)) continue;
     if (!changed(top, baseRef, t.head)) continue;
     if (!landed(top, baseRef, t.head)) continue;
-    const status = git(t.path, [
+    const status = git(realPath, [
       "status",
       "--porcelain",
       "--untracked-files=all",
@@ -186,10 +189,11 @@ function sweepUntil(cwd: string, fetch: boolean): Swept {
     if (!status.ok || status.out !== "") continue;
     // status hides a file marked assume-unchanged (a lowercase tag) or
     // skip-worktree (S), and an edit in it would go with the folder.
-    const flags = git(t.path, ["ls-files", "-v"]);
+    const flags = git(realPath, ["ls-files", "-v"]);
     if (!flags.ok || /^([a-z]|S) /m.test(flags.out)) continue;
     if (until - Date.now() < 1000) break;
     if (t.locked && !git(top, ["worktree", "unlock", t.path]).ok) continue;
+    const folder = folderOf(realPath) as string;
     const gone = git(top, ["worktree", "remove", t.path], 10000);
     if (!gone.ok) {
       if (t.locked) {
@@ -197,10 +201,13 @@ function sweepUntil(cwd: string, fetch: boolean): Swept {
       }
       continue;
     }
-    removed.push(t.path);
+    removed.push(realPath);
     // A nested branch name, such as feat/x, leaves feat/ behind.
-    const folder = folderOf(t.path) as string;
-    for (let d = dirname(t.path); d.startsWith(folder + sep); d = dirname(d)) {
+    for (
+      let d = dirname(realPath);
+      d.startsWith(folder + sep);
+      d = dirname(d)
+    ) {
       try {
         if (readdirSync(d).length) break;
         rmdirSync(d);

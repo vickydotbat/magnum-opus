@@ -133,7 +133,7 @@ function createStubWt() {
   const stubTs = join(box, "stub-wt.ts");
   writeFileSync(
     stubTs,
-    `import { appendFileSync, readFileSync } from "node:fs";
+    `import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import process from "node:process";
 
@@ -244,9 +244,16 @@ if (pos[0] === "step" && pos[1] === "eval") {
   }
   const branch = JSON.parse(m[1]!) as string;
   const sanitized = branch.replaceAll("/", "-");
+  let repoRoot = workCwd;
+  for (let d = workCwd; d !== dirname(d); d = dirname(d)) {
+    if (existsSync(join(d, ".git"))) {
+      repoRoot = d;
+      break;
+    }
+  }
   const result = template.includes(".worktrees/")
-    ? join(workCwd, ".worktrees", sanitized)
-    : join(dirname(workCwd), basename(workCwd) + "." + sanitized);
+    ? join(repoRoot, ".worktrees", sanitized)
+    : join(dirname(repoRoot), basename(repoRoot) + "." + sanitized);
   if (format === "json") {
     process.stdout.write(JSON.stringify({ name: "eval", template: expr, result }) + "\\n");
   } else {
@@ -731,13 +738,18 @@ test("E5: existing worktrees check listWorktrees before eval, and refused chaine
     },
   );
 
-  // Refused chained segments never persist lastMade
+  // Refused chained segments never persist lastMade, and nonexistent branch without --create never overwrites it
   withEnv(
     {
       PATH: `${stub.binDir}:${origPath}`,
       WORKTRUNK_WORKTREE_PATH: ".worktrees/{{ branch | sanitize }}",
     },
     () => {
+      const sGhost = session();
+      noteMade(sGhost.session, fixWt);
+      passes(decide("wt switch ghost", top, { who: sGhost }));
+      assert.equal(lastMade(sGhost.session), fixWt);
+
       for (
         const cmd of [
           "wt switch --create fix && touch README.md",
@@ -774,7 +786,7 @@ test("E6: quotes/templates in valid branch names JSON-encode safely, invalid nam
       const calls = stub.calls();
       assert.equal(calls.length, 2);
       for (const c of calls) {
-        assert.equal(c.stdinIsTTY, undefined);
+        assert.ok(!c.stdinIsTTY, `expected non-TTY, got ${c.stdinIsTTY}`);
         assert.equal(c.env.WORKTRUNK_VERBOSE, "0");
       }
       assert.ok(
