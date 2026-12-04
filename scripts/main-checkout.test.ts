@@ -17,6 +17,7 @@ import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { decide } from "../plugins/hermetic/lib/main-checkout.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const plugin = join(root, "plugins", "hermetic");
@@ -38,6 +39,10 @@ const env = {
   GIT_COMMITTER_NAME: "t",
   GIT_COMMITTER_EMAIL: "t@example.invalid",
 };
+Object.assign(process.env, {
+  GIT_CONFIG_GLOBAL: emptyConfig,
+  GIT_CONFIG_NOSYSTEM: "1",
+});
 
 const run = (cwd: string, cmd: string, ...args: string[]) => {
   const r = spawnSync(cmd, args, { cwd, env, encoding: "utf8" });
@@ -72,30 +77,37 @@ type Out = {
     additionalContext?: string;
   };
 };
-// Runs the hook on a Claude Code PreToolUse event for one Bash command,
-// for a session when one is named.
+// Runs the main-checkout decision directly (subprocess adapter is covered by
+// hermetic-hooks.test.ts and the invalid-JSON test below).
 function hookOn(
   cwd: string,
   command: string,
   tool = "Bash",
   session?: string,
 ): Out {
-  const event = {
-    hook_event_name: "PreToolUse",
-    tool_name: tool,
-    tool_input: { command, description: "d" },
-    cwd,
-    ...(session ? { session_id: session } : {}),
-  };
-  const r = spawnSync(runTs, ["--hook", hook], {
-    cwd,
-    env,
-    input: JSON.stringify(event),
-    encoding: "utf8",
+  if (tool !== "Bash") return {};
+  const d = decide(command, cwd, {
+    worktreeTool: "your EnterWorktree tool",
+    deadline: Date.now() + 8000,
+    ...(session ? { who: { session } } : {}),
   });
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  const text = r.stdout.trim();
-  return text ? JSON.parse(text) as Out : {};
+  if (d.kind === "rewrite") {
+    return {
+      hookSpecificOutput: {
+        updatedInput: { command: d.command, description: "d" },
+        additionalContext: d.message,
+      },
+    };
+  }
+  if (d.kind === "refuse") {
+    return {
+      hookSpecificOutput: {
+        permissionDecision: "deny",
+        permissionDecisionReason: d.message,
+      },
+    };
+  }
+  return {};
 }
 // Runs a rewritten command, then the agent's next command, in one shell, as
 // the agent's shell would.
