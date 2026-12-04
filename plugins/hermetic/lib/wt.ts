@@ -1040,6 +1040,152 @@ const MAIN_TARGETED_STEPS = new Set([
 ]);
 const DRY_RUN_STEPS = new Set(["commit", "squash", "copy-ignored"]);
 
+const plainRemoveSteer = (
+  mainPath: string,
+  targetPath?: string,
+  lock = false,
+) =>
+  targetPath
+    ? `Removing it is the person's call. If they want it gone, ask them to run this in their own terminal: git -C ${
+      quote(mainPath)
+    } worktree remove ${lock ? "--force --force" : "--force"} ${
+      quote(targetPath)
+    }`
+    : `Run plain git -C ${
+      quote(mainPath)
+    } worktree remove <path> on a specific clean linked worktree.`;
+
+function guardWtRemove(
+  parsed: ParsedWt,
+  targetDir: string,
+  info: Extract<RepoInfo, { kind: "guarded" }>,
+): Decision {
+  if (parsed.missingVal) {
+    return refuseWt(
+      "wt remove has an incomplete or dynamic option that hermetic cannot verify.",
+      plainRemoveSteer(info.main.path),
+    );
+  }
+  const targets = [...parsed.positionals, ...parsed.afterDash];
+  const entries: Worktree[] = [];
+  if (targets.length === 0) {
+    const cur = currentWorktree(targetDir, info.trees);
+    if (!cur || isMainWorktree(cur, info)) {
+      return refuseWt(
+        `wt remove with no target cannot remove the main checkout (${info.realTop}) or an unresolved location.`,
+        plainRemoveSteer(info.main.path),
+      );
+    }
+    entries.push(cur);
+  } else {
+    for (const w of targets) {
+      if (w.expands || !w.text) {
+        return refuseWt(
+          "An agent removes only a named, clean leftover worktree, never a path the shell expands.",
+          plainRemoveSteer(info.main.path),
+        );
+      }
+      const arg = w.text;
+      if (arg === "@") {
+        const cur = currentWorktree(targetDir, info.trees);
+        if (!cur || isMainWorktree(cur, info)) {
+          return refuseWt(
+            `wt remove @ cannot remove the main checkout (${info.realTop}) or an unresolved location.`,
+            plainRemoveSteer(info.main.path),
+          );
+        }
+        entries.push(cur);
+        continue;
+      }
+      if (arg === "^" || arg === "-") {
+        return refuseWt(
+          `wt remove ${arg} targets the default branch or an unverified previous worktree.`,
+          plainRemoveSteer(info.main.path),
+        );
+      }
+      // Branch names resolve before filesystem paths, matching wt remove.
+      const byBranch = info.trees.find((wt) => wt.branch === arg);
+      if (byBranch) {
+        if (isMainWorktree(byBranch, info)) {
+          return refuseWt(
+            `wt remove ${arg} targets the main checkout (${info.realTop}).`,
+            plainRemoveSteer(info.main.path),
+          );
+        }
+        entries.push(byBranch);
+        continue;
+      }
+      if (
+        git(targetDir, "show-ref", "--verify", "--quiet", `refs/heads/${arg}`)
+          .ok
+      ) {
+        return refuseWt(
+          `wt remove ${arg} refers to branch ${arg}, which has no checked-out worktree.`,
+          plainRemoveSteer(info.main.path),
+        );
+      }
+      const canon = canonicalizePath(arg, targetDir);
+      const byPath = canon
+        ? info.trees.find((wt) =>
+          (canonicalizeOne(wt.path) ?? wt.path) === canon
+        )
+        : undefined;
+      if (!byPath || isMainWorktree(byPath, info)) {
+        return refuseWt(
+          `wt remove ${arg} targets the main checkout or a worktree hermetic could not resolve.`,
+          plainRemoveSteer(info.main.path),
+        );
+      }
+      entries.push(byPath);
+    }
+  }
+
+  for (const entry of entries) {
+    if (isMainWorktree(entry, info)) {
+      return refuseWt(
+        `wt remove targets the main checkout (${info.realTop}).`,
+        plainRemoveSteer(info.main.path),
+      );
+    }
+    if (parsed.force) {
+      return refuseWt(
+        `An agent removes only a clean leftover worktree, and ${entry.path} is not one: --force throws away what is in it.`,
+        plainRemoveSteer(info.main.path, entry.path, entry.locked),
+      );
+    }
+    if (entry.locked) {
+      return refuseWt(
+        `An agent removes only a clean leftover worktree, and ${entry.path} is not one: it is locked.`,
+        plainRemoveSteer(info.main.path, entry.path, true),
+      );
+    }
+    if (existsSync(entry.path)) {
+      const status = git(
+        entry.path,
+        "status",
+        "--porcelain",
+        "--ignored",
+        "--untracked-files=all",
+      );
+      const flags = git(entry.path, "ls-files", "-v");
+      const why = !status.ok
+        ? "git cannot read its state"
+        : status.out !== ""
+        ? "it holds uncommitted, untracked or ignored files"
+        : !flags.ok || /^([a-z]|S) /m.test(flags.out)
+        ? "it holds assume-unchanged or skip-worktree files"
+        : "";
+      if (why) {
+        return refuseWt(
+          `An agent removes only a clean leftover worktree, and ${entry.path} is not one: ${why}.`,
+          plainRemoveSteer(info.main.path, entry.path, false),
+        );
+      }
+    }
+  }
+  return PASS;
+}
+
 export function decideWt(
   words: Word[],
   dir: string,
@@ -1104,7 +1250,7 @@ export function decideWt(
     );
   }
   if (sub === "list") return PASS;
-  if (sub === "remove") return PASS;
+  if (sub === "remove") return guardWtRemove(parsed, dirRes.targetDir, info);
   if (sub === "merge") {
     return refuseWt(
       `wt merge mutates or removes worktrees and target branches in ${info.realTop}.`,
@@ -1149,8 +1295,15 @@ export function decideWt(
     );
   }
   if (sub === "step") {
-    if (!sub2 || sub2 === "diff" || sub2 === "eval" || sub2 === "prune") {
+    if (!sub2 || sub2 === "diff" || sub2 === "eval") {
       return PASS;
+    }
+    if (sub2 === "prune") {
+      if (parsed.hasDryRun) return PASS;
+      return refuseWt(
+        `wt step prune can remove worktrees and delete branches across ${info.realTop}.`,
+        plainRemoveSteer(info.main.path),
+      );
     }
     if (sub2 === "relocate") {
       if (parsed.hasDryRun) return PASS;

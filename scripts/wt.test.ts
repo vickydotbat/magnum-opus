@@ -1227,10 +1227,11 @@ test("E13: wt remove on clean, unlocked linked worktree passes from any session 
   for (
     const who of [session(), undefined] as const
   ) {
+    passes(decide("wt remove .worktrees/clean", top, who ? { who } : {}));
     for (
       const cmd of [
         "wt remove clean",
-        "wt remove .worktrees/clean",
+        "wt remove ../clean",
         `wt remove ${clean}`,
         "wt remove clean --format json",
         "wt remove clean --config ./c.toml",
