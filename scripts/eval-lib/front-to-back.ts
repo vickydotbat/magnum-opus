@@ -223,10 +223,11 @@ export function install(repo: string): string {
   if (existsSync(file) && !readFileSync(file, "utf8").includes(MARK)) {
     return "front-to-back: the push check is off, since this repo already has a pre-push hook.";
   }
-  mkdirSync(hooks, { recursive: true });
-  writeFileSync(
-    file,
-    `#!/bin/sh
+  try {
+    mkdirSync(hooks, { recursive: true });
+    writeFileSync(
+      file,
+      `#!/bin/sh
 ${MARK}
 top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
 run="$top/plugins/magnum-opus/lib/run-ts"
@@ -234,7 +235,11 @@ check="$top/scripts/front-to-back.ts"
 [ -x "$run" ] && [ -f "$check" ] || exit 0
 exec "$run" "$check" pre-push "$@"
 `,
-  );
-  chmodSync(file, 0o755);
+    );
+    chmodSync(file, 0o755);
+  } catch {
+    // A sandboxed shell mounts the hooks folder read-only.
+    return "front-to-back: the push check is off, since this shell cannot write git hooks.";
+  }
   return "front-to-back: the push check is on.";
 }

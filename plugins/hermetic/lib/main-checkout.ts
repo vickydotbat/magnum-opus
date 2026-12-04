@@ -7,7 +7,13 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
-import { type Holder, listWorktrees, noteMade, quote } from "./worktrees.ts";
+import {
+  git as runGit,
+  type Holder,
+  listWorktrees,
+  noteMade,
+  quote,
+} from "./worktrees.ts";
 import { guard, isGitConfig, place } from "./write-guard.ts";
 import { sweep } from "./sweep.ts";
 import { guardOff, KEY, optOutMessage } from "./opt-out.ts";
@@ -41,14 +47,7 @@ export type Decision =
 const PASS: Decision = { kind: "pass" };
 const FOLDER = ".worktrees";
 
-function git(cwd: string, ...args: string[]) {
-  const r = spawnSync("git", ["--no-optional-locks", ...args], {
-    cwd,
-    encoding: "utf8",
-    timeout: 5000,
-  });
-  return { ok: r.status === 0, out: (r.stdout ?? "").trim() };
-}
+const git = (cwd: string, ...args: string[]) => runGit(cwd, args);
 
 export { quote };
 
@@ -735,6 +734,7 @@ export type DirState = {
   stack: (string | null)[];
   subshells: { dir: string; known: boolean; wtEnvDrifted: boolean }[];
   cases: ("pat" | "body")[];
+  created: Set<string>;
 };
 
 export const initDir = (cwd: string, known = true): DirState => ({
@@ -745,6 +745,7 @@ export const initDir = (cwd: string, known = true): DirState => ({
   stack: [],
   subshells: [],
   cases: [],
+  created: new Set(),
 });
 
 export function enterSeg(state: DirState, prevSep: string): void {
@@ -805,8 +806,59 @@ function stepWtEnv(state: DirState, words: Word[]): boolean {
   return false;
 }
 
-// Updates state for cd, pushd or popd; returns true when words was one.
-export function stepDir(state: DirState, words: Word[]): boolean {
+// Updates state for mkdir, cd, pushd or popd; returns true when words was one.
+export function stepDir(
+  state: DirState,
+  words: Word[],
+  _prevSep = "",
+  sepAfter = "",
+): boolean {
+  const mkIdx = skipWrappers(words);
+  if (basename(words[mkIdx]?.text ?? "") === "mkdir") {
+    if (sepAfter !== "||") {
+      let parents = false;
+      let endOpts = false;
+      const dirs: string[] = [];
+      const args = words.slice(mkIdx + 1);
+      for (let j = 0; j < args.length; j++) {
+        const w = args[j] as Word;
+        if (!endOpts && w.text === "--") {
+          endOpts = true;
+          continue;
+        }
+        if (!endOpts && w.text.startsWith("-") && w.text.length > 1) {
+          if (w.text === "--parents") parents = true;
+          else if (w.text === "-m" || w.text === "--mode") j++;
+          else if (!w.text.startsWith("--")) {
+            const flags = w.text.slice(1);
+            if (flags.includes("p")) parents = true;
+            const mIdx = flags.indexOf("m");
+            if (mIdx >= 0 && mIdx === flags.length - 1) j++;
+          }
+          continue;
+        }
+        if (!w.expands) dirs.push(w.text);
+      }
+      for (const d of dirs) {
+        if (!state.known && !isAbsolute(d)) continue;
+        let abs = resolve(state.dir, d);
+        if (parents) {
+          while (!state.created.has(abs)) {
+            state.created.add(abs);
+            const up = dirname(abs);
+            if (up === abs) break;
+            abs = up;
+          }
+        } else {
+          const parent = dirname(abs);
+          if (existsSync(parent) || state.created.has(parent)) {
+            state.created.add(abs);
+          }
+        }
+      }
+    }
+    return true;
+  }
   if (words[0]?.text === "popd" && words.length === 1) {
     const back = state.stack.pop();
     if (back === undefined || back === null) {
@@ -830,7 +882,7 @@ export function stepDir(state: DirState, words: Word[]): boolean {
       const to = state.known || isAbsolute(p.text)
         ? resolve(state.dir, p.text)
         : null;
-      if (to !== null && existsSync(to)) {
+      if (to !== null && (existsSync(to) || state.created.has(to))) {
         state.dir = to; // a cd that fails leaves the folder as it was
         state.known = true;
       }
@@ -952,7 +1004,7 @@ function decideInner(
       if (stop) return stop;
     }
     if (!words.length) continue;
-    if (stepDir(state, words)) continue;
+    if (stepDir(state, words, prevSep, seg.sepAfter)) continue;
     if (stepWtEnv(state, words)) continue;
     // sh -c '<command>': decide on the inner command.
     const innerCmd = shellString(words);

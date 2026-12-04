@@ -316,3 +316,24 @@ test("Slice 1: install leaves a repo's own pre-push hook alone", () => {
   assert.match(r.stdout + r.stderr, /off/);
   assert.equal(readFileSync(hook, "utf8"), "#!/bin/sh\nexit 0\n");
 });
+
+test("Slice 2: install returns off without failing when .git/hooks is read-only", () => {
+  const top = join(box, "ro-hooks");
+  ok(box, "init", "-q", "-b", "main", top);
+  const hooks = join(top, ".git", "hooks");
+  chmodSync(hooks, 0o555);
+  try {
+    const r = spawnSync(runTs, [
+      join(root, "scripts", "front-to-back.ts"),
+      "install",
+    ], {
+      cwd: top,
+      env: baseEnv,
+      encoding: "utf8",
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /off/);
+  } finally {
+    chmodSync(hooks, 0o755);
+  }
+});

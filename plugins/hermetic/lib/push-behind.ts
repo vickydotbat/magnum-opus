@@ -7,10 +7,10 @@
 // a push it cannot read pass.
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import process from "node:process";
 import { guardOff } from "./opt-out.ts";
-import { listWorktrees } from "./worktrees.ts";
+import { git, listWorktrees } from "./worktrees.ts";
 import {
   enterSeg,
   FETCH_MS,
@@ -34,17 +34,6 @@ export type Verdict =
 
 const PASS: Verdict = { kind: "pass" };
 const REMOTE = "origin";
-
-function git(cwd: string, args: string[], timeout = 5000) {
-  const r = spawnSync("git", ["--no-optional-locks", ...args], {
-    cwd,
-    encoding: "utf8",
-    timeout,
-    stdio: ["ignore", "pipe", "ignore"],
-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
-  });
-  return { ok: r.status === 0, out: (r.stdout ?? "").trim() };
-}
 
 // One branch a push sends to origin: the commit it sends and the branch name
 // it lands on.
@@ -172,10 +161,10 @@ function pushes(
   command: string,
   cwd: string,
   depth = 0,
-): { dir: string; args: Word[] }[] {
+): { dir: string; args: Word[]; created: boolean }[] {
   const segs = segments(command);
   if (!segs) return [];
-  const out: { dir: string; args: Word[] }[] = [];
+  const out: { dir: string; args: Word[]; created: boolean }[] = [];
   const state = initDir(cwd);
   for (const [index, seg] of segs.entries()) {
     const prevSep = index > 0 ? segs[index - 1]?.sepAfter ?? "" : "";
@@ -192,7 +181,7 @@ function pushes(
     while (KEYWORDS.includes(seg.words[k]?.text ?? "")) k++;
     const words = seg.words.slice(k);
     if (!words.length) continue;
-    if (stepDir(state, words)) continue;
+    if (stepDir(state, words, prevSep, seg.sepAfter)) continue;
     const inner = shellString(words);
     if (inner !== null) {
       if (depth < 4) out.push(...pushes(inner, state.dir, depth + 1));
@@ -201,12 +190,26 @@ function pushes(
     const call = gitCall(words.slice(skipWrappers(words)), state.dir, ["push"]);
     if (!call || call.raw) continue;
     if (!state.known && call.dir === state.dir) continue;
-    out.push({ dir: call.dir, args: call.args });
+    out.push({
+      dir: call.dir,
+      args: call.args,
+      created: state.created.has(call.dir),
+    });
   }
   return out;
 }
 
 const LIST = 15;
+
+function existingDir(dir: string): string | null {
+  let d = dir;
+  while (!existsSync(d)) {
+    const up = dirname(d);
+    if (up === d) return null;
+    d = up;
+  }
+  return d;
+}
 
 export function decide(
   command: string,
@@ -217,17 +220,22 @@ export function decide(
   const fetched = new Map<string, { name: string; ref: string }>();
   let firstNotice: Verdict | null = null;
   for (const p of pushes(command, cwd)) {
-    if (!existsSync(p.dir) || guardOff(p.dir)) continue;
-    const list = sends(p.args, p.dir);
+    const dir = existsSync(p.dir)
+      ? p.dir
+      : p.created
+      ? existingDir(p.dir)
+      : null;
+    if (!dir || guardOff(dir)) continue;
+    const list = sends(p.args, dir);
     if (!list || list.length === 0) continue;
     const notChecked = (why: string): Verdict => ({
       kind: "notice",
       message:
         `hermetic: this push was not checked against ${REMOTE}'s default branch, because ${why}. It runs as written.`,
     });
-    let d = fetched.get(p.dir);
+    let d = fetched.get(dir);
     if (!d) {
-      const f = freshDefault(p.dir, deadline);
+      const f = freshDefault(dir, deadline);
       if (!f) {
         firstNotice ??= notChecked(`${REMOTE} could not be reached`);
         continue;
@@ -237,11 +245,11 @@ export function decide(
         continue;
       }
       d = f;
-      fetched.set(p.dir, d);
+      fetched.set(dir, d);
     }
     const main = d.name;
     const tracking = d.ref;
-    const tip = git(p.dir, ["rev-parse", "--verify", "--quiet", tracking]).out;
+    const tip = git(dir, ["rev-parse", "--verify", "--quiet", tracking]).out;
     if (!tip) {
       firstNotice ??= notChecked(`${REMOTE} has no ${main}`);
       continue;
@@ -249,15 +257,15 @@ export function decide(
     for (const s of list) {
       if (s.dst === main) continue;
       const sha =
-        git(p.dir, ["rev-parse", "--verify", "--quiet", `${s.src}^{commit}`])
+        git(dir, ["rev-parse", "--verify", "--quiet", `${s.src}^{commit}`])
           .out;
       if (!sha) continue; // git refuses a source it cannot find
-      if (git(p.dir, ["merge-base", "--is-ancestor", tip, sha]).ok) continue;
-      const fork = git(p.dir, ["merge-base", tip, sha]).out;
+      if (git(dir, ["merge-base", "--is-ancestor", tip, sha]).ok) continue;
+      const fork = git(dir, ["merge-base", tip, sha]).out;
       if (!fork) continue; // unrelated histories: nothing landed on this branch
       return {
         kind: "refuse",
-        message: steer(p.dir, s, main, fork, tip, sha, deadline),
+        message: steer(dir, s, main, fork, tip, sha, deadline),
       };
     }
   }

@@ -21,7 +21,7 @@ import {
 import { dirname, join, sep } from "node:path";
 import process from "node:process";
 import { guardOff } from "./opt-out.ts";
-import { listWorktrees } from "./worktrees.ts";
+import { git as runGit, listWorktrees } from "./worktrees.ts";
 
 export const FOLDER = ".worktrees";
 const FOLDERS = [FOLDER, join(".claude", "worktrees")];
@@ -30,16 +30,8 @@ const FOLDERS = [FOLDER, join(".claude", "worktrees")];
 // cut short counts as a no, so a late worktree stays.
 let until = Infinity;
 
-function git(cwd: string, args: string[], timeout = 5000) {
-  const r = spawnSync("git", ["--no-optional-locks", ...args], {
-    cwd,
-    encoding: "utf8",
-    timeout: Math.max(1, Math.min(timeout, until - Date.now())),
-    stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
-  });
-  return { ok: r.status === 0, out: (r.stdout ?? "").trim() };
-}
+const git = (cwd: string, args: string[], timeout = 5000) =>
+  runGit(cwd, args, Math.max(1, Math.min(timeout, until - Date.now())));
 
 function base(top: string): string | null {
   const head = git(top, [

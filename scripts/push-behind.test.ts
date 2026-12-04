@@ -426,3 +426,20 @@ test("pushing to main from a worktree passes even when origin/main is ahead", ()
   assert.equal(decide("git push origin HEAD:main", r.dir).kind, "pass");
   assert.equal(decide("git push origin main", r.dir).kind, "pass");
 });
+
+test("Slice 1: mkdir+cd into a new subfolder of a behind repo still catches git push", () => {
+  const r = repo();
+  r.landed("style.md", "Style guide");
+  const offline = repo();
+  renameSync(offline.origin, offline.origin + ".gone");
+  assert.equal(
+    decide(`mkdir -p ${r.dir}/sub && cd ${r.dir}/sub && git push`, offline.dir)
+      .kind,
+    "refuse",
+  );
+  assert.equal(
+    decide(`mkdir ${r.dir}/sub || cd ${r.dir}/sub && git push`, offline.dir)
+      .kind,
+    "notice",
+  );
+});

@@ -368,3 +368,29 @@ test("wrapped, subshell-newline, failed-cd and symlink escapes are caught", () =
     "refuse",
   );
 });
+
+test("Slice 1: mkdir+cd tracking passes created paths and -p ancestors, and leaves dir unchanged across || or uncreated dirs", () => {
+  const tmp = tmpRoot();
+  const ctx = { session: "s1", tmp };
+  assert.equal(
+    judgeCommand(
+      `mkdir -p ${tmp}/sim/sub && cd ${tmp}/sim/sub && echo x > f`,
+      tmp,
+      ctx,
+    ).kind,
+    "pass",
+  );
+  assert.equal(
+    judgeCommand(`mkdir -p ${tmp}/a/b && cd ${tmp}/a && echo x > f`, tmp, ctx)
+      .kind,
+    "pass",
+  );
+  assert.equal(
+    judgeCommand(`mkdir ${tmp}/a || cd ${tmp}/a && echo x > f`, tmp, ctx).kind,
+    "refuse",
+  );
+  assert.equal(
+    judgeCommand(`cd ${tmp}/missing && echo x > f`, tmp, ctx).kind,
+    "refuse",
+  );
+});

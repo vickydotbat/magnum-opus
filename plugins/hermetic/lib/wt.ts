@@ -18,7 +18,12 @@ import {
   type Word,
 } from "./main-checkout.ts";
 import { guardOff } from "./opt-out.ts";
-import { listWorktrees, quote, type Worktree } from "./worktrees.ts";
+import {
+  git as runGit,
+  listWorktrees,
+  quote,
+  type Worktree,
+} from "./worktrees.ts";
 import { place } from "./write-guard.ts";
 
 const PASS: Decision = { kind: "pass" };
@@ -47,16 +52,7 @@ export const isWtEnvVar = (name: string): boolean =>
   name === "HOME" ||
   name === "PATH";
 
-function git(cwd: string, ...args: string[]) {
-  const r = spawnSync("git", ["--no-optional-locks", ...args], {
-    cwd,
-    encoding: "utf8",
-    timeout: 5000,
-    stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
-  });
-  return { ok: r.status === 0, out: (r.stdout ?? "").trim() };
-}
+const git = (cwd: string, ...args: string[]) => runGit(cwd, args);
 
 // POSIX component-by-component canonicalizer resolving symlinks BEFORE `..`,
 // handling non-existent trailing segments and broken symlinks.

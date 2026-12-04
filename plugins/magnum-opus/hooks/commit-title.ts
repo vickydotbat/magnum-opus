@@ -6,6 +6,7 @@
 // install writes the hook only where it is free: no commit-msg hook of the
 // repo's own, and no core.hooksPath in the repo's or the person's config. It
 // changes no git config.
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -17,7 +18,17 @@ import {
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { gitIn } from "../lib/memory.ts";
+
+function gitIn(
+  cwd: string,
+  env: Record<string, string | undefined> = process.env,
+) {
+  const run = (args: string[]) => {
+    const r = spawnSync("git", args, { cwd, env, encoding: "utf8" });
+    return { status: r.status ?? 1, out: r.stdout ?? "", err: r.stderr ?? "" };
+  };
+  return (...args: string[]) => run(args);
+}
 
 export const marker = "# magnum-opus commit-title hook";
 
