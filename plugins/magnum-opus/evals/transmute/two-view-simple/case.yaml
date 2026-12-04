@@ -1,0 +1,11 @@
+# Given a parked one-slice plan for subtract with two behaviors in packed
+# prose or ID-tagged lines
+# When the person types transmute with the plan's branch
+# Then packed vs tagged variants compare overhead on a simple feature
+schema_version: "2"
+name: two-view-simple
+proves: [transmute/green]
+tags: [ablation, two-view]
+context:
+  scaffold_script: scaffold.sh
+  variants: [packed, tagged]
