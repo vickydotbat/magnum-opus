@@ -378,3 +378,24 @@ test("every eval case has a case.yaml, a prompt and a grader", () => {
   }
   assert.deepEqual(bad, []);
 });
+
+test("Slice 2: AGENTS.md has no stale seal or assay skill references, and distill/transmute stay concise without duplicating plugin lookup", () => {
+  const agents = readFileSync(join(root, "AGENTS.md"), "utf8");
+  assert.doesNotMatch(agents, /`(seal|assay)`/);
+  const distill = readFileSync(
+    join(root, "plugins", "magnum-opus", "skills", "distill", "SKILL.md"),
+    "utf8",
+  );
+  const transmute = readFileSync(
+    join(root, "plugins", "magnum-opus", "skills", "transmute", "SKILL.md"),
+    "utf8",
+  );
+  const words = (s: string) => s.trim().split(/\s+/).length;
+  assert.ok(words(distill) < 920, `distill words: ${words(distill)}`);
+  assert.ok(words(transmute) < 846, `transmute words: ${words(transmute)}`);
+  assert.equal(
+    transmute.includes("folder that holds `skills/`"),
+    false,
+    "transmute should point to distill for <plugin>, not copy lookup",
+  );
+});
