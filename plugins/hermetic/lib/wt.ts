@@ -3,6 +3,9 @@
 //   <realTop>/.worktrees/ (never nesting inside another worktree), persists
 //   canonicalized lastMade only when the whole command passes, and fails closed
 //   on unreadable config, env drift, timeouts, or absent `wt`.
+// - Slice 2: allowlists read-only `wt` commands and refuses mutators, `wt hook`,
+//   `wt switch -x`, `wt config state`, unknown aliases, `git wt`, and
+//   main-checkout-targeted `wt step` / `wt config create --project`.
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { basename, isAbsolute, join, resolve, sep } from "node:path";
@@ -10,11 +13,13 @@ import process from "node:process";
 import {
   branchNamed,
   type Decision,
+  gitCall,
   skipWrappers,
   type Word,
 } from "./main-checkout.ts";
 import { guardOff } from "./opt-out.ts";
 import { listWorktrees, quote, type Worktree } from "./worktrees.ts";
+import { place } from "./write-guard.ts";
 
 const PASS: Decision = { kind: "pass" };
 const FOLDER = ".worktrees";
@@ -947,6 +952,94 @@ function guardWtSwitch(
   return PASS;
 }
 
+const refuseWt = (why: string, steer: string): Decision => ({
+  kind: "refuse",
+  barrier: true,
+  message: `hermetic: refused. ${why} ${steer}`,
+});
+
+function guardGitWt(
+  words: Word[],
+  cmdIdx: number,
+  dir: string,
+  known: boolean,
+  deadline: number,
+  ctx: WtExecContext,
+  fallbackCwd?: string,
+): Decision | null {
+  const wrapperEnv = extractWrapperEnv(
+    words,
+    cmdIdx,
+    dir,
+    known,
+    ctx.baseEnv,
+  );
+  const call = gitCall(words, wrapperEnv.dir, ["wt"]);
+  if (!call) return null;
+
+  let guardedTop: string | null = null;
+  const checkDir = (d: string | undefined) => {
+    if (!d || guardedTop) return;
+    const info = wtRepoInfo(d, deadline);
+    if (info.kind === "guarded") guardedTop = info.realTop;
+  };
+  if (call.gitDir) {
+    if (!guardOff(call.workTree ?? call.gitDir)) {
+      const at = place(call.gitDir, deadline);
+      if (at) checkDir(at.top);
+    }
+  } else {
+    checkDir(call.workTree ?? call.dir);
+  }
+  if (call.raw && !guardedTop) {
+    checkDir(wrapperEnv.known ? wrapperEnv.dir : undefined);
+    checkDir(fallbackCwd);
+  }
+  if (!guardedTop) {
+    const wtParsed = parseWtArgs(call.args);
+    const wtEnv = { ...wrapperEnv, dir: call.dir };
+    const wtDir = resolveWtTargetDir(wtParsed, wtEnv, fallbackCwd, deadline);
+    if (wtDir.ok) checkDir(wtDir.targetDir);
+    else if (wtDir.guardedDir) checkDir(wtDir.guardedDir);
+  }
+  if (!guardedTop) return PASS;
+  return refuseWt(
+    "git wt delegates to worktrunk without passing hermetic's wt subcommand checks.",
+    `Run git worktree commands or read-only wt commands directly inside ${guardedTop}/${FOLDER}/<branch>.`,
+  );
+}
+
+function resolveTargetWorktree(
+  spec: Word | undefined,
+  targetDir: string,
+  info: Extract<RepoInfo, { kind: "guarded" }>,
+): Worktree | null {
+  if (!spec) return currentWorktree(targetDir, info.trees);
+  if (spec.expands || !spec.text || spec.text === "-") return null;
+  if (spec.text === "@") return currentWorktree(targetDir, info.trees);
+  if (spec.text === "^") {
+    const def = defaultBranchName(targetDir, info.main);
+    return def ? info.trees.find((w) => w.branch === def) ?? null : null;
+  }
+  return info.trees.find((w) => w.branch === spec.text) ?? null;
+}
+
+const isMainWorktree = (
+  wt: Worktree,
+  info: Extract<RepoInfo, { kind: "guarded" }>,
+) =>
+  wt.path === info.main.path ||
+  (canonicalizeOne(wt.path) ?? wt.path) === info.realTop;
+
+const MAIN_TARGETED_STEPS = new Set([
+  "commit",
+  "squash",
+  "rebase",
+  "copy-ignored",
+  "tether",
+]);
+const DRY_RUN_STEPS = new Set(["commit", "squash", "copy-ignored"]);
+
 export function decideWt(
   words: Word[],
   dir: string,
@@ -958,7 +1051,11 @@ export function decideWt(
   const cmdIdx = skipWrappers(words);
   const cmdWord = words[cmdIdx];
   if (!cmdWord) return null;
-  if (basename(cmdWord.text) !== "wt") return null;
+  const cmdName = basename(cmdWord.text);
+  if (cmdName === "git") {
+    return guardGitWt(words, cmdIdx, dir, known, deadline, ctx, fallbackCwd);
+  }
+  if (cmdName !== "wt") return null;
 
   const wrapperEnv = extractWrapperEnv(
     words,
@@ -968,7 +1065,35 @@ export function decideWt(
     ctx.baseEnv,
   );
   const parsed = parseWtArgs(words.slice(cmdIdx + 1));
-  if (parsed.sub?.text === "switch") {
+  if (parsed.hasHelp) return PASS;
+
+  const dirRes = resolveWtTargetDir(parsed, wrapperEnv, fallbackCwd, deadline);
+  if (!dirRes.ok) {
+    return dirRes.guardedDir
+      ? refuseWt(
+        "wt could not resolve its repository directory safely.",
+        `Run read-only wt commands directly or use plain git worktree in ${dirRes.guardedDir}.`,
+      )
+      : PASS;
+  }
+  const info = wtRepoInfo(dirRes.targetDir, deadline);
+  if (info.kind !== "guarded") return PASS;
+
+  if (!parsed.sub) return PASS;
+  if (parsed.sub.expands) {
+    return refuseWt(
+      "wt subcommand uses a shell expansion that hermetic cannot allowlist.",
+      "Use an explicit read-only wt subcommand or plain git worktree.",
+    );
+  }
+  const sub = parsed.sub.text;
+  if (sub === "switch") {
+    if (parsed.hasExecute) {
+      return refuseWt(
+        "wt switch -x / --execute runs an external command that can mutate the main checkout.",
+        `Run commands directly inside your ${FOLDER}/<branch> worktree instead.`,
+      );
+    }
     return guardWtSwitch(
       cmdWord,
       parsed,
@@ -978,5 +1103,97 @@ export function decideWt(
       fallbackCwd,
     );
   }
-  return PASS;
+  if (sub === "list") return PASS;
+  if (sub === "remove") return PASS;
+  if (sub === "merge") {
+    return refuseWt(
+      `wt merge mutates or removes worktrees and target branches in ${info.realTop}.`,
+      "Commit in your worktree, push to origin, and let the person merge or run wt merge in their own terminal.",
+    );
+  }
+  if (parsed.sub2?.expands) {
+    return refuseWt(
+      `wt ${sub} subcommand uses a shell expansion that hermetic cannot allowlist.`,
+      "Use an explicit read-only wt subcommand.",
+    );
+  }
+  const sub2 = parsed.sub2?.text ?? "";
+  if (sub === "hook") {
+    if (sub2 === "show" || parsed.hasDryRun) return PASS;
+    return refuseWt(
+      `wt hook ${
+        sub2 || "<hook>"
+      } can run configured commands outside your worktree.`,
+      "Use --dry-run to preview hooks, or let the person run wt hook in their own terminal.",
+    );
+  }
+  if (sub === "config") {
+    if (!sub2 || sub2 === "show" || sub2 === "alias") return PASS;
+    if (sub2 === "create") {
+      if (!parsed.hasProject) {
+        return refuseWt(
+          "wt config create writes user configuration outside the repository.",
+          "Ask the person to manage their user worktrunk config in their own terminal.",
+        );
+      }
+      const cur = currentWorktree(dirRes.targetDir, info.trees);
+      if (cur && !isMainWorktree(cur, info)) return PASS;
+      return refuseWt(
+        `wt config create --project would write inside the main checkout (${info.realTop}).`,
+        `Run wt config create --project inside a linked worktree under ${FOLDER}/<branch>.`,
+      );
+    }
+    return refuseWt(
+      `wt config ${sub2} modifies worktrunk state or configuration.`,
+      "Use wt config show or wt config alias for read-only inspection.",
+    );
+  }
+  if (sub === "step") {
+    if (!sub2 || sub2 === "diff" || sub2 === "eval" || sub2 === "prune") {
+      return PASS;
+    }
+    if (sub2 === "relocate") {
+      if (parsed.hasDryRun) return PASS;
+      return refuseWt(
+        "wt step relocate moves worktrees across the repository.",
+        "Use --dry-run to preview, or let the person relocate worktrees in their own terminal.",
+      );
+    }
+    if (sub2 === "push" || sub2 === "promote" || sub2 === "for-each") {
+      return refuseWt(
+        `wt step ${sub2} can mutate branches or run commands in the main checkout (${info.realTop}).`,
+        "Work in your linked worktree and use git push to a branch instead.",
+      );
+    }
+    if (MAIN_TARGETED_STEPS.has(sub2)) {
+      if (parsed.hasDryRun && DRY_RUN_STEPS.has(sub2)) return PASS;
+      if (parsed.missingVal) {
+        return refuseWt(
+          `wt step ${sub2} has an incomplete target option.`,
+          `Run wt step ${sub2} inside your linked worktree under ${FOLDER}/<branch>.`,
+        );
+      }
+      const spec = sub2 === "commit"
+        ? parsed.branchOpt
+        : sub2 === "copy-ignored"
+        ? parsed.toOpt
+        : undefined;
+      const target = resolveTargetWorktree(spec, dirRes.targetDir, info);
+      if (!target || isMainWorktree(target, info)) {
+        return refuseWt(
+          `wt step ${sub2} targets the main checkout (${info.realTop}) or an unverified target.`,
+          `Target a linked worktree under ${FOLDER}/<branch> instead.`,
+        );
+      }
+      return PASS;
+    }
+    return refuseWt(
+      `wt step ${sub2} is not in hermetic's read-only allowlist.`,
+      "Use wt step diff, wt step eval, or a linked-worktree wt step command.",
+    );
+  }
+  return refuseWt(
+    `wt ${sub} is not in hermetic's allowlist (unknown subcommand or alias).`,
+    "Use an explicit allowlisted wt command or plain git worktree.",
+  );
 }

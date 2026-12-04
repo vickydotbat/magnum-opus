@@ -536,7 +536,10 @@ export function gitCall(
       if (!p) return null;
       if (p.expands) raw = true;
       dir = resolve(dir, p.text);
-    } else if (a === "-c" || a === "--namespace" || a === "--config-env") i++;
+    } else if (
+      a === "-c" || a === "--namespace" || a === "--config-env" ||
+      a === "--exec-path"
+    ) i++;
     else if (a === "--git-dir" || a === "--work-tree") {
       const p = words[++i];
       raw = true;
@@ -656,16 +659,33 @@ const steer = (top: string, why: string) =>
 export const SHELLS = ["sh", "bash", "dash", "zsh"];
 
 // The string a shell runs for this command, past any wrapper: sh -c '<string>'
-// or rtk run -c '<string>'; null for any other command.
+// (with any shell flags like -l, -e, -o errexit before -c) or rtk run -c '<string>';
+// null for any other command.
 export function shellString(words: Word[]): string | null {
   const i = skipWrappers(words);
-  const [a, b, c, d] = words.slice(i);
-  if (
-    a && b && SHELLS.includes(basename(a.text)) &&
-    /^-[a-z]*c[a-z]*$/.test(b.text)
-  ) {
-    return (c?.text === "--" ? d?.text : c?.text) ?? null;
+  const a = words[i];
+  if (a && SHELLS.includes(basename(a.text))) {
+    for (let j = i + 1; j < words.length; j++) {
+      const opt = words[j]?.text ?? "";
+      if (opt === "--" || opt === "-") break;
+      if (
+        opt === "-o" || opt === "+o" || opt === "--rcfile" ||
+        opt === "--init-file"
+      ) {
+        j++;
+        continue;
+      }
+      if (/^-[a-zA-Z]*c[a-zA-Z]*$/.test(opt)) {
+        const next = words[j + 1];
+        const cmd = next?.text === "--" ? words[j + 2] : next;
+        return cmd?.text ?? null;
+      }
+      if (!opt.startsWith("-") && !opt.startsWith("+")) break;
+    }
+    return null;
   }
+  const b = words[i + 1];
+  const c = words[i + 2];
   if (a && b && RTK_C.includes(a.text)) {
     const rtk = words.slice(0, i).findIndex((w) => w.text === "rtk");
     const after = rtk >= 0
