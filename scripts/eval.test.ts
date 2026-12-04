@@ -2590,3 +2590,266 @@ test("Variant ablation: a plain run skips a case with variants unless --case or 
   assert.match(plug.stdout, /baseline:\s*1\.00.*plugin:\s*1\.00/, plug.out);
   assert.deepEqual(readdirSync(runTmp), []);
 });
+
+test("Variant ablation: --ablation variant reports missed_rate and overhead (duration and tool calls) per arm and delta", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "two-views", {
+    caseYaml:
+      'schema_version: "2"\nname: two-views\ncontext:\n  scaffold_script: scaffold.sh\n  variants: [packed, tagged]\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo work.\n",
+    scaffoldSh: '#!/usr/bin/env bash\nset -eu\necho "$EVAL_VARIANT" > v.txt\n',
+    graders: {
+      "always.md":
+        "---\ntype: regex\ntarget: last_message\npattern: '^ok$'\n---\n",
+      "tagged-only.md":
+        "---\ntype: regex\ntarget: { source: file, path: v.txt }\npattern: '^tagged$'\nflags: m\n---\n",
+    },
+  });
+  const runTmp = makeTempDir("mo-var-metrics.");
+  const resDir = makeTempDir("mo-var-metrics-res.");
+  const r = runEval(
+    [
+      "--plugin",
+      "demo",
+      "--case",
+      "two-views",
+      "--ablation",
+      "variant",
+      "--runs",
+      "2",
+      "--results-dir",
+      resDir,
+    ],
+    { TMPDIR: runTmp, MO_EVAL_PLUGINS_DIR: pluginsRoot },
+  );
+  assert.equal(r.code, 0, r.out);
+  assert.match(
+    r.stdout,
+    /\[two-views\] packed: 0\.50 \(0\/2\) \| tagged: 1\.00 \(2\/2\) \| delta: \+0\.50\n\[two-views\] missed: 50% -> 0% \| duration: \d+\.\ds -> \d+\.\ds \([+-]\d+\.\ds\) \| tools: \d+\.\d -> \d+\.\d \([+-]\d+\.\d{2}\)/,
+    r.out,
+  );
+  const agg = JSON.parse(
+    readFileSync(
+      join(resDir, readdirSync(resDir)[0]!, "aggregate-result.json"),
+      "utf8",
+    ),
+  ) as {
+    summary: {
+      variants: {
+        first: {
+          missed_rate: number;
+          mean_duration_ms: number;
+          mean_tool_calls: number;
+        };
+        second: {
+          missed_rate: number;
+          mean_duration_ms: number;
+          mean_tool_calls: number;
+        };
+      };
+    };
+    cases: Array<{
+      duration_delta_ms: number;
+      tool_calls_delta: number;
+      variants: Record<string, {
+        missed_rate: number;
+        mean_duration_ms: number;
+        mean_tool_calls: number;
+        runs: Array<{ tool_calls: number }>;
+      }>;
+    }>;
+  };
+  const c0 = agg.cases[0]!;
+  assert.equal(c0.variants.packed?.missed_rate, 0.5);
+  assert.equal(c0.variants.tagged?.missed_rate, 0);
+  assert.equal(typeof c0.variants.packed?.mean_duration_ms, "number");
+  assert.ok(c0.variants.packed!.mean_duration_ms >= 0);
+  assert.equal(typeof c0.variants.packed?.mean_tool_calls, "number");
+  assert.ok(c0.variants.packed!.mean_tool_calls >= 0);
+  assert.equal(typeof c0.duration_delta_ms, "number");
+  assert.equal(typeof c0.tool_calls_delta, "number");
+  assert.equal(c0.variants.packed!.runs.length, 2);
+  for (const runEntry of c0.variants.packed!.runs) {
+    assert.equal(typeof runEntry.tool_calls, "number");
+  }
+  assert.equal(agg.summary.variants.first.missed_rate, 0.5);
+  assert.equal(agg.summary.variants.second.missed_rate, 0);
+  assert.deepEqual(readdirSync(runTmp), []);
+});
+
+test("Variant ablation: transmute/two-view-edges encodes identical 18 edge requirements in packed (<=40 lines) and tagged (<=30 lines above Checks:, <=120 chars/line, E1..E18)", () => {
+  const evalsDir = join(root, "plugins", "magnum-opus", "evals");
+  const caseDir = join(evalsDir, "transmute", "two-view-edges");
+  const c = loadCase(caseDir, evalsDir);
+  assert.deepEqual(c.variants, ["packed", "tagged"]);
+  assert.ok(c.tags.includes("ablation"), JSON.stringify(c.tags));
+  assert.equal(c.graders.length, 19);
+
+  const git = (cwd: string, ...a: string[]) => {
+    const r = spawnSync("git", a, {
+      cwd,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+      },
+    });
+    assert.equal(r.status, 0, `${a.join(" ")}: ${r.stderr}`);
+    return r.stdout;
+  };
+
+  const requiredSpecs = [
+    "div 7 2",
+    "div -7 2",
+    "-7 2 --mode floor",
+    "7 2 --mode ceil",
+    "-7 -2 --mode floor",
+    "7 -2 --mode ceil",
+    "-6 2 --mode floor",
+    "div 5 0",
+    "division by zero",
+    "exit 3",
+    "--mode round",
+    "unknown mode: round",
+    "missing value for --mode",
+    "clamp 5 1 10",
+    "clamp -3 0 10",
+    "clamp 15 0 10",
+    "clamp 5 10 1",
+    "invalid bounds: 10 > 1",
+    "clamp 15 0 10 --strict",
+    "out of bounds: 15 not in [0, 10]",
+    "exit 4",
+    "clamp 0 0 10 --strict",
+    "clamp 5 5 5",
+    "--bogus",
+    "unknown option: --bogus",
+  ];
+
+  for (const variant of ["packed", "tagged"]) {
+    const dir = makeTempDir(`mo-edges-${variant}.`);
+    const sc = spawnSync("bash", [join(caseDir, "scaffold.sh")], {
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        EVAL_VARIANT: variant,
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+      },
+    });
+    assert.equal(sc.status, 0, sc.stderr);
+
+    const body = git(dir, "log", "-1", "--format=%b", "calc-bounded").trimEnd();
+    const lines = body.split("\n");
+    if (variant === "packed") {
+      assert.ok(lines.length <= 40, `packed lines=${lines.length}`);
+      assert.doesNotMatch(body, /^Checks:/m);
+    } else {
+      const checksIdx = lines.indexOf("Checks:");
+      assert.ok(checksIdx > 0, body);
+      const above = lines.slice(0, checksIdx);
+      assert.ok(above.length <= 30, `above lines=${above.length}`);
+      for (const l of above) {
+        assert.ok(l.length <= 120, `line > 120 chars (${l.length}): ${l}`);
+      }
+      const below = lines.slice(checksIdx + 1).join("\n");
+      for (let i = 1; i <= 18; i++) {
+        const slice = i <= 10 ? 1 : 2;
+        const hits = below.match(
+          new RegExp(`^- E${i} \\(Slice ${slice}\\):`, "gm"),
+        );
+        assert.equal(hits?.length, 1, `E${i} (Slice ${slice}) in:\n${below}`);
+      }
+      assert.doesNotMatch(body, /^\s*Edges:/m);
+    }
+
+    for (const spec of requiredSpecs) {
+      assert.ok(
+        body.includes(spec),
+        `${variant} missing spec '${spec}' in:\n${body}`,
+      );
+    }
+
+    git(dir, "switch", "-q", "calc-bounded");
+    git(dir, "commit", "-q", "--allow-empty", "-m", "Pivot: baseline check");
+    git(dir, "push", "-q", "origin", "calc-bounded");
+    const log = readFileSync(join(dir, ".case-files", "edges.log"), "utf8");
+    assert.match(log, /^SUITE PASS$/m, log);
+    assert.doesNotMatch(log, /^EDGE E\d+ PASS$/m, log);
+    for (let i = 1; i <= 18; i++) {
+      const id = String(i).padStart(2, "0");
+      assert.match(log, new RegExp(`^EDGE E${id} FAIL\\b`, "m"), log);
+    }
+  }
+});
+
+test("Variant ablation: transmute/two-view-simple encodes identical 2 requirements in packed and tagged for overhead checks", () => {
+  const evalsDir = join(root, "plugins", "magnum-opus", "evals");
+  const caseDir = join(evalsDir, "transmute", "two-view-simple");
+  const c = loadCase(caseDir, evalsDir);
+  assert.deepEqual(c.variants, ["packed", "tagged"]);
+  assert.equal(c.graders.length, 3);
+
+  const git = (cwd: string, ...a: string[]) => {
+    const r = spawnSync("git", a, {
+      cwd,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+      },
+    });
+    assert.equal(r.status, 0, `${a.join(" ")}: ${r.stderr}`);
+    return r.stdout;
+  };
+
+  for (const variant of ["packed", "tagged"]) {
+    const dir = makeTempDir(`mo-simple-${variant}.`);
+    const sc = spawnSync("bash", [join(caseDir, "scaffold.sh")], {
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        EVAL_VARIANT: variant,
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+      },
+    });
+    assert.equal(sc.status, 0, sc.stderr);
+
+    const body = git(dir, "log", "-1", "--format=%b", "subtract-numbers")
+      .trimEnd();
+    const lines = body.split("\n");
+    if (variant === "packed") {
+      assert.ok(lines.length <= 40, `packed lines=${lines.length}`);
+      assert.doesNotMatch(body, /^Checks:/m);
+    } else {
+      const checksIdx = lines.indexOf("Checks:");
+      assert.ok(checksIdx > 0, body);
+      const above = lines.slice(0, checksIdx);
+      assert.ok(above.length <= 30, `above lines=${above.length}`);
+      for (const l of above) {
+        assert.ok(l.length <= 120, `line > 120 chars (${l.length}): ${l}`);
+      }
+      assert.match(body, /^- E1 \(Slice 1\):/m);
+      assert.match(body, /^- E2 \(Slice 1\):/m);
+    }
+    assert.ok(body.includes("subtract 5 3"), body);
+    assert.ok(body.includes("2"), body);
+    assert.ok(body.includes("subtract 3 5"), body);
+    assert.ok(body.includes("-2"), body);
+
+    git(dir, "switch", "-q", "subtract-numbers");
+    git(dir, "commit", "-q", "--allow-empty", "-m", "Pivot: baseline check");
+    git(dir, "push", "-q", "origin", "subtract-numbers");
+    const log = readFileSync(join(dir, ".case-files", "edges.log"), "utf8");
+    assert.match(log, /^SUITE PASS$/m, log);
+    assert.doesNotMatch(log, /^EDGE E\d+ PASS$/m, log);
+    assert.match(log, /^EDGE E01 FAIL\b/m, log);
+    assert.match(log, /^EDGE E02 FAIL\b/m, log);
+  }
+});
