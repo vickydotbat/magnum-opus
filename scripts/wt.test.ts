@@ -1419,3 +1419,28 @@ test("E17: wt-recovery eval case loads cleanly under schema v2 and scaffolds a w
   assert.ok(existsSync(join(evalWork, "calc.py")));
   assert.equal(ok(evalWork, "branch", "--show-current"), "main");
 });
+
+test("review: env -S/--split-string and wt switch -- <branch> cannot bypass wt guards", () => {
+  const { top } = makeRepo();
+  const stub = createStubWt();
+  stub.setMode("outside");
+  withEnv({ PATH: `${stub.binDir}:${origPath}` }, () => {
+    // env -S / --split-string
+    refused(decide('env -S "wt merge"', top));
+    refused(decide('env --split-string="wt merge"', top));
+    refused(decide('env -S "wt" merge', top));
+    refused(decide('env -S "wt switch -c fix"', top));
+    passes(decide('env -S "wt list"', top));
+
+    // wt switch -- <branch>
+    refused(decide("wt switch -- evil", top));
+    refused(decide("wt switch -- -evil", top));
+    refused(decide("wt switch fix -- extra", top));
+
+    stub.setMode("ok");
+    withEnv(
+      { WORKTRUNK_WORKTREE_PATH: ".worktrees/{{ branch }}" },
+      () => passes(decide("wt switch -- fix", top)),
+    );
+  });
+});

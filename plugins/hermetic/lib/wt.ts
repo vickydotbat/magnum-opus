@@ -764,7 +764,8 @@ function guardWtSwitch(
   if (info.kind !== "guarded") return PASS;
 
   const { realTop, main, trees } = info;
-  const branchWord = parsed.positionals[0];
+  const positionals = [...parsed.positionals, ...parsed.afterDash];
+  const branchWord = positionals[0];
   const rawBranch = branchWord && !branchWord.expands ? branchWord.text : "";
 
   if (parsed.hasClobber) {
@@ -779,7 +780,7 @@ function guardWtSwitch(
       ),
     };
   }
-  if (parsed.positionals.length === 0) {
+  if (positionals.length === 0) {
     if (parsed.create) {
       return {
         kind: "refuse",
@@ -792,7 +793,7 @@ function guardWtSwitch(
     }
     return PASS;
   }
-  if (parsed.positionals.length > 1 || !branchWord || branchWord.expands) {
+  if (positionals.length > 1 || !branchWord || branchWord.expands) {
     return {
       kind: "refuse",
       barrier: true,

@@ -463,12 +463,21 @@ export function skipWrappers(words: Word[]): number {
         }
       }
     } else if (w === "env" || w === "nice") {
+      const wrapIdx = i;
       i++;
       while ((words[i]?.text ?? "").startsWith("-")) {
         const flag = words[i]?.text ?? "";
         if (flag === "--") {
           i++;
           break;
+        }
+        if (
+          w === "env" &&
+          (flag === "-S" || flag === "--split-string" ||
+            (flag.startsWith("-S") && flag.length > 2) ||
+            flag.startsWith("--split-string="))
+        ) {
+          return wrapIdx;
         }
         if (
           [
@@ -478,8 +487,6 @@ export function skipWrappers(words: Word[]): number {
             "--adjustment",
             "-C",
             "--chdir",
-            "-S",
-            "--split-string",
           ].includes(flag)
         ) i++;
         i++;
@@ -681,6 +688,28 @@ export function shellString(words: Word[]): string | null {
         return cmd?.text ?? null;
       }
       if (!opt.startsWith("-") && !opt.startsWith("+")) break;
+    }
+    return null;
+  }
+  if (a && a.text === "env") {
+    for (let j = i + 1; j < words.length; j++) {
+      const opt = words[j]?.text ?? "";
+      if (opt === "--" || !opt.startsWith("-")) break;
+      let splitStr: string | null = null;
+      let restStart = j + 1;
+      if (opt === "-S" || opt === "--split-string") {
+        splitStr = words[j + 1]?.text ?? null;
+        restStart = j + 2;
+      } else if (opt.startsWith("--split-string=")) {
+        splitStr = opt.slice(15);
+      } else if (opt.startsWith("-S") && opt.length > 2) {
+        splitStr = opt.slice(2);
+      }
+      if (splitStr !== null) {
+        const rest = words.slice(restStart).map((w) => quote(w.text)).join(" ");
+        return rest ? `${splitStr} ${rest}` : splitStr;
+      }
+      if (["-u", "--unset", "-C", "--chdir"].includes(opt)) j++;
     }
     return null;
   }
@@ -933,7 +962,8 @@ function decideInner(
       const innerCtx: WtExecContext = {
         pendingMade: [],
         baseEnv: wrap.env,
-        wtEnvDrifted: state.wtEnvDrifted || wrap.envFailed,
+        wtEnvDrifted: state.wtEnvDrifted || wrap.envFailed ||
+          words[shIdx]?.text === "env",
       };
       const inner = decideInner(
         innerCmd,
