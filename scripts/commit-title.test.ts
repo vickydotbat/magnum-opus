@@ -337,3 +337,13 @@ test("with no default branch to compare against, install says the check is off a
   assert.match(r.stdout, /off/);
   assert.match(r.stdout, /git remote set-head origin --auto/);
 });
+
+test("Slice 3: unused todo and memory files are deleted and commit-title works standalone", () => {
+  assert.equal(existsSync(join(plugin, "lib", "todo.ts")), false);
+  assert.equal(existsSync(join(plugin, "lib", "memory.ts")), false);
+  assert.equal(existsSync(join(root, "scripts", "memory.test.ts")), false);
+  const w = repo();
+  const r = install(w);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /on for plan branches/);
+});
