@@ -13,6 +13,21 @@ export type Holder = { session: string };
 export const quote = (s: string) =>
   /^[\w@%+=:,./-]+$/.test(s) ? s : "'" + s.replaceAll("'", "'\\''") + "'";
 
+export function git(
+  cwd: string,
+  args: string[],
+  timeout = 5000,
+): { ok: boolean; out: string } {
+  const r = spawnSync("git", ["--no-optional-locks", ...args], {
+    cwd,
+    encoding: "utf8",
+    timeout,
+    stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+  });
+  return { ok: r.status === 0, out: (r.stdout ?? "").trim() };
+}
+
 export type Worktree = {
   path: string;
   head: string;

@@ -218,7 +218,11 @@ function writes(command: string, cwd: string, depth = 0): string[] {
     const all = seg.words.slice(k);
     const words = all.slice(skipWrappers(all));
     const first = words[0]?.text ?? "";
-    if (prevSep !== "|" && seg.sepAfter !== "|" && stepDir(state, words)) {
+    if (
+      prevSep !== "|" &&
+      seg.sepAfter !== "|" &&
+      stepDir(state, words, prevSep, seg.sepAfter)
+    ) {
       continue;
     }
     const ran = shellString(all);

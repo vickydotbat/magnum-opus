@@ -838,11 +838,21 @@ test("Slice 1: mkdir+cd tracking passes created paths and -p ancestors, and leav
     {},
   );
   assert.deepEqual(
-    hookOn(dir, `mkdir -p ${sub} && cd ${parent} && echo x > f`, "Bash", "s1-mk"),
+    hookOn(
+      dir,
+      `mkdir -p ${sub} && cd ${parent} && echo x > f`,
+      "Bash",
+      "s1-mk",
+    ),
     {},
   );
   assert.equal(
-    hookOn(dir, `mkdir ${parent} || cd ${parent} && echo x > f`, "Bash", "s1-mk")
+    hookOn(
+      dir,
+      `mkdir ${parent} || cd ${parent} && echo x > f`,
+      "Bash",
+      "s1-mk",
+    )
       .hookSpecificOutput?.permissionDecision,
     "deny",
   );
@@ -852,7 +862,12 @@ test("Slice 1: mkdir+cd tracking passes created paths and -p ancestors, and leav
     "deny",
   );
   assert.equal(
-    hookOn(dir, `mkdir ${base}/missing/sub && cd ${base}/missing/sub && echo x > f`, "Bash", "s1-mk")
+    hookOn(
+      dir,
+      `mkdir ${base}/missing/sub && cd ${base}/missing/sub && echo x > f`,
+      "Bash",
+      "s1-mk",
+    )
       .hookSpecificOutput?.permissionDecision,
     "deny",
   );

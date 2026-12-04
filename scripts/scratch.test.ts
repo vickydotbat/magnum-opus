@@ -373,11 +373,16 @@ test("Slice 1: mkdir+cd tracking passes created paths and -p ancestors, and leav
   const tmp = tmpRoot();
   const ctx = { session: "s1", tmp };
   assert.equal(
-    judgeCommand(`mkdir -p ${tmp}/sim/sub && cd ${tmp}/sim/sub && echo x > f`, tmp, ctx).kind,
+    judgeCommand(
+      `mkdir -p ${tmp}/sim/sub && cd ${tmp}/sim/sub && echo x > f`,
+      tmp,
+      ctx,
+    ).kind,
     "pass",
   );
   assert.equal(
-    judgeCommand(`mkdir -p ${tmp}/a/b && cd ${tmp}/a && echo x > f`, tmp, ctx).kind,
+    judgeCommand(`mkdir -p ${tmp}/a/b && cd ${tmp}/a && echo x > f`, tmp, ctx)
+      .kind,
     "pass",
   );
   assert.equal(
