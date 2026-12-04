@@ -126,6 +126,15 @@ export function syncPlugins(
       );
       continue;
     }
+    for (const harness of [".claude-plugin", ".antigravity-plugin"]) {
+      if (!existsSync(join(pluginDir, harness, "plugin.json"))) {
+        result.errors.push(
+          `${rel(sharedFile)}: missing ${harness}/plugin.json in ${
+            rel(pluginDir)
+          }`,
+        );
+      }
+    }
 
     const shared = readJsonObject(sharedFile);
     for (const target of targets) {

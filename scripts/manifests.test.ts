@@ -118,6 +118,7 @@ test("an empty third harness manifest gains all shared fields on sync", () => {
   const f = makePlugins({
     "demo/manifest.json": shared("Shared description"),
     "demo/.claude-plugin/plugin.json": shared("Shared description"),
+    "demo/.antigravity-plugin/plugin.json": "{}\n",
     "demo/.third-plugin/plugin.json": "{}\n",
     "demo/.fourth-plugin/plugin.json": "",
   });
@@ -150,6 +151,20 @@ test("a plugin with harness manifests but no manifest.json fails", () => {
     const r = run(["--check", f.plugins]);
     assert.equal(r.code, 1, r.out);
     assert.match(r.out, /manifest\.json/);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("a plugin with manifest.json but no .antigravity-plugin/plugin.json fails", () => {
+  const f = makePlugins({
+    "demo/manifest.json": shared(),
+    "demo/.claude-plugin/plugin.json": shared(),
+  });
+  try {
+    const r = run(["--check", f.plugins]);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /\.antigravity-plugin\/plugin\.json/);
   } finally {
     f.cleanup();
   }

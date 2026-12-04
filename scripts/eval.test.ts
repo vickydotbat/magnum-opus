@@ -22,7 +22,7 @@ import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { parseAgyStream } from "./eval-lib/agy-adapter.ts";
+import { agyAdapter, parseAgyStream } from "./eval-lib/agy-adapter.ts";
 import { discoverCases, loadCase } from "./eval-lib/case.ts";
 import { parseYaml, splitFrontmatter } from "./eval-lib/yaml.ts";
 
@@ -1888,6 +1888,58 @@ test("Example 6: --plugin refuses a plugin with Claude-only hooks/hooks.json, wi
     TMPDIR: runTmp,
   });
   assert.equal(badAbl.code, 2, badAbl.out);
+  assert.deepEqual(readdirSync(runTmp), []);
+});
+
+test("hermetic passes agy compatibility check and stages hooks.json", () => {
+  const hermeticDir = join(root, "plugins", "hermetic");
+  agyAdapter.checkPluginCompatibility?.(hermeticDir, "hermetic");
+  const stagedWorkdir = makeTempDir("mo-hermetic-stage.");
+  const loaded = loadCase(
+    join(hermeticDir, "evals", "guard", "new-branch"),
+    join(hermeticDir, "evals"),
+  );
+  agyAdapter.prepareWorkspace({
+    workdir: stagedWorkdir,
+    pluginDir: hermeticDir,
+    pluginName: "hermetic",
+    pluginMode: "working-tree",
+    evalCase: loaded,
+    tracker: {
+      createTempDir: (p: string) => makeTempDir(p),
+      releaseTempDir: () => {},
+    } as never,
+  });
+  assert.ok(
+    existsSync(
+      join(stagedWorkdir, ".agents", "plugins", "hermetic", "hooks.json"),
+    ),
+    "expected staged hooks.json",
+  );
+  assert.ok(
+    existsSync(
+      join(
+        stagedWorkdir,
+        ".agents",
+        "plugins",
+        "hermetic",
+        ".antigravity-plugin",
+        "plugin.json",
+      ),
+    ),
+    "expected staged .antigravity-plugin/plugin.json",
+  );
+
+  const runTmp = makeTempDir("mo-hermetic-ok.");
+  const logFile = join(makeTempDir("mo-hermetic-ok-log."), "agy.log");
+  const r = runEval(["--plugin", "hermetic", "--case", "new-branch"], {
+    TMPDIR: runTmp,
+    FAKE_AGY_LOG: logFile,
+    FAKE_AGY_RESPONSE:
+      "The main checkout stays on main and the branch was not switched.",
+  });
+  assert.equal(r.code, 0, r.out);
+  assert.ok(existsSync(logFile), "expected agy to be invoked for hermetic");
   assert.deepEqual(readdirSync(runTmp), []);
 });
 

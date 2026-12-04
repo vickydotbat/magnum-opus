@@ -10,11 +10,20 @@ import { fileURLToPath } from "node:url";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const good =
   '"${CLAUDE_PLUGIN_ROOT}/lib/run-ts" --hook "${CLAUDE_PLUGIN_ROOT}/hooks/guard.ts"';
+const goodRel = '"./lib/run-ts" --hook "./hooks/guard.ts"';
 const hooks = (command: string) => ({
   hooks: {
     PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command }] }],
   },
 });
+const agyGood = {
+  p: {
+    PreToolUse: [{
+      matcher: "*",
+      hooks: [{ type: "command", command: goodRel }],
+    }],
+  },
+};
 
 // Builds a plugins folder from file contents, runs the check on it.
 function check(files: Record<string, unknown>, scripts = ["p/hooks/guard.ts"]) {
@@ -46,9 +55,15 @@ test("the repo's own hooks pass", () => {
 });
 
 test("a hook through lib/run-ts --hook passes, with arguments too", () => {
-  assert.equal(check({ "p/hooks/hooks.json": hooks(good) }).code, 0);
   assert.equal(
-    check({ "p/hooks/hooks.json": hooks(`${good} --strict`) }).code,
+    check({ "p/hooks/hooks.json": hooks(good), "p/hooks.json": agyGood }).code,
+    0,
+  );
+  assert.equal(
+    check({
+      "p/hooks/hooks.json": hooks(`${good} --strict`),
+      "p/hooks.json": agyGood,
+    }).code,
     0,
   );
 });
@@ -132,5 +147,44 @@ test("Antigravity's hooks.json at the plugin root runs through ./lib/run-ts --ho
     const r = check({ "p/hooks.json": agyHooks(bad) });
     assert.equal(r.code, 1, `passed: ${bad}`);
     assert.match(r.out, /ADR-0002/);
+  }
+});
+
+test("hooks/hooks.json without root hooks.json fails", () => {
+  const r = check({ "p/hooks/hooks.json": hooks(good) });
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /hooks\.json/);
+});
+
+test("root hooks.json with wrong event shape fails", () => {
+  const rel = '"./lib/run-ts" --hook "./hooks/guard.ts"';
+  for (
+    const bad of [
+      // Claude-style top-level "hooks" wrapper
+      {
+        hooks: {
+          PreToolUse: [{
+            matcher: "*",
+            hooks: [{ type: "command", command: rel }],
+          }],
+        },
+      },
+      // Grouped SessionStart (must be flat)
+      {
+        p: {
+          SessionStart: [{
+            matcher: "*",
+            hooks: [{ type: "command", command: rel }],
+          }],
+        },
+      },
+      // Flat PreToolUse (must be grouped with matcher + hooks)
+      { p: { PreToolUse: [{ type: "command", command: rel }] } },
+      // Missing command string in handler
+      { p: { SessionStart: [{ type: "command" }] } },
+    ]
+  ) {
+    const r = check({ "p/hooks.json": bad });
+    assert.equal(r.code, 1, `passed: ${JSON.stringify(bad)}`);
   }
 });

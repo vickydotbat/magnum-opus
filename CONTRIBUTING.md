@@ -15,11 +15,11 @@ Load the plugin from your checkout for one session:
 claude --plugin-dir plugins/magnum-opus
 ```
 
-Check the plugin, the marketplace and the skill headers before you push:
+Check the portable manifests, hook schemas, skill headers, tests, and any installed harness validators (`agy plugin validate`, plus `claude plugin validate .` as Claude Code's per-harness check) before you push:
 
 ```
-claude plugin validate .
 scripts/check
+claude plugin validate .   # optional, when Claude Code is installed
 ```
 
 Run the eval cases through the repo's portable TypeScript runner, on Antigravity (`agy`, the default) or Claude Code (`--harness claude`). Each harness needs only its own CLI. The Claude Code run loads the plugin from the working tree and leaves out your own settings, plugins and MCP servers:
