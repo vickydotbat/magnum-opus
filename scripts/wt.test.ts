@@ -17,9 +17,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   decide,
   type Decision,
@@ -952,3 +953,265 @@ test(
     );
   },
 );
+
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const hermeticPlugin = join(repoRoot, "plugins", "hermetic");
+const hermeticRunTs = join(hermeticPlugin, "lib", "run-ts");
+
+function runHook(script: string, event: unknown, ...args: string[]) {
+  const r = spawnSync(
+    hermeticRunTs,
+    ["--hook", join(hermeticPlugin, "hooks", script), ...args],
+    {
+      cwd: hermeticPlugin,
+      input: JSON.stringify(event),
+      encoding: "utf8",
+      timeout: 30000,
+    },
+  );
+  assert.equal(r.status, 0, (r.stdout ?? "") + (r.stderr ?? ""));
+  const out = (r.stdout ?? "").trim();
+  return out ? (JSON.parse(out) as Record<string, unknown>) : null;
+}
+
+test("E8: wt merge, wt step push, and git wt merge are refused in guarded repos and pass when hermetic.guard is off", () => {
+  const { top } = makeRepo({ remote: true });
+  const fix = join(top, ".worktrees", "fix");
+  ok(top, "worktree", "add", "-q", "-b", "fix", fix);
+  ok(
+    top,
+    "worktree",
+    "add",
+    "-q",
+    "-b",
+    "other",
+    join(top, ".worktrees", "other"),
+  );
+
+  for (
+    const cmd of [
+      "wt merge",
+      "wt merge main",
+      "wt step push",
+      "wt step push main",
+      "wt step push other",
+      "git wt merge",
+      `git -C ${top} wt merge`,
+    ]
+  ) {
+    refused(decide(cmd, fix, { who: session() }));
+  }
+
+  // Opted-out repo (cwd or -C target) passes
+  const optedOut = makeRepo().top;
+  const optFix = join(optedOut, ".worktrees", "fix");
+  ok(optedOut, "worktree", "add", "-q", "-b", "fix", optFix);
+  ok(optedOut, "config", "hermetic.guard", "off");
+  passes(decide("wt merge", optFix, { who: session() }));
+  passes(decide(`wt merge -C ${optFix}`, fix, { who: session() }));
+  passes(decide(`git -C ${optFix} wt merge`, fix, { who: session() }));
+});
+
+test("E9: mutators, wt hook, wt config state/create, wt switch -x, and unknown wt aliases are refused everywhere in guarded repos", () => {
+  const { top } = makeRepo();
+  const fix = join(top, ".worktrees", "fix");
+  ok(top, "worktree", "add", "-q", "-b", "fix", fix);
+
+  for (const cwd of [top, fix]) {
+    for (
+      const cmd of [
+        "wt step promote",
+        "wt step promote fix",
+        "wt step relocate",
+        "wt step for-each -- touch x",
+        "wt hook post-merge",
+        "wt hook post-remove",
+        "wt config state get",
+        "wt config state clear",
+        "wt config create",
+        "wt switch fix -x sh -- -c 'touch x'",
+        "wt switch -c feat -x echo",
+        "wt switch ^ --execute=rm",
+        "wt switch -cx sh fix",
+        "wt myalias",
+        'wt "$SUB"',
+      ]
+    ) {
+      refused(decide(cmd, cwd, { who: session() }));
+    }
+  }
+});
+
+test("E10: read-only wt commands, pre-dash help, top-level version, and dry-runs pass while post-dash --help does not bypass", () => {
+  const { top } = makeRepo();
+  const fix = join(top, ".worktrees", "fix");
+  ok(top, "worktree", "add", "-q", "-b", "fix", fix);
+
+  for (const cwd of [top, fix]) {
+    for (
+      const cmd of [
+        "wt",
+        "wt --version",
+        "wt -V",
+        "wt --help",
+        "wt -h",
+        "wt list",
+        "wt list statusline",
+        "wt list --format json",
+        "wt config show",
+        "wt config alias show",
+        "wt config alias dry-run foo",
+        "wt step diff",
+        "wt step diff -b fix",
+        "wt step eval '{{ branch }}'",
+        "wt merge --help",
+        "wt merge -h",
+        "wt step push --help",
+        "wt step relocate --dry-run",
+        "wt step commit --dry-run",
+        "wt step squash --dry-run",
+        "wt step copy-ignored --dry-run",
+        "wt hook post-merge --dry-run",
+        "wt hook show",
+      ]
+    ) {
+      passes(decide(cmd, cwd, { who: session() }));
+    }
+  }
+
+  refused(
+    decide("wt switch ^ -x sh -- -c 'rm .' --help", top, { who: session() }),
+  );
+  refused(decide("wt step for-each -- echo --help", fix, { who: session() }));
+});
+
+test("E11: main-targeted wt step ops and config create --project refuse while linked-worktree targets pass", () => {
+  const { top } = makeRepo();
+  const fix = join(top, ".worktrees", "fix");
+  ok(top, "worktree", "add", "-q", "-b", "fix", fix);
+
+  for (
+    const [cwd, cmd] of [
+      [top, "wt step commit"],
+      [fix, "wt step commit -b main"],
+      [fix, "wt step commit -b ^"],
+      [top, "wt step commit -b @"],
+      [top, "wt step squash"],
+      [top, "wt step rebase"],
+      [top, "wt step copy-ignored --from fix"],
+      [fix, "wt step copy-ignored --from fix --to main"],
+      [fix, "wt step copy-ignored --from fix --to ^"],
+      [top, "wt step copy-ignored --from fix --to @"],
+      [fix, "wt step copy-ignored --from fix --to -"],
+      [top, "wt step tether -- sleep 1"],
+      [top, "wt config create --project"],
+    ] as const
+  ) {
+    refused(decide(cmd, cwd, { who: session() }));
+  }
+
+  for (
+    const [cwd, cmd] of [
+      [fix, "wt step commit"],
+      [top, "wt step commit -b fix"],
+      [fix, "wt step commit -b @"],
+      [fix, "wt step squash"],
+      [fix, "wt step rebase"],
+      [top, "wt step copy-ignored --from main --to fix"],
+      [fix, "wt step copy-ignored --from main"],
+      [fix, "wt step copy-ignored --from main --to @"],
+      [fix, "wt step tether -- sleep 1"],
+      [fix, "wt config create --project"],
+    ] as const
+  ) {
+    passes(decide(cmd, cwd, { who: session() }));
+  }
+});
+
+test("E12: post-subcommand -C, shell flags, substs, wrappers, and sh -c preserve identical wt steers across Claude Code and Antigravity", () => {
+  const stub = createStubWt();
+  const { top } = makeRepo();
+  const fix = join(top, ".worktrees", "fix");
+  ok(top, "worktree", "add", "-q", "-b", "fix", fix);
+  const optedOut = makeRepo().top;
+  ok(optedOut, "config", "hermetic.guard", "off");
+  const xdgDefault = join(scratch, `xdg-e12-${repoIdx++}`);
+  mkdirSync(join(xdgDefault, "worktrunk"), { recursive: true });
+  writeFileSync(join(xdgDefault, "worktrunk", "config.toml"), "");
+
+  for (
+    const [cwd, cmd] of [
+      [optedOut, `wt merge -C ${top}`],
+      [fix, "bash -l -c 'wt merge'"],
+      [fix, "sh -e -c 'wt step push'"],
+      [fix, "echo $(wt merge)"],
+      [fix, "rtk wt merge"],
+      [fix, "rtk proxy wt merge"],
+      [fix, "env wt merge"],
+      [fix, "timeout 10 wt merge"],
+    ] as const
+  ) {
+    refused(decide(cmd, cwd, { who: session() }));
+  }
+
+  // sh -c preserves real wt steer identically across Claude Code and Antigravity, with and without session ID
+  withEnv(
+    {
+      PATH: `${stub.binDir}:${origPath}`,
+      XDG_CONFIG_HOME: xdgDefault,
+      WORKTRUNK_CONFIG_PATH: undefined,
+      WORKTRUNK_WORKTREE_PATH: undefined,
+    },
+    () => {
+      for (
+        const [cwd, cmd, expectedWord] of [
+          [fix, "sh -c 'wt merge'", "wt merge"],
+          [
+            top,
+            "sh -c 'wt switch --create feat'",
+            "git worktree add -b feat .worktrees/feat",
+          ],
+        ] as const
+      ) {
+        for (const sid of ["s-e12", undefined] as const) {
+          const claudeOut = runHook("main-checkout.ts", {
+            ...(sid ? { session_id: sid } : {}),
+            cwd,
+            hook_event_name: "PreToolUse",
+            tool_name: "Bash",
+            tool_input: { command: cmd },
+          });
+          const ch = claudeOut?.hookSpecificOutput as
+            | Record<string, unknown>
+            | undefined;
+          assert.equal(
+            ch?.permissionDecision,
+            "deny",
+            JSON.stringify(claudeOut),
+          );
+          const claudeReason = String(ch?.permissionDecisionReason ?? "");
+
+          const agyOut = runHook(
+            "antigravity.ts",
+            {
+              ...(sid ? { conversationId: sid } : {}),
+              cwd,
+              hookEventName: "PreToolUse",
+              toolCall: { name: "run_command", args: { CommandLine: cmd } },
+            },
+            "PreToolUse",
+          );
+          assert.equal(agyOut?.decision, "deny", JSON.stringify(agyOut));
+          const agyReason = String(agyOut?.reason ?? "");
+
+          assert.equal(claudeReason, agyReason);
+          assert.ok(claudeReason.includes(expectedWord), claudeReason);
+          assert.ok(
+            !claudeReason.includes("Run the git command on its own"),
+            claudeReason,
+          );
+        }
+      }
+    },
+  );
+});
