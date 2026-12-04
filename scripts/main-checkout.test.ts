@@ -827,3 +827,33 @@ test("Slice 6: another session's rewrite is not this session's worktree", () => 
   assert.equal(refused?.permissionDecision, "deny");
   assert.doesNotMatch(refused?.permissionDecisionReason ?? "", /git -C/);
 });
+
+test("Slice 1: mkdir+cd tracking passes created paths and -p ancestors, and leaves dir unchanged across || or uncreated dirs", () => {
+  const dir = repo();
+  const base = join(scratch, `mkdir-cd-${Date.now()}`);
+  const sub = join(base, "sim", "sub");
+  const parent = join(base, "sim");
+  assert.deepEqual(
+    hookOn(dir, `mkdir -p ${sub} && cd ${sub} && echo x > f`, "Bash", "s1-mk"),
+    {},
+  );
+  assert.deepEqual(
+    hookOn(dir, `mkdir -p ${sub} && cd ${parent} && echo x > f`, "Bash", "s1-mk"),
+    {},
+  );
+  assert.equal(
+    hookOn(dir, `mkdir ${parent} || cd ${parent} && echo x > f`, "Bash", "s1-mk")
+      .hookSpecificOutput?.permissionDecision,
+    "deny",
+  );
+  assert.equal(
+    hookOn(dir, `cd ${base}/missing && echo x > f`, "Bash", "s1-mk")
+      .hookSpecificOutput?.permissionDecision,
+    "deny",
+  );
+  assert.equal(
+    hookOn(dir, `mkdir ${base}/missing/sub && cd ${base}/missing/sub && echo x > f`, "Bash", "s1-mk")
+      .hookSpecificOutput?.permissionDecision,
+    "deny",
+  );
+});
