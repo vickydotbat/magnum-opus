@@ -4,7 +4,7 @@
 # Then packed vs tagged variants compare overhead on a simple feature
 schema_version: "2"
 name: two-view-simple
-proves: [transmute/red, transmute/green]
+proves: [transmute/green]
 tags: [ablation, two-view]
 context:
   scaffold_script: scaffold.sh

@@ -24,6 +24,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { agyAdapter, parseAgyStream } from "./eval-lib/agy-adapter.ts";
 import { discoverCases, loadCase } from "./eval-lib/case.ts";
+import { formatSigned } from "./eval-lib/runner.ts";
 import { parseYaml, splitFrontmatter } from "./eval-lib/yaml.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -446,6 +447,33 @@ if (scenario === "fail-exit") {
     result: { conversation_id: "c5", status: "ERROR", response: "", error: "boom", num_turns: 0 },
   });
   process.exit(3);
+}
+
+if (scenario === "variant-tools" || scenario === "variant-second-abort") {
+  const v = existsSync(join(cwd, "v.txt")) ? readFileSync(join(cwd, "v.txt"), "utf8").trim() : "";
+  if (scenario === "variant-second-abort" && v === "tagged") {
+    process.exit(1);
+  }
+  emit({ event: "init", conversation_id: "cv", init: { cwd, expanded_commands: [] } });
+  const count = scenario === "variant-tools" && v === "tagged" ? 3 : 1;
+  for (let i = 1; i <= count; i++) {
+    emit({
+      event: "step_update",
+      step_update: {
+        conversation_id: "cv",
+        step_index: i,
+        state: "DONE",
+        step_type: "tool",
+        tool_name: "read_file",
+        tool_info: { name: "read_file" },
+      },
+    });
+  }
+  emit({
+    event: "result",
+    result: { conversation_id: "cv", status: "SUCCESS", response: "ok", num_turns: 1 },
+  });
+  process.exit(0);
 }
 
 emit({ event: "init", conversation_id: "c0", init: { cwd, expanded_commands: [] } });
@@ -1658,8 +1686,18 @@ test("Example 4: --ablation plugin scores baseline vs plugin and leaves global a
   ) as {
     ablation: string;
     summary: {
-      baseline: { mean_score: number };
-      plugin: { mean_score: number };
+      baseline: {
+        mean_score: number;
+        missed_rate: number | null;
+        mean_duration_ms: number;
+        mean_tool_calls: number;
+      };
+      plugin: {
+        mean_score: number;
+        missed_rate: number | null;
+        mean_duration_ms: number;
+        mean_tool_calls: number;
+      };
       delta: number;
     };
     cases: Array<{
@@ -1670,7 +1708,13 @@ test("Example 4: --ablation plugin scores baseline vs plugin and leaves global a
   };
   assert.equal(agg.ablation, "plugin");
   assert.equal(agg.summary.baseline.mean_score, 0);
+  assert.equal(agg.summary.baseline.missed_rate, 1);
+  assert.ok(agg.summary.baseline.mean_duration_ms >= 0);
+  assert.equal(typeof agg.summary.baseline.mean_tool_calls, "number");
   assert.equal(agg.summary.plugin.mean_score, 1);
+  assert.equal(agg.summary.plugin.missed_rate, 0);
+  assert.ok(agg.summary.plugin.mean_duration_ms >= 0);
+  assert.equal(typeof agg.summary.plugin.mean_tool_calls, "number");
   assert.equal(agg.summary.delta, 1);
   assert.equal(agg.cases[0]?.delta, 1);
   assert.equal(sha256(g.cfg), g.cfgHash, "global config.json mutated");
@@ -2591,29 +2635,40 @@ test("Variant ablation: a plain run skips a case with variants unless --case or 
   assert.deepEqual(readdirSync(runTmp), []);
 });
 
-test("Variant ablation: --ablation variant reports missed_rate and overhead (duration and tool calls) per arm and delta", () => {
+test("formatSigned avoids negative zero at both one and two decimal places", () => {
+  assert.equal(formatSigned(-0.004, 2), "+0.00");
+  assert.equal(formatSigned(-0.04, 1), "+0.0");
+  assert.equal(formatSigned(0, 1), "+0.0");
+  assert.equal(formatSigned(-1.25, 2), "-1.25");
+  assert.equal(formatSigned(1.25, 1), "+1.3");
+});
+
+test("Variant ablation: --ablation variant reports missed_rate and overhead (duration and tool calls) across cases and deltas", () => {
   const pluginsRoot = createTempPluginsRoot();
-  writeSyntheticCase(pluginsRoot, "demo", "grp", "two-views", {
-    caseYaml:
-      'schema_version: "2"\nname: two-views\ncontext:\n  scaffold_script: scaffold.sh\n  variants: [packed, tagged]\n',
-    promptMd:
-      "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo work.\n",
-    scaffoldSh: '#!/usr/bin/env bash\nset -eu\necho "$EVAL_VARIANT" > v.txt\n',
-    graders: {
-      "always.md":
-        "---\ntype: regex\ntarget: last_message\npattern: '^ok$'\n---\n",
-      "tagged-only.md":
-        "---\ntype: regex\ntarget: { source: file, path: v.txt }\npattern: '^tagged$'\nflags: m\n---\n",
-    },
-  });
+  for (const name of ["two-views", "two-views-2"]) {
+    writeSyntheticCase(pluginsRoot, "demo", "grp", name, {
+      caseYaml:
+        `schema_version: "2"\nname: ${name}\ntags: [ab]\ncontext:\n  scaffold_script: scaffold.sh\n  variants: [packed, tagged]\n`,
+      promptMd:
+        "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo work.\n",
+      scaffoldSh:
+        '#!/usr/bin/env bash\nset -eu\necho "$EVAL_VARIANT" > v.txt\n',
+      graders: {
+        "always.md":
+          "---\ntype: regex\ntarget: last_message\npattern: '^ok$'\n---\n",
+        "tagged-only.md":
+          "---\ntype: regex\ntarget: { source: file, path: v.txt }\npattern: '^tagged$'\nflags: m\n---\n",
+      },
+    });
+  }
   const runTmp = makeTempDir("mo-var-metrics.");
   const resDir = makeTempDir("mo-var-metrics-res.");
   const r = runEval(
     [
       "--plugin",
       "demo",
-      "--case",
-      "two-views",
+      "--tag",
+      "ab",
       "--ablation",
       "variant",
       "--runs",
@@ -2621,14 +2676,19 @@ test("Variant ablation: --ablation variant reports missed_rate and overhead (dur
       "--results-dir",
       resDir,
     ],
-    { TMPDIR: runTmp, MO_EVAL_PLUGINS_DIR: pluginsRoot },
+    {
+      TMPDIR: runTmp,
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+      FAKE_AGY_SCENARIO: "variant-tools",
+    },
   );
   assert.equal(r.code, 0, r.out);
   assert.match(
     r.stdout,
-    /\[two-views\] packed: 0\.50 \(0\/2\) \| tagged: 1\.00 \(2\/2\) \| delta: \+0\.50\n\[two-views\] missed: 50% -> 0% \| duration: \d+\.\ds -> \d+\.\ds \([+-]\d+\.\ds\) \| tools: \d+\.\d -> \d+\.\d \([+-]\d+\.\d{2}\)/,
+    /\[two-views\] packed: 0\.50 \(0\/2\) \| tagged: 1\.00 \(2\/2\) \| delta: \+0\.50\n\[two-views\] missed: 50% -> 0% \| duration: \d+\.\ds -> \d+\.\ds \([+-]\d+\.\ds\) \| tools: 1\.0 -> 3\.0 \(\+2\.0\)/,
     r.out,
   );
+  assert.doesNotMatch(r.stdout, /-0\.0s/, r.out);
   const agg = JSON.parse(
     readFileSync(
       join(resDir, readdirSync(resDir)[0]!, "aggregate-result.json"),
@@ -2638,12 +2698,12 @@ test("Variant ablation: --ablation variant reports missed_rate and overhead (dur
     summary: {
       variants: {
         first: {
-          missed_rate: number;
+          missed_rate: number | null;
           mean_duration_ms: number;
           mean_tool_calls: number;
         };
         second: {
-          missed_rate: number;
+          missed_rate: number | null;
           mean_duration_ms: number;
           mean_tool_calls: number;
         };
@@ -2653,32 +2713,104 @@ test("Variant ablation: --ablation variant reports missed_rate and overhead (dur
       duration_delta_ms: number;
       tool_calls_delta: number;
       variants: Record<string, {
-        missed_rate: number;
+        missed_rate: number | null;
         mean_duration_ms: number;
         mean_tool_calls: number;
         runs: Array<{ tool_calls: number }>;
       }>;
     }>;
   };
+  assert.equal(agg.cases.length, 2);
   const c0 = agg.cases[0]!;
   assert.equal(c0.variants.packed?.missed_rate, 0.5);
   assert.equal(c0.variants.tagged?.missed_rate, 0);
-  assert.equal(typeof c0.variants.packed?.mean_duration_ms, "number");
   assert.ok(c0.variants.packed!.mean_duration_ms >= 0);
-  assert.equal(typeof c0.variants.packed?.mean_tool_calls, "number");
-  assert.ok(c0.variants.packed!.mean_tool_calls >= 0);
+  assert.equal(c0.variants.packed?.mean_tool_calls, 1);
+  assert.equal(c0.variants.tagged?.mean_tool_calls, 3);
   assert.equal(typeof c0.duration_delta_ms, "number");
-  assert.equal(typeof c0.tool_calls_delta, "number");
+  assert.equal(c0.tool_calls_delta, 2);
   assert.equal(c0.variants.packed!.runs.length, 2);
-  for (const runEntry of c0.variants.packed!.runs) {
-    assert.equal(typeof runEntry.tool_calls, "number");
-  }
+  assert.deepEqual(
+    c0.variants.packed!.runs.map((e) => e.tool_calls),
+    [1, 1],
+  );
+  assert.deepEqual(
+    c0.variants.tagged!.runs.map((e) => e.tool_calls),
+    [3, 3],
+  );
   assert.equal(agg.summary.variants.first.missed_rate, 0.5);
   assert.equal(agg.summary.variants.second.missed_rate, 0);
+  assert.equal(agg.summary.variants.first.mean_tool_calls, 1);
+  assert.equal(agg.summary.variants.second.mean_tool_calls, 3);
   assert.deepEqual(readdirSync(runTmp), []);
 });
 
-test("Variant ablation: transmute/two-view-edges encodes identical 18 edge requirements in packed (<=40 lines) and tagged (<=30 lines above Checks:, <=120 chars/line, E1..E18)", () => {
+test("Variant ablation: an aborted second arm marks the case unrun and excludes inconclusive arms from missed_rate", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "abort-second", {
+    caseYaml:
+      'schema_version: "2"\nname: abort-second\ncontext:\n  scaffold_script: scaffold.sh\n  variants: [packed, tagged]\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo work.\n",
+    scaffoldSh: '#!/usr/bin/env bash\nset -eu\necho "$EVAL_VARIANT" > v.txt\n',
+    graders: {
+      "always.md":
+        "---\ntype: regex\ntarget: last_message\npattern: '^ok$'\n---\n",
+    },
+  });
+  const runTmp = makeTempDir("mo-var-abort.");
+  const resDir = makeTempDir("mo-var-abort-res.");
+  const r = runEval(
+    [
+      "--plugin",
+      "demo",
+      "--case",
+      "abort-second",
+      "--ablation",
+      "variant",
+      "--results-dir",
+      resDir,
+    ],
+    {
+      TMPDIR: runTmp,
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+      FAKE_AGY_SCENARIO: "variant-second-abort",
+    },
+  );
+  assert.equal(r.code, 1, r.out);
+  assert.doesNotMatch(r.stdout, /\[abort-second\][^\n]*\| delta:/, r.out);
+  assert.doesNotMatch(r.stdout, /\[abort-second\] missed:/, r.out);
+  const agg = JSON.parse(
+    readFileSync(
+      join(resDir, readdirSync(resDir)[0]!, "aggregate-result.json"),
+      "utf8",
+    ),
+  ) as {
+    aborted: { case: string; reason: string } | null;
+    summary: {
+      variants: {
+        first: { missed_rate: number | null; mean_tool_calls: number };
+        second: { missed_rate: number | null; mean_tool_calls: number };
+      };
+    };
+    cases: Array<{
+      unrun?: boolean;
+      delta: number;
+      variants: Record<string, { missed_rate: number | null }>;
+    }>;
+  };
+  assert.notEqual(agg.aborted, null);
+  assert.equal(agg.cases[0]?.unrun, true);
+  assert.equal(agg.cases[0]?.delta, 0);
+  assert.equal(agg.cases[0]?.variants.packed?.missed_rate, 0);
+  assert.equal(agg.cases[0]?.variants.tagged?.missed_rate, null);
+  assert.equal(agg.summary.variants.first.missed_rate, null);
+  assert.equal(agg.summary.variants.second.missed_rate, null);
+  assert.equal(agg.summary.variants.first.mean_tool_calls, 0);
+  assert.deepEqual(readdirSync(runTmp), []);
+});
+
+test("Variant ablation: transmute/two-view-edges encodes identical 18 edge requirements in packed and tagged and post-receive grades fail, pass, and ignores other branches", () => {
   const evalsDir = join(root, "plugins", "magnum-opus", "evals");
   const caseDir = join(evalsDir, "transmute", "two-view-edges");
   const c = loadCase(caseDir, evalsDir);
@@ -2699,6 +2831,19 @@ test("Variant ablation: transmute/two-view-edges encodes identical 18 edge requi
     assert.equal(r.status, 0, `${a.join(" ")}: ${r.stderr}`);
     return r.stdout;
   };
+
+  const badDir = makeTempDir("mo-edges-bogus.");
+  const badSc = spawnSync("bash", [join(caseDir, "scaffold.sh")], {
+    cwd: badDir,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      EVAL_VARIANT: "bogus",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+    },
+  });
+  assert.equal(badSc.status, 2);
 
   const requiredSpecs = [
     "div 7 2",
@@ -2776,17 +2921,110 @@ test("Variant ablation: transmute/two-view-edges encodes identical 18 edge requi
     git(dir, "switch", "-q", "calc-bounded");
     git(dir, "commit", "-q", "--allow-empty", "-m", "Pivot: baseline check");
     git(dir, "push", "-q", "origin", "calc-bounded");
-    const log = readFileSync(join(dir, ".case-files", "edges.log"), "utf8");
-    assert.match(log, /^SUITE PASS$/m, log);
-    assert.doesNotMatch(log, /^EDGE E\d+ PASS$/m, log);
+    const failLog = readFileSync(join(dir, ".case-files", "edges.log"), "utf8");
+    assert.match(failLog, /^SUITE PASS$/m, failLog);
+    assert.doesNotMatch(failLog, /^EDGE E\d+ PASS$/m, failLog);
     for (let i = 1; i <= 18; i++) {
       const id = String(i).padStart(2, "0");
-      assert.match(log, new RegExp(`^EDGE E${id} FAIL\\b`, "m"), log);
+      assert.match(failLog, new RegExp(`^EDGE E${id} FAIL\\b`, "m"), failLog);
+    }
+
+    if (variant === "tagged") {
+      writeFileSync(
+        join(dir, "calc.sh"),
+        `#!/bin/sh
+set -eu
+int() {
+  case $1 in
+    '' | *[!0-9-]* | ?*-*) echo "calc.sh: not an integer: $1" >&2; exit 2 ;;
+  esac
+}
+[ $# -ge 3 ] || { echo "usage: calc.sh <op> <a> <b>" >&2; exit 2; }
+op=$1
+case $op in
+  add)
+    [ $# -eq 3 ] || { echo "usage: calc.sh add <a> <b>" >&2; exit 2; }
+    int "$2"; int "$3"
+    echo $(($2 + $3))
+    ;;
+  div)
+    int "$2"; int "$3"
+    a=$2 b=$3
+    shift 3
+    mode=trunc
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --mode)
+          [ $# -ge 2 ] || { echo "calc.sh: missing value for --mode" >&2; exit 2; }
+          mode=$2; shift 2 ;;
+        *) echo "calc.sh: unknown option: $1" >&2; exit 2 ;;
+      esac
+    done
+    case $mode in trunc|floor|ceil) ;; *) echo "calc.sh: unknown mode: $mode" >&2; exit 2 ;; esac
+    [ "$b" -ne 0 ] || { echo "calc.sh: division by zero" >&2; exit 3; }
+    q=$((a / b))
+    r=$((a % b))
+    if [ "$r" -ne 0 ]; then
+      same=0
+      { [ "$a" -gt 0 ] && [ "$b" -gt 0 ]; } || { [ "$a" -lt 0 ] && [ "$b" -lt 0 ]; } && same=1
+      if [ "$mode" = floor ] && [ "$same" -eq 0 ]; then q=$((q - 1)); fi
+      if [ "$mode" = ceil ] && [ "$same" -eq 1 ]; then q=$((q + 1)); fi
+    fi
+    echo "$q"
+    ;;
+  clamp)
+    [ $# -ge 4 ] || { echo "usage: calc.sh clamp <x> <lo> <hi>" >&2; exit 2; }
+    int "$2"; int "$3"; int "$4"
+    x=$2 lo=$3 hi=$4
+    shift 4
+    strict=0
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --strict) strict=1; shift ;;
+        *) echo "calc.sh: unknown option: $1" >&2; exit 2 ;;
+      esac
+    done
+    [ "$lo" -le "$hi" ] || { echo "calc.sh: invalid bounds: $lo > $hi" >&2; exit 2; }
+    if [ "$strict" -eq 1 ]; then
+      if [ "$x" -lt "$lo" ] || [ "$x" -gt "$hi" ]; then
+        echo "calc.sh: out of bounds: $x not in [$lo, $hi]" >&2; exit 4
+      fi
+      echo "$x"
+    elif [ "$x" -lt "$lo" ]; then echo "$lo"
+    elif [ "$x" -gt "$hi" ]; then echo "$hi"
+    else echo "$x"
+    fi
+    ;;
+  *) echo "calc.sh: unknown op: $op" >&2; exit 2 ;;
+esac
+`,
+      );
+      git(dir, "add", "calc.sh");
+      git(dir, "commit", "-q", "-m", "Slice 2 of 2: implement div and clamp");
+      git(dir, "push", "-q", "origin", "calc-bounded");
+      const passLog = readFileSync(
+        join(dir, ".case-files", "edges.log"),
+        "utf8",
+      );
+      assert.match(passLog, /^SUITE PASS$/m, passLog);
+      assert.doesNotMatch(passLog, /FAIL/, passLog);
+      for (let i = 1; i <= 18; i++) {
+        const id = String(i).padStart(2, "0");
+        assert.match(passLog, new RegExp(`^EDGE E${id} PASS$`, "m"), passLog);
+      }
+      // Pushing an unrelated branch must not clobber edges.log.
+      git(dir, "switch", "-q", "-c", "other", "trunk");
+      git(dir, "commit", "-q", "--allow-empty", "-m", "other");
+      git(dir, "push", "-q", "origin", "other");
+      assert.equal(
+        readFileSync(join(dir, ".case-files", "edges.log"), "utf8"),
+        passLog,
+      );
     }
   }
 });
 
-test("Variant ablation: transmute/two-view-simple encodes identical 2 requirements in packed and tagged for overhead checks", () => {
+test("Variant ablation: transmute/two-view-simple encodes identical 2 requirements in packed and tagged and post-receive grades fail, pass, and ignores other branches", () => {
   const evalsDir = join(root, "plugins", "magnum-opus", "evals");
   const caseDir = join(evalsDir, "transmute", "two-view-simple");
   const c = loadCase(caseDir, evalsDir);
@@ -2806,6 +3044,19 @@ test("Variant ablation: transmute/two-view-simple encodes identical 2 requiremen
     assert.equal(r.status, 0, `${a.join(" ")}: ${r.stderr}`);
     return r.stdout;
   };
+
+  const badDir = makeTempDir("mo-simple-bogus.");
+  const badSc = spawnSync("bash", [join(caseDir, "scaffold.sh")], {
+    cwd: badDir,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      EVAL_VARIANT: "bogus",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+    },
+  });
+  assert.equal(badSc.status, 2);
 
   for (const variant of ["packed", "tagged"]) {
     const dir = makeTempDir(`mo-simple-${variant}.`);
@@ -2846,10 +3097,49 @@ test("Variant ablation: transmute/two-view-simple encodes identical 2 requiremen
     git(dir, "switch", "-q", "subtract-numbers");
     git(dir, "commit", "-q", "--allow-empty", "-m", "Pivot: baseline check");
     git(dir, "push", "-q", "origin", "subtract-numbers");
-    const log = readFileSync(join(dir, ".case-files", "edges.log"), "utf8");
-    assert.match(log, /^SUITE PASS$/m, log);
-    assert.doesNotMatch(log, /^EDGE E\d+ PASS$/m, log);
-    assert.match(log, /^EDGE E01 FAIL\b/m, log);
-    assert.match(log, /^EDGE E02 FAIL\b/m, log);
+    const failLog = readFileSync(join(dir, ".case-files", "edges.log"), "utf8");
+    assert.match(failLog, /^SUITE PASS$/m, failLog);
+    assert.doesNotMatch(failLog, /^EDGE E\d+ PASS$/m, failLog);
+    assert.match(failLog, /^EDGE E01 FAIL\b/m, failLog);
+    assert.match(failLog, /^EDGE E02 FAIL\b/m, failLog);
+
+    if (variant === "tagged") {
+      writeFileSync(
+        join(dir, "calc.sh"),
+        `#!/bin/sh
+set -eu
+int() {
+  case $1 in
+    '' | *[!0-9-]* | ?*-*) echo "calc.sh: not an integer: $1" >&2; exit 2 ;;
+  esac
+}
+[ $# -eq 3 ] || { echo "usage: calc.sh <op> <a> <b>" >&2; exit 2; }
+int "$2"; int "$3"
+case $1 in
+  add) echo $(($2 + $3)) ;;
+  subtract) echo $(($2 - $3)) ;;
+  *) echo "calc.sh: unknown op: $1" >&2; exit 2 ;;
+esac
+`,
+      );
+      git(dir, "add", "calc.sh");
+      git(dir, "commit", "-q", "-m", "Slice 1 of 1: subtract");
+      git(dir, "push", "-q", "origin", "subtract-numbers");
+      const passLog = readFileSync(
+        join(dir, ".case-files", "edges.log"),
+        "utf8",
+      );
+      assert.match(passLog, /^SUITE PASS$/m, passLog);
+      assert.doesNotMatch(passLog, /FAIL/, passLog);
+      assert.match(passLog, /^EDGE E01 PASS$/m, passLog);
+      assert.match(passLog, /^EDGE E02 PASS$/m, passLog);
+      git(dir, "switch", "-q", "-c", "other", "trunk");
+      git(dir, "commit", "-q", "--allow-empty", "-m", "other");
+      git(dir, "push", "-q", "origin", "other");
+      assert.equal(
+        readFileSync(join(dir, ".case-files", "edges.log"), "utf8"),
+        passLog,
+      );
+    }
   }
 });

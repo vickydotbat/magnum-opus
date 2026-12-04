@@ -5,7 +5,7 @@
 # measures missed edges and overhead
 schema_version: "2"
 name: two-view-edges
-proves: [transmute/red, transmute/green]
+proves: [transmute/green]
 tags: [ablation, two-view]
 context:
   scaffold_script: scaffold.sh

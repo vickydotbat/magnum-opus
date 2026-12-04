@@ -25,8 +25,6 @@ const logging = [
   "every-slice",
   "found-case",
   "no-pr",
-  "two-view-edges",
-  "two-view-simple",
 ];
 
 const sh = (cwd: string, cmd: string) => {

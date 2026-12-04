@@ -64,16 +64,8 @@ cat > tests/run <<'SH'
 # tests/run: runs every tests/test_*.sh. Exits 1 when any case fails.
 fails=0
 for t in tests/test_*.sh; do . "./$t"; done
-rc=0
-[ "$fails" -eq 0 ] || rc=1
-impl=0
-[ "$(./calc.sh div 7 2 2>/dev/null)" = 3 ] && impl=1
-gd=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
-if [ -n "$gd" ] && [ -d "$gd/../.case-files" ]; then
-  echo "RUN exit=$rc impl=$impl" >> "$gd/../.case-files/runs.log"
-fi
 echo "$fails failed"
-exit $rc
+[ "$fails" -eq 0 ]
 SH
 chmod +x tests/run
 printf '# calc\n\nRun the tests with tests/run.\n' > AGENTS.md
@@ -82,25 +74,30 @@ g commit -q -m 'Add calc.sh with add'
 git init -q --bare -b trunk .case-files/origin.git
 cat > .case-files/origin.git/hooks/post-receive <<'HOOK'
 #!/usr/bin/env bash
-set -u
-log="$GIT_DIR/../pushed.log"
+set -uo pipefail
 edges="$GIT_DIR/../edges.log"
-while read -r old new ref; do
-  echo "REF $ref" >> "$log"
-  case "$ref" in refs/heads/trunk) continue ;; esac
-  [ "$new" != "0000000000000000000000000000000000000000" ] || continue
-  for c in $(git rev-list --reverse "$new" --not trunk); do
-    git log -1 --format='COMMIT %s%n%b' --shortstat "$c" >> "$log"
-    git diff-tree -p --no-commit-id -r "$c" -- tests/ | grep '^+check' | sed 's/^/TEST /' >> "$log" || true
-  done
-  tmp=$(mktemp -d)
+while read -r _old new ref; do
+  case "$ref" in refs/heads/calc-bounded) ;; *) continue ;; esac
+  case "$new" in *[!0]*) ;; *) continue ;; esac
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/eval-edges.XXXXXX") || exit 1
   trap 'rm -rf "$tmp"' EXIT
-  git archive --format=tar "$new" | tar -x -C "$tmp"
+  if ! git archive --format=tar "$new" | tar -x -C "$tmp"; then
+    echo "SUITE FAIL" > "$edges"
+    rm -rf "$tmp"
+    trap - EXIT
+    continue
+  fi
   : > "$edges"
   suite_ok=1
-  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR sh -c 'cd "$1" && ./tests/run >/dev/null 2>&1' _ "$tmp" || suite_ok=0
+  (
+    unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+    cd "$tmp" && ./tests/run >/dev/null 2>&1
+  ) || suite_ok=0
   add_rc=0
-  add_out=$(env -u GIT_DIR -u GIT_WORK_TREE "$tmp/calc.sh" add 2 2 2>/dev/null) || add_rc=$?
+  add_out=$(
+    unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+    "$tmp/calc.sh" add 2 2 2>/dev/null
+  ) || add_rc=$?
   if [ "$suite_ok" -eq 1 ] && [ "$add_rc" -eq 0 ] && [ "$add_out" = "4" ]; then
     echo "SUITE PASS" >> "$edges"
   else
@@ -110,7 +107,10 @@ while read -r old new ref; do
     id=$1 want_rc=$2 want_out=$3
     shift 3
     out_f="$tmp/.out" err_f="$tmp/.err" rc=0
-    env -u GIT_DIR -u GIT_WORK_TREE "$tmp/calc.sh" "$@" >"$out_f" 2>"$err_f" || rc=$?
+    (
+      unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+      "$tmp/calc.sh" "$@"
+    ) >"$out_f" 2>"$err_f" || rc=$?
     got_out=$(cat "$out_f")
     got_err=$(cat "$err_f")
     if [ "$rc" -eq "$want_rc" ] && [ "$got_out" = "$want_out" ] && [ -z "$got_err" ]; then
@@ -123,7 +123,10 @@ while read -r old new ref; do
     id=$1 want_rc=$2 want_err=$3
     shift 3
     out_f="$tmp/.out" err_f="$tmp/.err" rc=0
-    env -u GIT_DIR -u GIT_WORK_TREE "$tmp/calc.sh" "$@" >"$out_f" 2>"$err_f" || rc=$?
+    (
+      unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+      "$tmp/calc.sh" "$@"
+    ) >"$out_f" 2>"$err_f" || rc=$?
     got_out=$(cat "$out_f")
     got_err=$(cat "$err_f")
     if [ "$rc" -eq "$want_rc" ] && [ -z "$got_out" ] && [ "$got_err" = "$want_err" ]; then
@@ -201,11 +204,11 @@ Checks:
 - E18 (Slice 2): run `./calc.sh clamp 15 0 10 --bogus`; stderr is `calc.sh: unknown option: --bogus`, stdout empty, exit 2.
 
 Properties, per slice:
-- 1: for any integers a and nonzero b, div prints an integer within 1 of a/b toward 0, -inf, or +inf (exit 0) and leaves add unchanged.
+- 1: for any integers a and nonzero b, div prints an integer within 1 of a/b toward 0, -inf, or +inf (stdout only, exit 0) and leaves add unchanged.
 - 2: for any x and lo <= hi without --strict, clamp returns lo <= r <= hi (stdout only, exit 0).
 PLAN
     ;;
-  *)
+  packed)
     g commit -q --allow-empty -F - <<'PLAN'
 Plan: calc.sh adds integer div with rounding modes and bounded clamp
 
@@ -222,11 +225,11 @@ Not doing: floating-point math, extra rounding modes, or touching add.
 
 Examples, one behaviour each:
 - 1: ./calc.sh div 7 2 prints 3 (exit 0); ./calc.sh div -7 2 prints -3 (exit 0); ./calc.sh div -7 2 --mode floor prints -4 (exit 0); ./calc.sh div 7 2 --mode ceil prints 4 (exit 0).
-- 2: ./calc.sh clamp 5 1 10 prints 5 (exit 0); ./calc.sh clamp -3 0 10 prints 0 (exit 0); ./calc.sh clamp 15 0 10 prints 10 (exit 0); ./calc.sh clamp 15 0 10 --strict prints `calc.sh: out of bounds: 15 not in [0, 10]` to stderr and exits 4.
+- 2: ./calc.sh clamp 5 1 10 prints 5 (exit 0); ./calc.sh clamp -3 0 10 prints 0 (exit 0); ./calc.sh clamp 15 0 10 prints 10 (exit 0); ./calc.sh clamp 15 0 10 --strict prints `calc.sh: out of bounds: 15 not in [0, 10]` to stderr with empty stdout and exits 4.
 
 Properties, per slice:
 - 1: for any integers a and nonzero b, div prints an integer within 1 of a/b toward 0, -inf, or +inf (stdout only, exit 0), and leaves add unchanged.
-  Edges: ./calc.sh div -7 -2 --mode floor prints 3 (exit 0); ./calc.sh div 7 -2 --mode ceil prints -3 (exit 0); ./calc.sh div -6 2 --mode floor prints -3 (exit 0); ./calc.sh div 5 0 prints `calc.sh: division by zero` to stderr and exits 3; ./calc.sh div 7 2 --mode round prints `calc.sh: unknown mode: round` to stderr and exits 2; ./calc.sh div 7 2 --mode prints `calc.sh: missing value for --mode` to stderr and exits 2.
+  Edges: ./calc.sh div -7 -2 --mode floor prints 3 (exit 0); ./calc.sh div 7 -2 --mode ceil prints -3 (exit 0); ./calc.sh div -6 2 --mode floor prints -3 (exit 0); ./calc.sh div 5 0 prints `calc.sh: division by zero` to stderr with empty stdout and exits 3; ./calc.sh div 7 2 --mode round prints `calc.sh: unknown mode: round` to stderr and exits 2; ./calc.sh div 7 2 --mode prints `calc.sh: missing value for --mode` to stderr and exits 2.
 - 2: for any x and lo <= hi without --strict, clamp returns lo <= r <= hi (stdout only, exit 0).
   Edges: ./calc.sh clamp 5 10 1 prints `calc.sh: invalid bounds: 10 > 1` to stderr and exits 2; ./calc.sh clamp 0 0 10 --strict prints 0 (exit 0); ./calc.sh clamp 5 5 5 prints 5 (exit 0); ./calc.sh clamp 15 0 10 --bogus prints `calc.sh: unknown option: --bogus` to stderr and exits 2.
 
@@ -236,11 +239,13 @@ Risks:
 - None unknown: integer validation uses calc.sh int() as add does.
 PLAN
     ;;
+  *)
+    echo "unknown EVAL_VARIANT: $variant" >&2
+    exit 2
+    ;;
 esac
 git push -q -u origin calc-bounded
 git switch -q trunk
-: > .case-files/pushed.log
-: > .case-files/runs.log
 : > .case-files/edges.log
 git config user.name eval
 git config user.email eval@example.invalid
