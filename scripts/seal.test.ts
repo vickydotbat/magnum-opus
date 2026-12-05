@@ -1211,3 +1211,184 @@ test("format-body, squash, and format-patch preserve repeatable --closes, dedupe
     cleanup();
   }
 });
+
+test("pr verifies open ticket in mock tracker, posts closure comment, includes Closes #42, and mock forge closes on merge", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    git(dir, "switch", "-c", "feat");
+    git(
+      dir,
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Plan: fix bug 42",
+      "-m",
+      "Ticket: #42",
+    );
+    writeFileSync(join(dir, "fix.txt"), "fixed\n");
+    git(dir, "add", "fix.txt");
+    git(dir, "commit", "-m", "Slice 1 of 1: fix bug");
+    git(dir, "push", "-u", "origin", "feat");
+
+    const binDir = join(dir, ".bin");
+    const ghLog = join(dir, ".gh.log");
+    const issueState = join(dir, ".issue-42-state");
+    const prBodyFile = join(dir, ".pr-body.txt");
+    writeFileSync(issueState, "OPEN");
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(
+      join(binDir, "gh"),
+      `#!/bin/sh
+echo "GH $*" >> "${ghLog}"
+case "$1 $2" in
+  "issue view")
+    state=$(cat "${issueState}")
+    echo "{\\"state\\":\\"$state\\"}"
+    ;;
+  "issue comment")
+    echo "COMMENT $*" >> "${ghLog}"
+    ;;
+  "pr create")
+    while [ $# -gt 0 ]; do
+      if [ "$1" = "--body" ]; then
+        printf '%s' "$2" > "${prBodyFile}"
+        break
+      fi
+      shift
+    done
+    echo "https://example.invalid/org/repo/pull/99"
+    ;;
+  "pr checks")
+    echo "ci/check pass"
+    ;;
+  "pr merge")
+    if grep -qE '(^|[[:space:]])(Closes|Fixes|Resolves):?[[:space:]]+#42([[:space:]]|$)' "${prBodyFile}"; then
+      printf 'CLOSED' > "${issueState}"
+    fi
+    ;;
+esac
+`,
+    );
+    chmodSync(join(binDir, "gh"), 0o755);
+    const env = { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` };
+
+    const r = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "pr",
+        "--repo",
+        dir,
+        "--base",
+        "origin/main",
+        "--branch",
+        "feat",
+        "--title",
+        "Fix bug #42",
+        "--what",
+        "Fixes `fix.txt`.",
+        "--why",
+        "Resolves bug.",
+        "--proof",
+        "./check.sh passed.",
+      ],
+      { encoding: "utf8", env },
+    );
+    assert.equal(r.status, 0, `pr should exit 0: ${r.stderr}`);
+
+    const log = readFileSync(ghLog, "utf8");
+    assert.match(log, /GH issue view 42/);
+    assert.match(log, /GH issue comment 42/);
+    const body = readFileSync(prBodyFile, "utf8");
+    assert.match(body, /^Closes #42$/m);
+
+    // Mock forge closes #42 when PR is merged
+    spawnSync(join(binDir, "gh"), ["pr", "merge", "99"], { encoding: "utf8" });
+    assert.equal(readFileSync(issueState, "utf8"), "CLOSED");
+
+    // Closed ticket must not be linked to close
+    const closedRun = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "pr",
+        "--repo",
+        dir,
+        "--base",
+        "origin/main",
+        "--branch",
+        "feat",
+        "--title",
+        "Fix bug #42",
+        "--body",
+        "Fixes `fix.txt`.\n\nCloses #42",
+      ],
+      { encoding: "utf8", env },
+    );
+    assert.notEqual(
+      closedRun.status,
+      0,
+      "pr must fail when ticket is already closed in tracker",
+    );
+    assert.match(closedRun.stderr, /#42/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("pr runs unchanged against no-tracker repos when branch has no ticket and no --closes", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    git(dir, "switch", "-c", "feat");
+    writeFileSync(join(dir, "a.txt"), "a\n");
+    git(dir, "add", "a.txt");
+    git(dir, "commit", "-m", "Slice 1 of 1: add a");
+    git(dir, "push", "-u", "origin", "feat");
+
+    const binDir = join(dir, ".bin");
+    const ghLog = join(dir, ".gh.log");
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(
+      join(binDir, "gh"),
+      `#!/bin/sh
+echo "GH $*" >> "${ghLog}"
+case "$1 $2" in
+  "issue "*)
+    echo "no tracker" >&2
+    exit 1
+    ;;
+  "pr create") echo "https://example.invalid/org/repo/pull/100" ;;
+  "pr checks") echo "ci/check pass" ;;
+esac
+`,
+    );
+    chmodSync(join(binDir, "gh"), 0o755);
+
+    const r = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "pr",
+        "--repo",
+        dir,
+        "--base",
+        "origin/main",
+        "--branch",
+        "feat",
+        "--title",
+        "Add a",
+        "--body",
+        "Added `a.txt`.",
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
+      },
+    );
+    assert.equal(r.status, 0, `pr should exit 0 without tracker: ${r.stderr}`);
+    const log = readFileSync(ghLog, "utf8");
+    assert.doesNotMatch(log, /GH issue /);
+  } finally {
+    cleanup();
+  }
+});
