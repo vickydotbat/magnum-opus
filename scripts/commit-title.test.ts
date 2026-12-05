@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -24,7 +25,9 @@ const plugin = join(root, "plugins", "magnum-opus");
 const runTs = join(plugin, "lib", "run-ts");
 const script = join(plugin, "hooks", "commit-title.ts");
 const dirs: string[] = [];
+const roDirs: string[] = [];
 after(() => {
+  for (const d of roDirs) chmodSync(d, 0o755);
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
 });
 
@@ -343,6 +346,43 @@ test("Slice 3: unused todo and memory files are deleted and commit-title works s
   assert.equal(existsSync(join(plugin, "lib", "memory.ts")), false);
   assert.equal(existsSync(join(root, "scripts", "memory.test.ts")), false);
   const w = repo();
+  const r = install(w);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /on for plan branches/);
+});
+
+test("Example 2: read-only .git/hooks with absent or stale commit-msg exits 0 silently without manual-terminal instruction", () => {
+  const absent = repo();
+  const absentHooks = join(absent, ".git", "hooks");
+  chmodSync(absentHooks, 0o555);
+  roDirs.push(absentHooks);
+  const r1 = install(absent);
+  assert.equal(r1.status, 0, r1.stderr);
+  assert.equal(r1.stdout.trim(), "");
+  assert.equal(r1.stderr.trim(), "");
+
+  const stale = repo();
+  const staleHooks = join(stale, ".git", "hooks");
+  const staleFile = join(staleHooks, "commit-msg");
+  const staleText = "#!/bin/sh\n# magnum-opus commit-title hook\n# stale\n";
+  writeFileSync(staleFile, staleText, { mode: 0o755 });
+  chmodSync(staleHooks, 0o555);
+  roDirs.push(staleHooks);
+  const r2 = install(stale);
+  assert.equal(r2.status, 0, r2.stderr);
+  assert.equal(r2.stdout.trim(), "");
+  assert.equal(r2.stderr.trim(), "");
+  assert.equal(readFileSync(staleFile, "utf8"), staleText);
+});
+
+test("read-only .git/hooks with matching commit-msg never writes and says the check is on", () => {
+  const w = repo();
+  assert.equal(install(w).status, 0);
+  const hooks = join(w, ".git", "hooks");
+  const file = join(hooks, "commit-msg");
+  chmodSync(file, 0o444);
+  chmodSync(hooks, 0o555);
+  roDirs.push(hooks);
   const r = install(w);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /on for plan branches/);
