@@ -8,15 +8,17 @@
 //   lib/run-ts lib/assay.ts baseline [--repo <dir>] [--base <ref>] [--lens]
 //   lib/run-ts lib/assay.ts verify-claims [--repo <dir>] [--claims <file> | --claims-json <json>] [--strict]
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   accessSync,
   constants,
   existsSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   statSync,
 } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
@@ -118,16 +120,40 @@ export type VerifyClaimsResult = {
   rejected: Array<{ claim: unknown; reason: string }>;
 };
 
+const GIT_ENV_OVERRIDES = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_COMMON_DIR",
+  "GIT_PREFIX",
+  "GIT_NAMESPACE",
+  "GIT_QUARANTINE_PATH",
+];
+
 function cleanGitEnv(
   env: Record<string, string | undefined> = process.env,
 ): Record<string, string | undefined> {
+  // Deno's node:child_process merges options.env onto Deno.env unless deleted from process.env.
+  for (const key of GIT_ENV_OVERRIDES) {
+    if (key in process.env) delete process.env[key];
+  }
   const out = { ...env };
-  delete out.GIT_DIR;
-  delete out.GIT_WORK_TREE;
-  delete out.GIT_INDEX_FILE;
-  delete out.GIT_OBJECT_DIRECTORY;
-  delete out.GIT_ALTERNATE_OBJECT_DIRECTORIES;
+  for (const key of GIT_ENV_OVERRIDES) {
+    delete out[key];
+  }
   return out;
+}
+
+function isInsideRepo(repoReal: string, candidatePath: string): boolean {
+  try {
+    const real = realpathSync(candidatePath);
+    const rel = relative(repoReal, real);
+    return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+  } catch {
+    return false;
+  }
 }
 
 function runGit(cwd: string, args: string[]) {
@@ -222,22 +248,28 @@ export function inspectScope(opts: {
     if (!Number.isNaN(del)) deletedLines += del;
   }
   if (dirty) {
-    const wtNumstat = gitStdout(repo, ["diff", "--numstat"]);
-    for (const line of wtNumstat.split("\n").filter(Boolean)) {
-      const parts = line.split("\t");
-      const add = Number.parseInt(parts[0] ?? "0", 10);
-      const del = Number.parseInt(parts[1] ?? "0", 10);
-      if (!Number.isNaN(add)) addedLines += add;
-      if (!Number.isNaN(del)) deletedLines += del;
+    for (
+      const args of [["diff", "--numstat"], ["diff", "--cached", "--numstat"]]
+    ) {
+      const wtNumstat = gitStdout(repo, args);
+      for (const line of wtNumstat.split("\n").filter(Boolean)) {
+        const parts = line.split("\t");
+        const add = Number.parseInt(parts[0] ?? "0", 10);
+        const del = Number.parseInt(parts[1] ?? "0", 10);
+        if (!Number.isNaN(add)) addedLines += add;
+        if (!Number.isNaN(del)) deletedLines += del;
+      }
     }
   }
 
   const totalChangedLines = addedLines + deletedLines;
   const empty = files.length === 0 && !dirty;
 
-  const diffText = refExists(repo, base)
-    ? gitStdout(repo, ["diff", "-U0", diffRange])
-    : "";
+  const diffText = [
+    refExists(repo, base) ? gitStdout(repo, ["diff", "-U0", diffRange]) : "",
+    gitStdout(repo, ["diff", "--cached", "-U0"]),
+    gitStdout(repo, ["diff", "-U0"]),
+  ].filter(Boolean).join("\n");
   const subjects = refExists(repo, base)
     ? gitStdout(repo, ["log", "--format=%s", `${base}..HEAD`])
     : "";
@@ -288,15 +320,18 @@ export function discoverLeads(repoDir: string): LeadsResult {
   const seenStale = new Set<string>();
 
   const addVerified = (command: string, source: string, reason: string) => {
-    if (seenCmd.has(command)) return;
-    seenCmd.add(command);
-    verifiedCommands.push({ command, source, reason });
+    const norm = command.replace(/^\.\//, "");
+    if (seenCmd.has(norm)) return;
+    seenCmd.add(norm);
+    verifiedCommands.push({ command: norm, source, reason });
   };
   const addStale = (lead: string, source: string, reason: string) => {
     if (seenStale.has(lead)) return;
     seenStale.add(lead);
     staleLeads.push({ lead, source, reason });
   };
+
+  const SHELL_META_RE = /[;&|`$<>()\n\\]/;
 
   // 1. Check doc files for script/command leads and verify against disk.
   const docFiles = ["AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "README.md"];
@@ -307,6 +342,7 @@ export function discoverLeads(repoDir: string): LeadsResult {
     const codeRe = /`([^`\n]+)`/g;
     for (const m of text.matchAll(codeRe)) {
       const token = (m[1] ?? "").trim();
+      if (SHELL_META_RE.test(token)) continue;
       const scriptMatch = token.match(
         /^(?:\.\/)?(scripts\/[A-Za-z0-9._-]+)(?:\s|$)/,
       );
@@ -387,6 +423,20 @@ export function discoverLeads(repoDir: string): LeadsResult {
   return { verifiedCommands, staleLeads, commitConvention };
 }
 
+function snapshotDirtyHashes(repo: string): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const rel of statusPaths(repo)) {
+    const full = join(repo, rel);
+    try {
+      const h = createHash("sha256").update(readFileSync(full)).digest("hex");
+      map.set(rel, h);
+    } catch {
+      map.set(rel, "missing");
+    }
+  }
+  return map;
+}
+
 export function runGates(opts: {
   repoDir: string;
   commands: string[];
@@ -398,7 +448,7 @@ export function runGates(opts: {
   let ok = true;
 
   for (const command of opts.commands) {
-    const before = new Set(statusPaths(repo));
+    const before = snapshotDirtyHashes(repo);
     const started = Date.now();
     const r = spawnSync("sh", ["-c", command], {
       cwd: repo,
@@ -407,8 +457,10 @@ export function runGates(opts: {
       env: { ...cleanGitEnv(), CI: "1" },
     });
     const durationMs = Date.now() - started;
-    const after = statusPaths(repo);
-    const mutatedFiles = after.filter((p) => !before.has(p));
+    const after = snapshotDirtyHashes(repo);
+    const mutatedFiles = [...after.entries()]
+      .filter(([p, hash]) => before.get(p) !== hash)
+      .map(([p]) => p);
     const timedOut = r.signal === "SIGTERM" || r.error?.name === "Error";
     const status = r.status ?? 1;
     if (status !== 0 || mutatedFiles.length > 0 || timedOut) {
@@ -431,7 +483,7 @@ export function runGates(opts: {
 const DEF_PATTERNS: RegExp[] = [
   /^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/,
   /^\s*(?:export\s+)?class\s+([A-Za-z_][A-Za-z0-9_]*)\b/,
-  /^\s*(?:export\s+)?(?:const|let)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:async\s*)?\(/,
+  /^\s*(?:export\s+)?(?:const|let)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_][A-Za-z0-9_]*)\s*=>/,
   /^\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/,
   /^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*\(/,
   /^\s*(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*[<(]/,
@@ -448,7 +500,7 @@ const SKIP_DIRS = new Set([
 
 function walkRepoFiles(dir: string, rootDir: string, out: string[]): void {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (SKIP_DIRS.has(entry.name)) continue;
+    if (SKIP_DIRS.has(entry.name) || entry.isSymbolicLink()) continue;
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
       walkRepoFiles(full, rootDir, out);
@@ -482,19 +534,30 @@ export function sliceCallers(opts: {
   base?: string;
 }): { callers: SymbolCallers[] } {
   const repo = resolve(opts.repoDir);
+  const repoReal = realpathSync(repo);
   const base = resolveDefaultBase(repo, opts.base);
   const diff = refExists(repo, base)
     ? gitStdout(repo, ["diff", "-U0", `${base}...HEAD`])
     : "";
+  const stagedDiff = gitStdout(repo, ["diff", "--cached", "-U0"]);
   const wtDiff = gitStdout(repo, ["diff", "-U0"]);
-  const combinedDiff = [diff, wtDiff].filter(Boolean).join("\n");
+  const combinedDiff = [diff, stagedDiff, wtDiff].filter(Boolean).join("\n");
 
-  const symbols = new Map<string, string>();
+  const symbols = new Map<string, { symbol: string; definedIn: string }>();
+  const addSym = (sym: string, file: string) => {
+    const key = `${file}::${sym}`;
+    if (!symbols.has(key)) symbols.set(key, { symbol: sym, definedIn: file });
+  };
   const fileCache = new Map<string, string[]>();
   const getFileLines = (rel: string): string[] => {
     if (fileCache.has(rel)) return fileCache.get(rel)!;
     try {
-      const lines = readFileSync(join(repo, rel), "utf8").split("\n");
+      const full = join(repo, rel);
+      if (!isInsideRepo(repoReal, full)) {
+        fileCache.set(rel, []);
+        return [];
+      }
+      const lines = readFileSync(full, "utf8").split("\n");
       fileCache.set(rel, lines);
       return lines;
     } catch {
@@ -505,8 +568,14 @@ export function sliceCallers(opts: {
 
   let currentFile = "";
   for (const line of combinedDiff.split("\n")) {
-    if (line.startsWith("+++ b/")) {
-      currentFile = line.slice(6).trim();
+    if (line.startsWith("diff --git ")) {
+      currentFile = "";
+      continue;
+    }
+    if (line.startsWith("+++ ")) {
+      currentFile = line === "+++ /dev/null"
+        ? ""
+        : line.replace(/^\+\+\+ b\//, "").trim();
       continue;
     }
     if (!currentFile || TEST_FILE_RE.test(currentFile)) continue;
@@ -516,20 +585,20 @@ export function sliceCallers(opts: {
       const count = Number.parseInt(hunk[2] ?? "1", 10);
       const lines = getFileLines(currentFile);
       const sym = findEnclosingSymbol(lines, Math.max(0, startLine - 1));
-      if (sym && !symbols.has(sym)) symbols.set(sym, currentFile);
+      if (sym) addSym(sym, currentFile);
       for (
         let idx = startLine - 1;
         idx < startLine - 1 + Math.max(1, count);
         idx++
       ) {
         const s = matchDefSymbol(lines[idx] ?? "");
-        if (s && !symbols.has(s)) symbols.set(s, currentFile);
+        if (s) addSym(s, currentFile);
       }
       continue;
     }
     if (line.startsWith("+") && !line.startsWith("+++")) {
       const s = matchDefSymbol(line.slice(1));
-      if (s && !symbols.has(s)) symbols.set(s, currentFile);
+      if (s) addSym(s, currentFile);
     }
   }
 
@@ -544,7 +613,7 @@ export function sliceCallers(opts: {
 
   const MAX_CALLERS_PER_SYMBOL = 15;
   const callers: SymbolCallers[] = [];
-  for (const [symbol, definedIn] of symbols.entries()) {
+  for (const { symbol, definedIn } of symbols.values()) {
     const wordRe = new RegExp(`\\b${symbol}\\b`);
     const hits: CallerHit[] = [];
     for (const file of allFiles) {
@@ -591,11 +660,13 @@ export function auditTests(opts: {
   const diff = refExists(repo, base)
     ? gitStdout(repo, ["diff", "-U0", `${base}...HEAD`])
     : "";
+  const stagedDiff = gitStdout(repo, ["diff", "--cached", "-U0"]);
   const wtDiff = gitStdout(repo, ["diff", "-U0"]);
-  const combined = [diff, wtDiff].filter(Boolean).join("\n");
+  const combined = [diff, stagedDiff, wtDiff].filter(Boolean).join("\n");
 
   const findings: TestAuditFinding[] = [];
   let currentFile = "";
+  let oldFile = "";
   let newLine = 0;
   let removedAssertionsInFile = 0;
   let addedAssertionsInFile = 0;
@@ -620,9 +691,23 @@ export function auditTests(opts: {
   };
 
   for (const line of combined.split("\n")) {
-    if (line.startsWith("+++ b/")) {
+    if (line.startsWith("diff --git ")) {
       flushFile();
-      currentFile = line.slice(6).trim();
+      currentFile = "";
+      oldFile = "";
+      newLine = 0;
+      continue;
+    }
+    if (line.startsWith("--- ")) {
+      oldFile = line === "--- /dev/null"
+        ? ""
+        : line.replace(/^--- a\//, "").trim();
+      continue;
+    }
+    if (line.startsWith("+++ ")) {
+      currentFile = line === "+++ /dev/null"
+        ? oldFile
+        : line.replace(/^\+\+\+ b\//, "").trim();
       newLine = 0;
       continue;
     }
@@ -736,12 +821,17 @@ export function verifyClaims(opts: {
     }
     const target = resolve(repo, c.file);
     const rel = relative(repo, target);
-    if (rel.startsWith("..") || rel === "") {
+    if (rel.startsWith("..") || rel === "" || isAbsolute(rel)) {
       rejected.push({ claim: raw, reason: "file escapes repository" });
       continue;
     }
     if (!existsSync(target) || !statSync(target).isFile()) {
       rejected.push({ claim: raw, reason: `file does not exist: ${c.file}` });
+      continue;
+    }
+    const repoReal = realpathSync(repo);
+    if (!isInsideRepo(repoReal, target)) {
+      rejected.push({ claim: raw, reason: "file escapes repository" });
       continue;
     }
     const lines = readFileSync(target, "utf8").split("\n");
@@ -804,7 +894,7 @@ function getFlags(args: string[], flag: string): string[] {
 }
 
 if (
-  import.meta.url === `file://${fileURLToPath(import.meta.url)}` ||
+  (import.meta as { main?: boolean }).main === true ||
   resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)
 ) {
   const [sub, ...rest] = process.argv.slice(2);

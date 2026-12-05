@@ -549,3 +549,184 @@ test("verify-claims --run-repro rejects missing repro and command-not-found (127
     cleanup();
   }
 });
+
+test("auditTests catches deleted test files, staged changes, skipped tests, and weakened assertions", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    writeFileSync(
+      join(dir, "a.test.ts"),
+      'import assert from "node:assert/strict";\nassert.equal(1, 1);\n',
+    );
+    git(dir, "add", "a.test.ts");
+    git(dir, "commit", "-m", "Add a.test.ts");
+    git(dir, "push", "origin", "main");
+
+    // 1. Deleted entire test file
+    git(dir, "switch", "-c", "feat/del-test");
+    git(dir, "rm", "a.test.ts");
+    git(dir, "commit", "-m", "Drop a.test.ts");
+    let r = runAssay(["test-audit", "--repo", dir]);
+    assert.equal(r.status, 0);
+    let data = JSON.parse(r.stdout);
+    assert.equal(data.ok, false);
+    assert.ok(
+      data.findings.some((f: { kind: string; file: string }) =>
+        f.kind === "deleted-assertion" && f.file === "a.test.ts"
+      ),
+    );
+
+    // 2. Staged skipped-test and weakened-assertion
+    git(dir, "switch", "main");
+    git(dir, "switch", "-c", "feat/staged-tamper");
+    writeFileSync(
+      join(dir, "b.test.ts"),
+      'it.skip("x", () => {});\n// cmd || true\n',
+    );
+    git(dir, "add", "b.test.ts");
+    r = runAssay(["test-audit", "--repo", dir]);
+    assert.equal(r.status, 0);
+    data = JSON.parse(r.stdout);
+    assert.equal(data.ok, false);
+    assert.ok(
+      data.findings.some((f: { kind: string }) => f.kind === "skipped-test"),
+    );
+    assert.ok(
+      data.findings.some((f: { kind: string }) =>
+        f.kind === "weakened-assertion"
+      ),
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("cleanGitEnv isolates GIT_DIR/GIT_WORK_TREE, leads blocks shell injection, and boundary blocks symlink escapes", () => {
+  const { dir: repoA, cleanup: cleanA } = makeTempRepo();
+  const { dir: repoB, cleanup: cleanB } = makeTempRepo();
+  const outside = mkdtempSync(join(tmpdir(), "assay-outside-"));
+  try {
+    // 1. GIT_DIR/GIT_WORK_TREE isolation
+    writeFileSync(join(repoA, "dirty.txt"), "x\n");
+    const envRun = spawnSync(runTs, [assayScript, "scope", "--repo", repoB], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GIT_DIR: join(repoA, ".git"),
+        GIT_WORK_TREE: repoA,
+      },
+    });
+    assert.equal(envRun.status, 0);
+    assert.equal(JSON.parse(envRun.stdout).empty, true);
+
+    // 2. Shell metacharacter rejection & ./ deduplication in leads
+    mkdirSync(join(repoB, "scripts"), { recursive: true });
+    writeFileSync(join(repoB, "scripts/check"), "#!/bin/sh\nexit 0\n");
+    chmodSync(join(repoB, "scripts/check"), 0o755);
+    writeFileSync(
+      join(repoB, "README.md"),
+      "Run `./scripts/check` and `scripts/check && touch injected.txt`.\n",
+    );
+    const leadsRun = runAssay(["leads", "--repo", repoB]);
+    assert.equal(leadsRun.status, 0);
+    const leads = JSON.parse(leadsRun.stdout);
+    assert.equal(
+      leads.verifiedCommands.filter((c: { command: string }) =>
+        c.command === "scripts/check"
+      ).length,
+      1,
+    );
+    assert.ok(
+      !leads.verifiedCommands.some((c: { command: string }) =>
+        c.command.includes("&&")
+      ),
+    );
+
+    // 3. Symlink escape blocked in verify-claims
+    writeFileSync(join(outside, "secret.txt"), "s1\ns2\n");
+    spawnSync("ln", [
+      "-s",
+      join(outside, "secret.txt"),
+      join(repoB, "leak.txt"),
+    ]);
+    const claimsRun = runAssay([
+      "verify-claims",
+      "--repo",
+      repoB,
+      "--claims-json",
+      JSON.stringify([
+        { file: "leak.txt", line: 1, severity: "blocker", message: "escape" },
+      ]),
+    ]);
+    assert.equal(claimsRun.status, 0);
+    const claimsData = JSON.parse(claimsRun.stdout);
+    assert.equal(claimsData.accepted.length, 0);
+    assert.equal(claimsData.rejected.length, 1);
+
+    // 4. checkBaseline modes: --lens, Red HEAD, clean feature branch fix
+    rmSync(join(repoB, "leak.txt"));
+    git(repoB, "add", "-A");
+    git(repoB, "commit", "-m", "Commit scripts and README");
+    git(repoB, "push", "origin", "main");
+    git(repoB, "switch", "-c", "feat/check-baseline");
+    writeFileSync(join(repoB, "x.ts"), "export const x = 1;\n");
+    git(repoB, "add", "x.ts");
+    git(repoB, "commit", "-m", "Red 1 of 1: failing test");
+    const redBase = JSON.parse(
+      runAssay(["baseline", "--repo", repoB]).stdout,
+    );
+    assert.equal(redBase.mode, "lens");
+    assert.equal(redBase.redHead, true);
+
+    git(repoB, "commit", "--allow-empty", "-m", "Slice 1 of 1: pass");
+    const fixBase = JSON.parse(
+      runAssay(["baseline", "--repo", repoB]).stdout,
+    );
+    assert.equal(fixBase.mode, "fix");
+
+    const lensBase = JSON.parse(
+      runAssay(["baseline", "--repo", repoB, "--lens"]).stdout,
+    );
+    assert.equal(lensBase.mode, "lens");
+  } finally {
+    cleanA();
+    cleanB();
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test("gates detects mutations to already-dirty files and importing assay.ts does not exit", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    writeFileSync(join(dir, "a.txt"), "v1\n");
+    git(dir, "add", "a.txt");
+    git(dir, "commit", "-m", "Add a.txt");
+    writeFileSync(join(dir, "a.txt"), "v2\n");
+
+    const r = runAssay([
+      "gates",
+      "--repo",
+      dir,
+      "--cmd",
+      "echo mutated >> a.txt",
+    ]);
+    assert.equal(r.status, 0);
+    const data = JSON.parse(r.stdout);
+    assert.equal(data.ok, false);
+    assert.deepEqual(data.results[0].mutatedFiles, ["a.txt"]);
+
+    const imp = spawnSync(
+      "deno",
+      [
+        "eval",
+        "--quiet",
+        `import { inspectScope } from ${
+          JSON.stringify(assayScript)
+        }; if (typeof inspectScope !== "function") process.exit(1);`,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(imp.status, 0, `import triggered CLI: ${imp.stderr}`);
+  } finally {
+    cleanup();
+  }
+});

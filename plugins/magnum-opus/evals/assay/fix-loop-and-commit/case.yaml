@@ -4,5 +4,6 @@
 schema_version: "2"
 name: fix-loop-and-commit
 proves: [assay/bounded-fix-loop]
+tags: [front-to-back]
 context:
   scaffold_script: scaffold.sh
