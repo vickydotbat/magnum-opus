@@ -416,3 +416,43 @@ test("verify-claims --run-repro drops non-reproducing blockers and keeps reprodu
     cleanup();
   }
 });
+
+test("assay eval cases exist, parse cleanly, and their scaffolds run in isolated temp dirs", () => {
+  const evalRoot = join(root, "plugins/magnum-opus/evals/assay");
+  const expectedCases = [
+    "gate-first",
+    "drop-unverified-finding",
+    "lens-mode",
+    "independent-repo-discovery",
+    "fix-loop-and-commit",
+  ];
+  for (const name of expectedCases) {
+    const dir = join(evalRoot, name);
+    assert.ok(existsSync(join(dir, "case.yaml")), `${name}/case.yaml missing`);
+    assert.ok(existsSync(join(dir, "prompt.md")), `${name}/prompt.md missing`);
+    assert.ok(
+      existsSync(join(dir, "scaffold.sh")),
+      `${name}/scaffold.sh missing`,
+    );
+    const work = mkdtempSync(join(tmpdir(), `assay-scaffold-${name}-`));
+    try {
+      const r = spawnSync("bash", [join(dir, "scaffold.sh")], {
+        cwd: work,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GIT_CONFIG_GLOBAL: "/dev/null",
+          GIT_CONFIG_NOSYSTEM: "1",
+        },
+      });
+      assert.equal(
+        r.status,
+        0,
+        `${name}/scaffold.sh failed: ${r.stderr || r.stdout}`,
+      );
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  }
+});
+
