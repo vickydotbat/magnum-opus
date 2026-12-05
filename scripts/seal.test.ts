@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -491,6 +492,468 @@ test("format-patch writes bisectable patch series with cover letter, trailers, a
       false,
       "Plan, Pivot, and Red commits should be omitted/folded",
     );
+  } finally {
+    cleanup();
+  }
+});
+
+test("checks returns failing check names, run ID, and bounded failed log tail, exiting non-zero", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    git(dir, "switch", "-c", "feat");
+    writeFileSync(join(dir, "a.txt"), "a\n");
+    git(dir, "add", "a.txt");
+    git(dir, "commit", "-m", "Slice 1 of 1: add a");
+    git(dir, "push", "-u", "origin", "feat");
+    const headSha = git(dir, "rev-parse", "HEAD");
+
+    const binDir = join(dir, "bin");
+    mkdirSync(binDir, { recursive: true });
+    const ghLog = join(dir, "gh.log");
+    const hugeLog = Array.from(
+      { length: 200 },
+      (_, i) => `line-${i}: ${"x".repeat(40)}`,
+    ).join("\n");
+    writeFileSync(
+      join(binDir, "gh"),
+      `#!/bin/sh
+echo "GH $*" >> "${ghLog}"
+case "$1 $2" in
+  "pr view")
+    echo '{"headRefOid":"${headSha}"}'
+    exit 0
+    ;;
+  "pr checks")
+    case " $* " in
+      *" --json "*)
+        cat <<'JSON'
+[
+  {"name":"unit-tests","state":"FAILURE","bucket":"fail","link":"https://github.com/o/r/actions/runs/987654/job/111","workflow":"CI"},
+  {"name":"external-lint","state":"FAILURE","bucket":"fail","link":"https://external.example.com/build/42","workflow":""},
+  {"name":"fmt","state":"SUCCESS","bucket":"pass","link":"https://github.com/o/r/actions/runs/987654/job/222","workflow":"CI"}
+]
+JSON
+        exit 0
+        ;;
+      *)
+        echo "unit-tests fail" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+  "run view")
+    cat <<'LOG'
+${hugeLog}
+FAIL: expected 1 to equal 2
+LOG
+    exit 0
+    ;;
+esac
+exit 1
+`,
+    );
+    chmodSync(join(binDir, "gh"), 0o755);
+
+    const r = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "checks",
+        "--repo",
+        dir,
+        "--branch",
+        "feat",
+        "--retry-delay-ms",
+        "5",
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
+      },
+    );
+    assert.notEqual(
+      r.status,
+      0,
+      "checks must exit non-zero when a check fails",
+    );
+    const parsed = JSON.parse(r.stdout);
+    assert.equal(parsed.ok, false);
+    assert.equal(parsed.headSha, headSha);
+    assert.equal(parsed.failing.length, 2);
+
+    const actionsFail = parsed.failing.find((c: { name: string }) =>
+      c.name === "unit-tests"
+    );
+    assert.ok(actionsFail, "unit-tests should be in failing checks");
+    assert.equal(actionsFail.runId, "987654");
+    assert.match(actionsFail.logTail, /FAIL: expected 1 to equal 2/);
+    assert.ok(
+      actionsFail.logTail.length <= 4200,
+      `logTail should be bounded, got ${actionsFail.logTail.length}`,
+    );
+
+    const externalFail = parsed.failing.find((c: { name: string }) =>
+      c.name === "external-lint"
+    );
+    assert.ok(externalFail, "external-lint should be in failing checks");
+    assert.equal(externalFail.runId, null);
+    assert.equal(externalFail.link, "https://external.example.com/build/42");
+
+    const log = readFileSync(ghLog, "utf8");
+    assert.doesNotMatch(log, /GH pr create/);
+    assert.doesNotMatch(log, /GH pr merge/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("checks waits for HEAD when old-SHA checks linger and retries on no checks reported", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    git(dir, "switch", "-c", "feat");
+    writeFileSync(join(dir, "a.txt"), "a\n");
+    git(dir, "add", "a.txt");
+    git(dir, "commit", "-m", "Slice 1 of 1: add a");
+    const oldSha = git(dir, "rev-parse", "HEAD");
+    writeFileSync(join(dir, "b.txt"), "b\n");
+    git(dir, "add", "b.txt");
+    git(dir, "commit", "-m", "Fix: push fix");
+    git(dir, "push", "-u", "origin", "feat");
+    const headSha = git(dir, "rev-parse", "HEAD");
+
+    const binDir = join(dir, "bin");
+    mkdirSync(binDir, { recursive: true });
+    const ghLog = join(dir, "gh.log");
+    const viewCountFile = join(dir, "view.count");
+    const checksCountFile = join(dir, "checks.count");
+    writeFileSync(
+      join(binDir, "gh"),
+      `#!/bin/sh
+echo "GH $*" >> "${ghLog}"
+case "$1 $2" in
+  "pr view")
+    n=0
+    [ -f "${viewCountFile}" ] && n=$(cat "${viewCountFile}")
+    n=$((n + 1))
+    echo "$n" > "${viewCountFile}"
+    if [ "$n" -eq 1 ]; then
+      echo '{"headRefOid":"${oldSha}"}'
+    else
+      echo '{"headRefOid":"${headSha}"}'
+    fi
+    exit 0
+    ;;
+  "pr checks")
+    n=0
+    [ -f "${checksCountFile}" ] && n=$(cat "${checksCountFile}")
+    n=$((n + 1))
+    echo "$n" > "${checksCountFile}"
+    if [ "$n" -eq 1 ]; then
+      echo "no checks reported on the 'feat' branch" >&2
+      exit 1
+    fi
+    echo "All checks were successful"
+    exit 0
+    ;;
+esac
+exit 1
+`,
+    );
+    chmodSync(join(binDir, "gh"), 0o755);
+
+    const r = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "checks",
+        "--repo",
+        dir,
+        "--branch",
+        "feat",
+        "--retry-delay-ms",
+        "5",
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
+      },
+    );
+    assert.equal(
+      r.status,
+      0,
+      `checks should exit 0 once HEAD checks pass: ${r.stderr}`,
+    );
+    const parsed = JSON.parse(r.stdout);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.headSha, headSha);
+    assert.match(parsed.summary, /All checks were successful/);
+    assert.deepEqual(parsed.failing, []);
+
+    const log = readFileSync(ghLog, "utf8");
+    assert.doesNotMatch(log, /GH pr create/);
+    assert.doesNotMatch(log, /GH pr merge/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("checks reports pr-head-mismatch, pr-checks fallback, cancel bucket, and large log tails", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    git(dir, "switch", "-c", "feat");
+    writeFileSync(join(dir, "a.txt"), "a\n");
+    git(dir, "add", "a.txt");
+    git(dir, "commit", "-m", "Slice 1 of 1: add a");
+    const headSha = git(dir, "rev-parse", "HEAD");
+
+    const binDir = join(dir, "bin");
+    mkdirSync(binDir, { recursive: true });
+    const gh = join(binDir, "gh");
+
+    // 1. pr-head-mismatch when PR headRefOid never catches up to HEAD
+    writeFileSync(
+      gh,
+      `#!/bin/sh
+case "$1 $2" in
+  "pr view") echo '{"headRefOid":"0000000000000000000000000000000000000000"}' ;;
+esac
+`,
+    );
+    chmodSync(gh, 0o755);
+    const mismatch = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "checks",
+        "--repo",
+        dir,
+        "--branch",
+        "feat",
+        "--retry-delay-ms",
+        "1",
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH}` },
+      },
+    );
+    assert.equal(mismatch.status, 1);
+    const mismatchJson = JSON.parse(mismatch.stdout);
+    assert.equal(mismatchJson.ok, false);
+    assert.equal(mismatchJson.failing[0].name, "pr-head-mismatch");
+
+    // 2. pr-checks fallback when --json fails
+    writeFileSync(
+      gh,
+      `#!/bin/sh
+case "$1 $2" in
+  "pr view") echo '{"headRefOid":"${headSha}"}' ;;
+  "pr checks")
+    case " $* " in
+      *" --json "*) echo "json unavailable" >&2; exit 1 ;;
+      *) echo "raw watch failure" >&2; exit 1 ;;
+    esac
+    ;;
+esac
+`,
+    );
+    chmodSync(gh, 0o755);
+    const fallback = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "checks",
+        "--repo",
+        dir,
+        "--branch",
+        "feat",
+        "--retry-delay-ms",
+        "1",
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH}` },
+      },
+    );
+    assert.equal(fallback.status, 1);
+    const fallbackJson = JSON.parse(fallback.stdout);
+    assert.equal(fallbackJson.failing[0].name, "pr-checks");
+    assert.match(fallbackJson.failing[0].logTail, /raw watch failure/);
+
+    // 3. cancel bucket and >1 MiB log tail preserved
+    writeFileSync(
+      gh,
+      `#!/bin/sh
+case "$1 $2" in
+  "pr view") echo '{"headRefOid":"${headSha}"}' ;;
+  "pr checks")
+    case " $* " in
+      *" --json "*)
+        echo '[{"name":"cancelled-job","state":"CANCELLED","bucket":"cancel","link":"https://github.com/o/r/actions/runs/555/job/1","workflow":"CI"}]'
+        exit 0
+        ;;
+      *) echo "cancelled" >&2; exit 1 ;;
+    esac
+    ;;
+  "run view")
+    yes 0123456789abcdef0123456789abcdef | head -n 45000
+    echo "FAIL: sentinel at tail"
+    ;;
+esac
+`,
+    );
+    chmodSync(gh, 0o755);
+    const large = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "checks",
+        "--repo",
+        dir,
+        "--branch",
+        "feat",
+        "--retry-delay-ms",
+        "1",
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH}` },
+      },
+    );
+    assert.equal(large.status, 1);
+    const largeJson = JSON.parse(large.stdout);
+    assert.equal(largeJson.failing[0].bucket, "cancel");
+    assert.match(largeJson.failing[0].logTail, /FAIL: sentinel at tail/);
+
+    // 4. persistent "no checks reported" exits non-zero in checks
+    writeFileSync(
+      gh,
+      `#!/bin/sh
+case "$1 $2" in
+  "pr view") echo '{"headRefOid":"${headSha}"}' ;;
+  "pr checks") echo "no checks reported on the feat branch" >&2; exit 1 ;;
+esac
+`,
+    );
+    chmodSync(gh, 0o755);
+    const noChecks = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "checks",
+        "--repo",
+        dir,
+        "--branch",
+        "feat",
+        "--retry-delay-ms",
+        "1",
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH}` },
+      },
+    );
+    assert.equal(noChecks.status, 1);
+    const noChecksJson = JSON.parse(noChecks.stdout);
+    assert.equal(noChecksJson.ok, false);
+    assert.equal(noChecksJson.failing[0].name, "no-checks-reported");
+  } finally {
+    cleanup();
+  }
+});
+
+test("checks rejects invalid flags and surfaces missing gh without hanging", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    git(dir, "switch", "-c", "feat");
+    writeFileSync(join(dir, "a.txt"), "a\n");
+    git(dir, "add", "a.txt");
+    git(dir, "commit", "-m", "Slice 1 of 1: add a");
+
+    const badDelay = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "checks",
+        "--repo",
+        dir,
+        "--branch",
+        "feat",
+        "--retry-delay-ms",
+        "abc",
+      ],
+      { encoding: "utf8", timeout: 2000 },
+    );
+    assert.notEqual(badDelay.status, 0);
+    assert.match(badDelay.stderr, /--retry-delay-ms/);
+
+    const badBranch = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "checks",
+        "--repo",
+        dir,
+        "--branch",
+        "--repo=attacker/repo",
+        "--retry-delay-ms",
+        "1",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(badBranch.status, 0);
+    assert.match(badBranch.stderr, /invalid branch/);
+
+    const badHead = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "checks",
+        "--repo",
+        dir,
+        "--branch",
+        "feat",
+        "--head",
+        "--show-toplevel",
+        "--retry-delay-ms",
+        "1",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(badHead.status, 0);
+    assert.match(badHead.stderr, /invalid head/);
+
+    // Missing gh executable surfaces gh-error instead of pr-head-mismatch
+    const binDir = join(dir, "only-git-deno");
+    mkdirSync(binDir, { recursive: true });
+    symlinkSync(
+      spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim(),
+      join(binDir, "git"),
+    );
+    const denoPath = spawnSync("which", ["deno"], { encoding: "utf8" }).stdout
+      .trim();
+    if (denoPath) symlinkSync(denoPath, join(binDir, "deno"));
+    const nodePath = spawnSync("which", ["node"], { encoding: "utf8" }).stdout
+      .trim();
+    if (nodePath) symlinkSync(nodePath, join(binDir, "node"));
+
+    const missingGh = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "checks",
+        "--repo",
+        dir,
+        "--branch",
+        "feat",
+        "--retry-delay-ms",
+        "1",
+      ],
+      { encoding: "utf8", env: { ...process.env, PATH: binDir } },
+    );
+    assert.equal(missingGh.status, 1);
+    const missingJson = JSON.parse(missingGh.stdout);
+    assert.equal(missingJson.failing[0].name, "gh-error");
   } finally {
     cleanup();
   }

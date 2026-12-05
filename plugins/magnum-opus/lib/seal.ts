@@ -6,6 +6,7 @@
 //   lib/run-ts lib/seal.ts format-patch [--repo <dir>] --base <base> [--head <head>] --out <dir> --title <title> [--body <body>] [--trailer <line>]
 //   lib/run-ts lib/seal.ts squash [--repo <dir>] --base <base> --branch <branch> --title <title> [--body <body> | --body-file <file>] [--remote-sha <sha>]
 //   lib/run-ts lib/seal.ts pr [--repo <dir>] --base <base> --branch <branch> --title <title> [--body <body> | --body-file <file> | --what <what> --why <why> --proof <proof>]
+//   lib/run-ts lib/seal.ts checks [--repo <dir>] --branch <branch> [--head <ref>] [--retry-delay-ms <ms>]
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -318,7 +319,45 @@ export function squashBranch(opts: {
 }
 
 function sleepSync(ms: number): void {
+  if (!Number.isFinite(ms) || ms <= 0) return;
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function assertSafeArg(value: string, name: string): string {
+  if (!value || value.startsWith("-")) {
+    throw new Error(`invalid ${name}: ${value}`);
+  }
+  return value;
+}
+
+function pollPrChecksWatch(
+  repo: string,
+  branch: string,
+  delayMs: number,
+): { status: "passed" | "no-checks" | "failed"; message: string } {
+  let msg = "";
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const checks = spawnSync("gh", ["pr", "checks", branch, "--watch"], {
+      cwd: repo,
+      encoding: "utf8",
+    });
+    if (checks.error) {
+      return { status: "failed", message: checks.error.message };
+    }
+    if (checks.status === 0) {
+      return { status: "passed", message: (checks.stdout ?? "").trim() };
+    }
+    msg = (checks.stderr ?? "").trim() || (checks.stdout ?? "").trim();
+    if (/no checks reported/i.test(msg)) {
+      if (attempt < 4) {
+        sleepSync(delayMs);
+        continue;
+      }
+      return { status: "no-checks", message: msg };
+    }
+    return { status: "failed", message: msg };
+  }
+  return { status: "failed", message: msg };
 }
 
 export function openPrAndWait(opts: {
@@ -373,25 +412,237 @@ export function openPrAndWait(opts: {
   opts.onCreated?.(url);
 
   const delayMs = opts.retryDelayMs ?? 3000;
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const checks = spawnSync("gh", ["pr", "checks", opts.branch, "--watch"], {
-      cwd: repo,
-      encoding: "utf8",
-    });
-    if (checks.status === 0) {
-      return { url, checks: checks.stdout.trim() };
-    }
-    const msg = checks.stderr.trim() || checks.stdout.trim();
-    if (/no checks reported/i.test(msg)) {
-      if (attempt < 4) {
-        sleepSync(delayMs);
-        continue;
-      }
-      return { url, checks: msg };
-    }
-    throw new Error(`gh pr checks failed for ${url}: ${msg}`);
+  const branch = assertSafeArg(opts.branch, "branch");
+  const polled = pollPrChecksWatch(repo, branch, delayMs);
+  if (polled.status === "passed" || polled.status === "no-checks") {
+    return { url, checks: polled.message };
   }
-  return { url, checks: "" };
+  throw new Error(`gh pr checks failed for ${url}: ${polled.message}`);
+}
+
+export interface FailingCheck {
+  name: string;
+  state: string;
+  bucket: string;
+  link: string;
+  workflow: string;
+  runId: string | null;
+  logTail: string;
+}
+
+export interface PrChecksResult {
+  ok: boolean;
+  headSha: string;
+  summary: string;
+  failing: FailingCheck[];
+}
+
+function boundLog(text: string, maxChars: number): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  const prefix = "...(truncated)\n";
+  if (maxChars <= prefix.length) return trimmed.slice(-maxChars);
+  return prefix + trimmed.slice(-(maxChars - prefix.length));
+}
+
+function extractRunId(link: string): string | null {
+  const m = /\/actions\/runs\/(\d+)/.exec(link);
+  return m?.[1] ?? null;
+}
+
+function waitForPrHead(
+  repo: string,
+  branch: string,
+  headSha: string,
+  delayMs: number,
+): { matched: boolean; error?: string } {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const view = spawnSync(
+      "gh",
+      ["pr", "view", branch, "--json", "headRefOid"],
+      { cwd: repo, encoding: "utf8" },
+    );
+    if (view.error) {
+      return { matched: false, error: view.error.message };
+    }
+    if (view.status === 0) {
+      try {
+        const parsed = JSON.parse(view.stdout ?? "") as {
+          headRefOid?: string;
+        };
+        if (parsed.headRefOid === headSha) return { matched: true };
+      } catch {
+        // Retry if gh output was incomplete.
+      }
+    }
+    if (attempt < 4) sleepSync(delayMs);
+  }
+  return { matched: false };
+}
+
+/** Watch PR checks pinned to local HEAD and extract bounded failing run logs. */
+export function watchPrChecks(opts: {
+  repoDir: string;
+  branch: string;
+  head?: string;
+  retryDelayMs?: number;
+  maxLogChars?: number;
+}): PrChecksResult {
+  const repo = resolve(opts.repoDir);
+  const branch = assertSafeArg(opts.branch, "branch");
+  const headArg = assertSafeArg(opts.head ?? "HEAD", "head");
+  const headSha = mustGit(
+    repo,
+    "rev-parse",
+    "--verify",
+    "--end-of-options",
+    headArg,
+  );
+  const delayMs = opts.retryDelayMs ?? 3000;
+  if (!Number.isFinite(delayMs) || delayMs < 0) {
+    throw new Error(`invalid retryDelayMs: ${delayMs}`);
+  }
+  const maxLogChars = opts.maxLogChars ?? 4000;
+
+  const headWait = waitForPrHead(repo, branch, headSha, delayMs);
+  if (!headWait.matched) {
+    if (headWait.error) {
+      return {
+        ok: false,
+        headSha,
+        summary: `gh pr view failed: ${headWait.error}`,
+        failing: [{
+          name: "gh-error",
+          state: "ERROR",
+          bucket: "fail",
+          link: "",
+          workflow: "",
+          runId: null,
+          logTail: boundLog(headWait.error, maxLogChars),
+        }],
+      };
+    }
+    return {
+      ok: false,
+      headSha,
+      summary: `PR headRefOid did not match HEAD (${headSha})`,
+      failing: [{
+        name: "pr-head-mismatch",
+        state: "ERROR",
+        bucket: "fail",
+        link: "",
+        workflow: "",
+        runId: null,
+        logTail: `Timed out waiting for PR on ${branch} to point to ${headSha}`,
+      }],
+    };
+  }
+
+  const polled = pollPrChecksWatch(repo, branch, delayMs);
+  if (polled.status === "passed") {
+    return {
+      ok: true,
+      headSha,
+      summary: polled.message,
+      failing: [],
+    };
+  }
+  const watchMsg = polled.message;
+  if (polled.status === "no-checks") {
+    return {
+      ok: false,
+      headSha,
+      summary: watchMsg,
+      failing: [{
+        name: "no-checks-reported",
+        state: "PENDING",
+        bucket: "pending",
+        link: "",
+        workflow: "",
+        runId: null,
+        logTail: boundLog(watchMsg, maxLogChars),
+      }],
+    };
+  }
+
+  const list = spawnSync(
+    "gh",
+    [
+      "pr",
+      "checks",
+      branch,
+      "--json",
+      "name,state,bucket,link,workflow",
+    ],
+    { cwd: repo, encoding: "utf8" },
+  );
+  const failing: FailingCheck[] = [];
+  const runLogs = new Map<string, string>();
+
+  if (!list.error && list.status === 0) {
+    try {
+      const entries = JSON.parse(list.stdout ?? "") as Array<{
+        name?: string;
+        state?: string;
+        bucket?: string;
+        link?: string;
+        workflow?: string;
+      }>;
+      for (const entry of entries) {
+        const bucket = entry.bucket ?? "";
+        if (bucket !== "fail" && bucket !== "cancel") continue;
+        const link = entry.link ?? "";
+        const runId = extractRunId(link);
+        let logTail = "";
+        if (runId) {
+          const cached = runLogs.get(runId);
+          if (cached !== undefined) {
+            logTail = cached;
+          } else {
+            const runView = spawnSync(
+              "gh",
+              ["run", "view", runId, "--log-failed"],
+              { cwd: repo, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+            );
+            const raw = runView.status === 0 ? (runView.stdout ?? "") : [
+              runView.stdout ?? "",
+              runView.stderr ?? "",
+              runView.error?.message ?? "",
+            ]
+              .filter(Boolean)
+              .join("\n");
+            logTail = boundLog(raw, maxLogChars);
+            runLogs.set(runId, logTail);
+          }
+        }
+        failing.push({
+          name: entry.name ?? "unknown",
+          state: entry.state ?? "FAILURE",
+          bucket,
+          link,
+          workflow: entry.workflow ?? "",
+          runId,
+          logTail,
+        });
+      }
+    } catch {
+      // Fall through to fallback below.
+    }
+  }
+
+  if (failing.length === 0) {
+    failing.push({
+      name: "pr-checks",
+      state: "FAILURE",
+      bucket: "fail",
+      link: "",
+      workflow: "",
+      runId: null,
+      logTail: boundLog(watchMsg, maxLogChars),
+    });
+  }
+
+  return { ok: false, headSha, summary: watchMsg, failing };
 }
 
 export function formatPatchSeries(opts: {
@@ -542,7 +793,7 @@ function main(argv: string[]): number {
   const [sub, ...rest] = argv;
   if (!sub) {
     console.error(
-      "usage: seal.ts <clean-clone|format-body|pre-land|pivots|format-patch|squash|pr> [options]",
+      "usage: seal.ts <clean-clone|format-body|pre-land|pivots|format-patch|squash|pr|checks> [options]",
     );
     return 2;
   }
@@ -632,6 +883,26 @@ function main(argv: string[]): number {
     });
     if (res.checks) console.log(res.checks);
     return 0;
+  }
+  if (sub === "checks") {
+    if (!f.branch) throw new Error("checks requires --branch");
+    const retryDelayMs = f["retry-delay-ms"] !== undefined
+      ? Number(f["retry-delay-ms"])
+      : undefined;
+    if (
+      retryDelayMs !== undefined &&
+      (!Number.isFinite(retryDelayMs) || retryDelayMs < 0)
+    ) {
+      throw new Error("--retry-delay-ms must be a non-negative finite number");
+    }
+    const res = watchPrChecks({
+      repoDir,
+      branch: f.branch,
+      head: f.head,
+      retryDelayMs,
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return res.ok ? 0 : 1;
   }
   console.error(`seal.ts: unknown subcommand: ${sub}`);
   return 2;
