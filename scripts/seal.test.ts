@@ -1,0 +1,223 @@
+// proves: seal/clean-clone-check, seal/squash-if-non-squash-forge, seal/open-pr-and-wait-on-ci
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const runTs = join(root, "plugins/magnum-opus/lib/run-ts");
+const sealScript = join(root, "plugins/magnum-opus/lib/seal.ts");
+const sealSkill = join(root, "plugins/magnum-opus/skills/seal/SKILL.md");
+
+function git(cwd: string, ...args: string[]) {
+  const r = spawnSync("git", ["-c", "commit.gpgsign=false", ...args], {
+    cwd,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: "Test",
+      GIT_AUTHOR_EMAIL: "test@example.invalid",
+      GIT_COMMITTER_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@example.invalid",
+    },
+  });
+  if (r.status !== 0) {
+    throw new Error(`git ${args.join(" ")} failed: ${r.stderr}`);
+  }
+  return r.stdout.trim();
+}
+
+function makeTempRepo(): { dir: string; bare: string; cleanup: () => void } {
+  const base = mkdtempSync(join(tmpdir(), "seal-test-"));
+  const bare = join(base, "origin.git");
+  const dir = join(base, "repo");
+  mkdirSync(bare, { recursive: true });
+  mkdirSync(dir, { recursive: true });
+  git(bare, "init", "--bare", "-b", "main");
+  git(dir, "init", "-b", "main");
+  mkdirSync(join(dir, ".github"), { recursive: true });
+  writeFileSync(
+    join(dir, ".github/pull_request_template.md"),
+    "## What changes\n\n## Why\n\n## Proof\n",
+  );
+  writeFileSync(
+    join(dir, "check.sh"),
+    "#!/bin/sh\ntest -f committed.txt\n",
+  );
+  chmodSync(join(dir, "check.sh"), 0o755);
+  writeFileSync(join(dir, "committed.txt"), "ok\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-m", "Initial commit");
+  git(dir, "remote", "add", "origin", bare);
+  git(dir, "push", "-u", "origin", "main");
+  git(dir, "remote", "set-head", "origin", "--auto");
+  return {
+    dir,
+    bare,
+    cleanup: () => rmSync(base, { recursive: true, force: true }),
+  };
+}
+
+test("seal skill exists with valid header and Slice 1 steps", () => {
+  assert.ok(existsSync(sealSkill), "plugins/magnum-opus/skills/seal/SKILL.md should exist");
+  const content = readFileSync(sealSkill, "utf8");
+  assert.match(content, /^name: seal$/m);
+  assert.match(content, /1\. \*\*Clean-clone check\*\*/);
+  assert.match(content, /2\. \*\*Squash if non-squash forge\*\*/);
+  assert.match(content, /3\. \*\*Open PR and wait on CI\*\*/);
+});
+
+test("clean-clone runs checks in a fresh clone without untracked fixtures", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    git(dir, "switch", "-c", "feat");
+    writeFileSync(
+      join(dir, "check.sh"),
+      "#!/bin/sh\ntest -f untracked-fixture.txt\n",
+    );
+    git(dir, "add", "check.sh");
+    git(dir, "commit", "-m", "Slice 1 of 1: require fixture");
+    // Create untracked fixture in working tree: local check would pass, clean clone must fail!
+    writeFileSync(join(dir, "untracked-fixture.txt"), "local only\n");
+
+    const failRun = spawnSync(
+      runTs,
+      [sealScript, "clean-clone", "--repo", dir, "--cmd", "./check.sh"],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(
+      failRun.status,
+      0,
+      "clean-clone must fail when test relies on untracked local fixture",
+    );
+
+    // Now commit the fixture and verify clean-clone passes.
+    git(dir, "add", "untracked-fixture.txt");
+    git(dir, "commit", "-m", "Fix: commit fixture");
+    const passRun = spawnSync(
+      runTs,
+      [sealScript, "clean-clone", "--repo", dir, "--cmd", "./check.sh"],
+      { encoding: "utf8" },
+    );
+    assert.equal(
+      passRun.status,
+      0,
+      `clean-clone should pass when committed: ${passRun.stderr}`,
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("squash-if-non-squash-forge squashes to one commit on non-squash forge without Signed-off-by", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    git(dir, "switch", "-c", "feat");
+    writeFileSync(join(dir, "a.txt"), "a\n");
+    git(dir, "add", "a.txt");
+    git(dir, "commit", "-m", "Slice 1 of 2: add a");
+    writeFileSync(join(dir, "b.txt"), "b\n");
+    git(dir, "add", "b.txt");
+    git(dir, "commit", "-m", "Slice 2 of 2: add b");
+    git(dir, "push", "-u", "origin", "feat");
+
+    const r = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "squash",
+        "--repo",
+        dir,
+        "--base",
+        "origin/main",
+        "--branch",
+        "feat",
+        "--title",
+        "Add a and b",
+        "--body",
+        "## What changes\nAdds a and b.\n\n## Why\nNeeded for feature.\n\n## Proof\n./check.sh passed.",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(r.status, 0, `squash should exit 0: ${r.stderr}`);
+
+    const count = git(dir, "rev-list", "--count", "origin/main..HEAD");
+    assert.equal(count, "1", "non-squash forge should squash to 1 commit");
+    const msg = git(dir, "log", "-1", "--format=%B");
+    assert.match(msg, /^Add a and b/);
+    assert.doesNotMatch(msg, /Signed-off-by:/i);
+  } finally {
+    cleanup();
+  }
+});
+
+test("pr-handoff opens PR from template, waits on CI, and never merges or adds Signed-off-by", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    git(dir, "switch", "-c", "feat");
+    writeFileSync(join(dir, "a.txt"), "a\n");
+    git(dir, "add", "a.txt");
+    git(dir, "commit", "-m", "Slice 1 of 1: add a");
+    git(dir, "push", "-u", "origin", "feat");
+
+    const binDir = join(dir, ".bin");
+    const ghLog = join(dir, ".gh.log");
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(
+      join(binDir, "gh"),
+      `#!/bin/sh
+echo "GH $*" >> "${ghLog}"
+case "$1 $2" in
+  "pr create") echo "https://example.invalid/org/repo/pull/42" ;;
+  "pr checks") echo "ci/check pass" ;;
+esac
+`,
+    );
+    chmodSync(join(binDir, "gh"), 0o755);
+
+    const r = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "pr",
+        "--repo",
+        dir,
+        "--base",
+        "main",
+        "--branch",
+        "feat",
+        "--title",
+        "Add a",
+        "--what",
+        "Adds a.txt.",
+        "--why",
+        "Serves Goal 1.",
+        "--proof",
+        "./check.sh passed on HEAD.",
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
+      },
+    );
+    assert.equal(r.status, 0, `pr handoff should exit 0: ${r.stderr}`);
+    const log = readFileSync(ghLog, "utf8");
+    assert.match(log, /GH pr create /);
+    assert.match(log, /GH pr checks /);
+    assert.doesNotMatch(log, /GH pr merge /);
+    assert.doesNotMatch(r.stdout, /Signed-off-by:/i);
+  } finally {
+    cleanup();
+  }
+});
