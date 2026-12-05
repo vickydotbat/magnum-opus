@@ -1,11 +1,11 @@
 // Deterministic helpers for the seal skill (ADR-0002).
 //   lib/run-ts lib/seal.ts clean-clone [--repo <dir>] [--ref <ref>] --cmd <cmd>
-//   lib/run-ts lib/seal.ts format-body [--repo <dir>] --what <what> --why <why> --proof <proof>
-//   lib/run-ts lib/seal.ts pre-land [--repo <dir>] --base <base> [--head <head>] [--body <body> | --body-file <file> | --what ... --why ... --proof ...]
+//   lib/run-ts lib/seal.ts format-body [--repo <dir>] [--body <body> | --body-file <file> | --what <what> --why <why> --proof <proof>] [--closes <ticket>]...
+//   lib/run-ts lib/seal.ts pre-land [--repo <dir>] --base <base> [--head <head>] [--body <body> | --body-file <file> | --what ... --why ... --proof ...] [--closes <ticket>]...
 //   lib/run-ts lib/seal.ts pivots [--repo <dir>] --base <base> [--head <head>] [--body <body> | --body-file <file> | --what ... --why ... --proof ...]
-//   lib/run-ts lib/seal.ts format-patch [--repo <dir>] --base <base> [--head <head>] --out <dir> --title <title> [--body <body>] [--trailer <line>]
-//   lib/run-ts lib/seal.ts squash [--repo <dir>] --base <base> --branch <branch> --title <title> [--body <body> | --body-file <file>] [--remote-sha <sha>]
-//   lib/run-ts lib/seal.ts pr [--repo <dir>] --base <base> --branch <branch> --title <title> [--body <body> | --body-file <file> | --what <what> --why <why> --proof <proof>]
+//   lib/run-ts lib/seal.ts format-patch [--repo <dir>] --base <base> [--head <head>] --out <dir> --title <title> [--body <body>] [--trailer <line>]... [--closes <ticket>]...
+//   lib/run-ts lib/seal.ts squash [--repo <dir>] --base <base> --branch <branch> --title <title> [--body <body> | --body-file <file>] [--remote-sha <sha>] [--closes <ticket>]...
+//   lib/run-ts lib/seal.ts pr [--repo <dir>] --base <base> --branch <branch> --title <title> [--body <body> | --body-file <file> | --what <what> --why <why> --proof <proof>] [--closes <ticket>]...
 //   lib/run-ts lib/seal.ts checks [--repo <dir>] --branch <branch> [--head <ref>] [--retry-delay-ms <ms>]
 import { spawnSync } from "node:child_process";
 import {
@@ -121,11 +121,157 @@ export function extractReferencedPaths(body: string): string[] {
   return [...paths];
 }
 
+type BranchCommit = {
+  sha: string;
+  subject: string;
+  body: string;
+};
+
+function readBranchCommits(
+  repo: string,
+  base: string,
+  head: string,
+  fullSha = false,
+): BranchCommit[] {
+  const fmt = fullSha ? "%H%x1f%s%x1f%b%x1e" : "%h%x1f%s%x1f%b%x1e";
+  const raw = mustGit(
+    repo,
+    "log",
+    "--reverse",
+    `--format=${fmt}`,
+    `${base}..${head}`,
+  );
+  return raw
+    .split("\x1e")
+    .map((c) => c.replace(/^\n/, ""))
+    .filter((c) => c.trim() !== "")
+    .map((c) => {
+      const [sha = "", subject = "", body = ""] = c.split("\x1f");
+      return {
+        sha: sha.trim(),
+        subject: subject.trim(),
+        body: body.trimEnd(),
+      };
+    });
+}
+
+function isCommitSha(token: string): boolean {
+  return /^[0-9a-f]{7,40}$/i.test(token);
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function hasClosingLine(body: string, ticket: string): boolean {
+  const re = new RegExp(
+    `(?:^|\\n)\\s*(?:Closes|Fixes|Resolves):?\\s+${
+      escapeRegExp(ticket)
+    }(?=$|[\\s,;])`,
+    "im",
+  );
+  return re.test(body);
+}
+
+export function normalizeCloses(closes?: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of closes ?? []) {
+    const t = raw.trim();
+    if (!t) throw new Error("empty --closes value");
+    if (!seen.has(t)) {
+      seen.add(t);
+      out.push(t);
+    }
+  }
+  return out;
+}
+
+export function appendClosesToBody(body: string, tickets: string[]): string {
+  const missing = normalizeCloses(tickets).filter(
+    (t) => !hasClosingLine(body, t),
+  );
+  if (missing.length === 0) return body;
+  const lines = missing.map((t) => `Closes ${t}`).join("\n");
+  const trimmed = body.trimEnd();
+  return trimmed ? `${trimmed}\n\n${lines}\n` : `${lines}\n`;
+}
+
+function parseTicketTokens(text: string): string[] {
+  const tokens: string[] = [];
+  for (const m of text.matchAll(/^\s*Ticket:\s*(.+)$/gim)) {
+    for (const part of (m[1] ?? "").split(/[\s,]+/)) {
+      const t = part.trim();
+      if (t && !isCommitSha(t)) tokens.push(t);
+    }
+  }
+  return tokens;
+}
+
+function isPivotClosedLater(
+  commits: BranchCommit[],
+  idx: number,
+  sha: string,
+): boolean {
+  return commits.slice(idx + 1).some((later) =>
+    new RegExp(`^(?:Closes|Resolves):\\s*${escapeRegExp(sha)}\\b`, "im").test(
+      later.body,
+    )
+  );
+}
+
+export function discoverBranchTickets(opts: {
+  repoDir: string;
+  base: string;
+  head?: string;
+}): string[] {
+  const commits = readBranchCommits(
+    resolve(opts.repoDir),
+    opts.base,
+    opts.head ?? "HEAD",
+  );
+  const discovered: string[] = [];
+  const seen = new Set<string>();
+  const blocked = new Set<string>();
+
+  for (let i = 0; i < commits.length; i++) {
+    const c = commits[i]!;
+    const isPivot = c.subject.startsWith("Pivot: ");
+    const isBlockedPivot = isPivot &&
+      (/^Pivot:\s*Blocked on\b/i.test(c.subject) ||
+        /^(?:Blocker|Follow-up|Deferred):/im.test(c.body)) &&
+      !/^(?:Resolved|Closed):/im.test(c.body) &&
+      !isPivotClosedLater(commits, i, c.sha);
+
+    if (isBlockedPivot) {
+      for (const t of parseTicketTokens(c.body)) blocked.add(t);
+      for (
+        const m of `${c.subject}\n${c.body}`.matchAll(
+          /(?:^|[\s(])(#[0-9]+|[A-Z][A-Z0-9]+-[0-9]+)(?=$|[\s),.;:])/g,
+        )
+      ) {
+        if (m[1]) blocked.add(m[1]);
+      }
+      continue;
+    }
+
+    for (const t of parseTicketTokens(c.body)) {
+      if (!seen.has(t)) {
+        seen.add(t);
+        discovered.push(t);
+      }
+    }
+  }
+
+  return discovered.filter((t) => !blocked.has(t));
+}
+
 export function preLandGuard(opts: {
   repoDir: string;
   base: string;
   head?: string;
   body?: string;
+  closes?: string[];
 }): { ok: boolean; errors: string[] } {
   const repo = resolve(opts.repoDir);
   const head = opts.head ?? "HEAD";
@@ -174,6 +320,18 @@ export function preLandGuard(opts: {
     }
   }
 
+  const requiredTickets = normalizeCloses([
+    ...discoverBranchTickets({ repoDir: repo, base: opts.base, head }),
+    ...(opts.closes ?? []),
+  ]);
+  for (const ticket of requiredTickets) {
+    if (!opts.body || !hasClosingLine(opts.body, ticket)) {
+      errors.push(
+        `pre-land: PR body omits closing line for ticket ${ticket} (expected Closes ${ticket})`,
+      );
+    }
+  }
+
   return { ok: errors.length === 0, errors };
 }
 
@@ -189,27 +347,11 @@ export function unresolvedPivots(opts: {
   head?: string;
   body?: string;
 }): { ok: boolean; items: UnresolvedPivot[] } {
-  const repo = resolve(opts.repoDir);
-  const head = opts.head ?? "HEAD";
-  const raw = mustGit(
-    repo,
-    "log",
-    "--reverse",
-    "--format=%h%x1f%s%x1f%b%x1e",
-    `${opts.base}..${head}`,
+  const commits = readBranchCommits(
+    resolve(opts.repoDir),
+    opts.base,
+    opts.head ?? "HEAD",
   );
-  const commits = raw
-    .split("\x1e")
-    .map((c) => c.replace(/^\n/, ""))
-    .filter((c) => c.trim() !== "")
-    .map((c) => {
-      const [sha = "", subject = "", body = ""] = c.split("\x1f");
-      return {
-        sha: sha.trim(),
-        subject: subject.trim(),
-        body: body.trimEnd(),
-      };
-    });
 
   let lastSliceIdx = -1;
   for (let i = 0; i < commits.length; i++) {
@@ -232,12 +374,7 @@ export function unresolvedPivots(opts: {
 
     if (!isMarkedFollowUp && !isAfterLastSlice) continue;
 
-    const closedLater = commits.slice(i + 1).some((later) =>
-      new RegExp(`^(?:Closes|Resolves):\\s*${c.sha}\\b`, "im").test(
-        later.body,
-      )
-    );
-    if (closedLater) continue;
+    if (isPivotClosedLater(commits, i, c.sha)) continue;
 
     const handedOffInPr = hasHandoffSection &&
       (bodyLower.includes(c.sha.toLowerCase()) ||
@@ -300,10 +437,15 @@ export function squashBranch(opts: {
   title: string;
   body: string;
   remoteSha?: string;
+  closes?: string[];
 }): void {
   const repo = resolve(opts.repoDir);
   const title = stripAgentSignOff(opts.title);
-  const body = stripAgentSignOff(opts.body);
+  const tickets = normalizeCloses([
+    ...discoverBranchTickets({ repoDir: repo, base: opts.base, head: "HEAD" }),
+    ...(opts.closes ?? []),
+  ]);
+  const body = appendClosesToBody(stripAgentSignOff(opts.body), tickets);
   const mergeBase = mustGit(repo, "merge-base", "HEAD", opts.base);
   mustGit(repo, "reset", "--soft", mergeBase);
   const commitArgs = ["commit", "-m", title];
@@ -366,6 +508,7 @@ export function openPrAndWait(opts: {
   branch: string;
   title: string;
   body: string;
+  closes?: string[];
   onCreated?: (url: string) => void;
   retryDelayMs?: number;
 }): { url: string; checks: string } {
@@ -385,7 +528,21 @@ export function openPrAndWait(opts: {
     }
   }
   const title = stripAgentSignOff(opts.title);
-  const body = stripAgentSignOff(opts.body);
+  const tickets = normalizeCloses([
+    ...discoverBranchTickets({ repoDir: repo, base: opts.base, head: "HEAD" }),
+    ...(opts.closes ?? []),
+  ]);
+  const body = appendClosesToBody(stripAgentSignOff(opts.body), tickets);
+  const guard = preLandGuard({
+    repoDir: repo,
+    base: opts.base,
+    head: "HEAD",
+    body,
+    closes: opts.closes,
+  });
+  if (!guard.ok) {
+    throw new Error(guard.errors.join("\n"));
+  }
   const baseBranch = opts.base.replace(/^origin\//, "");
   const create = spawnSync(
     "gh",
@@ -653,30 +810,22 @@ export function formatPatchSeries(opts: {
   title: string;
   body?: string;
   trailers?: string[];
+  closes?: string[];
 }): { outDir: string; patches: string[] } {
   const repo = resolve(opts.repoDir);
   const outDir = resolve(opts.outDir);
+  const head = opts.head ?? "HEAD";
   const baseSha = mustGit(repo, "rev-parse", opts.base);
-  const headSha = mustGit(repo, "rev-parse", opts.head ?? "HEAD");
-  const raw = mustGit(
-    repo,
-    "log",
-    "--reverse",
-    "--format=%H%x1f%s%x1f%b%x1e",
-    `${baseSha}..${headSha}`,
-  );
-  const commits = raw
-    .split("\x1e")
-    .map((c) => c.replace(/^\n/, ""))
-    .filter((c) => c.trim() !== "")
-    .map((c) => {
-      const [sha = "", subject = "", body = ""] = c.split("\x1f");
-      return {
-        sha: sha.trim(),
-        subject: subject.trim(),
-        body: body.trimEnd(),
-      };
-    });
+  const headSha = mustGit(repo, "rev-parse", head);
+  const commits = readBranchCommits(repo, baseSha, headSha, true);
+  const tickets = normalizeCloses([
+    ...discoverBranchTickets({ repoDir: repo, base: opts.base, head }),
+    ...(opts.closes ?? []),
+  ]);
+  const allTrailers = [
+    ...(opts.trailers ?? []).filter(Boolean),
+    ...tickets.map((t) => `Closes ${t}`),
+  ];
 
   const authorName = runGit(repo, ["config", "user.name"]).stdout.trim() ||
     "seal";
@@ -713,7 +862,7 @@ export function formatPatchSeries(opts: {
       }
       hasStagedRed = false;
       const cleanBody = stripAgentSignOff(c.body);
-      const trailerBlock = (opts.trailers ?? []).filter(Boolean).join("\n");
+      const trailerBlock = allTrailers.join("\n");
       const fullBody = [cleanBody, trailerBlock].filter(Boolean).join("\n\n");
       const commitArgs = ["commit", "-m", stripAgentSignOff(c.subject)];
       if (fullBody) commitArgs.push("-m", fullBody);
@@ -742,7 +891,7 @@ export function formatPatchSeries(opts: {
         stripAgentSignOff(opts.title),
       );
       const cleanCoverBody = stripAgentSignOff(opts.body ?? "");
-      const trailerBlock = (opts.trailers ?? []).filter(Boolean).join("\n");
+      const trailerBlock = allTrailers.join("\n");
       const blurb = [cleanCoverBody, trailerBlock].filter(Boolean).join("\n\n");
       cover = cover.replace("*** BLURB HERE ***", blurb);
       writeFileSync(coverPath, cover);
@@ -758,8 +907,14 @@ export function formatPatchSeries(opts: {
   }
 }
 
-function parseFlags(args: string[]): Record<string, string> {
-  const out: Record<string, string> = {};
+type ParsedFlags = {
+  single: Record<string, string>;
+  multi: Record<string, string[]>;
+};
+
+function parseFlags(args: string[]): ParsedFlags {
+  const single: Record<string, string> = {};
+  const multi: Record<string, string[]> = {};
   for (let i = 0; i < args.length; i++) {
     const k = args[i];
     if (!k?.startsWith("--")) {
@@ -767,9 +922,12 @@ function parseFlags(args: string[]): Record<string, string> {
     }
     const v = args[++i];
     if (v === undefined) throw new Error(`missing value for ${k}`);
-    out[k.slice(2)] = v;
+    const name = k.slice(2);
+    single[name] = v;
+    (multi[name] ??= []).push(v);
   }
-  return out;
+  if (multi.closes) normalizeCloses(multi.closes);
+  return { single, multi };
 }
 
 function resolveBody(
@@ -797,7 +955,8 @@ function main(argv: string[]): number {
     );
     return 2;
   }
-  const f = parseFlags(rest);
+  const { single: f, multi } = parseFlags(rest);
+  const closes = multi.closes ?? [];
   const repoDir = f.repo ?? process.cwd();
   if (sub === "clean-clone") {
     if (!f.cmd) throw new Error("clean-clone requires --cmd");
@@ -805,20 +964,28 @@ function main(argv: string[]): number {
     return r.status;
   }
   if (sub === "format-body") {
-    process.stdout.write(
+    const baseBody = resolveBody(f, repoDir) ??
       formatPrBody({
         repoDir,
         what: f.what ?? "",
         why: f.why ?? "",
         proof: f.proof ?? "",
-      }),
+      });
+    process.stdout.write(
+      appendClosesToBody(stripAgentSignOff(baseBody), closes),
     );
     return 0;
   }
   if (sub === "pre-land") {
     if (!f.base) throw new Error("pre-land requires --base");
     const body = resolveBody(f, repoDir);
-    const res = preLandGuard({ repoDir, base: f.base, head: f.head, body });
+    const res = preLandGuard({
+      repoDir,
+      base: f.base,
+      head: f.head,
+      body,
+      closes,
+    });
     for (const err of res.errors) console.error(err);
     return res.ok ? 0 : 1;
   }
@@ -845,7 +1012,8 @@ function main(argv: string[]): number {
       outDir: f.out,
       title: f.title,
       body,
-      trailers: f.trailer ? [f.trailer] : [],
+      trailers: multi.trailer ?? [],
+      closes,
     });
     for (const p of res.patches) console.log(p);
     return 0;
@@ -862,6 +1030,7 @@ function main(argv: string[]): number {
       title: f.title,
       body,
       remoteSha: f["remote-sha"],
+      closes,
     });
     return 0;
   }
@@ -879,6 +1048,7 @@ function main(argv: string[]): number {
       branch: f.branch,
       title: f.title,
       body,
+      closes,
       onCreated: (url) => console.log(url),
     });
     if (res.checks) console.log(res.checks);

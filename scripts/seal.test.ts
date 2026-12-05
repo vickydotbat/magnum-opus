@@ -1081,7 +1081,16 @@ test("format-body, squash, and format-patch preserve repeatable --closes, dedupe
 
     const empty = spawnSync(
       runTs,
-      [sealScript, "format-body", "--repo", dir, "--body", "Hi", "--closes", ""],
+      [
+        sealScript,
+        "format-body",
+        "--repo",
+        dir,
+        "--body",
+        "Hi",
+        "--closes",
+        "",
+      ],
       { encoding: "utf8" },
     );
     assert.notEqual(empty.status, 0, "empty --closes must fail fast");
@@ -1191,7 +1200,11 @@ test("format-body, squash, and format-patch preserve repeatable --closes, dedupe
       ],
       { encoding: "utf8" },
     );
-    assert.equal(fpRun.status, 0, `format-patch should exit 0: ${fpRun.stderr}`);
+    assert.equal(
+      fpRun.status,
+      0,
+      `format-patch should exit 0: ${fpRun.stderr}`,
+    );
     const cover = readFileSync(join(outDir, "0000-cover-letter.patch"), "utf8");
     assert.match(cover, /^Closes #42$/m);
   } finally {
