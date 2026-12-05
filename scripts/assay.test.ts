@@ -1,3 +1,4 @@
+// proves: assay/phase-0-gates-and-baseline, assay/isolated-review-axes, assay/verify-claims-and-gate-blockers, assay/bounded-fix-loop, assay/terminal-handoff
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -5,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -323,3 +325,95 @@ test("gates runs verified commands with CI=1 and flags repo-mutating commands", 
     cleanup();
   }
 });
+
+const assaySkill = join(root, "plugins/magnum-opus/skills/assay/SKILL.md");
+
+test("assay skill exists with valid header and bounded review-and-fix steps", () => {
+  assert.ok(
+    existsSync(assaySkill),
+    "plugins/magnum-opus/skills/assay/SKILL.md should exist",
+  );
+  const content = readFileSync(assaySkill, "utf8");
+  assert.match(content, /^name: assay$/m);
+  assert.match(content, /1\. \*\*Phase 0 gates and baseline\*\*/);
+  assert.match(content, /2\. \*\*Isolated review axes\*\*/);
+  assert.match(content, /3\. \*\*Verify claims and gate blockers\*\*/);
+  assert.match(content, /4\. \*\*Bounded fix loop\*\*/);
+  assert.match(content, /5\. \*\*Terminal handoff\*\*/);
+});
+
+test("scope enables fastPath on small safe diffs and causeCheckTrigger on bug-fix diffs", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    git(dir, "switch", "-c", "feat/small-safe");
+    writeFileSync(join(dir, "helper.ts"), "export const x = 1;\n");
+    git(dir, "add", "helper.ts");
+    git(dir, "commit", "-m", "Slice 1 of 1: add helper");
+
+    const smallRun = runAssay(["scope", "--repo", dir]);
+    assert.equal(smallRun.status, 0);
+    const small = JSON.parse(smallRun.stdout);
+    assert.equal(small.fastPath, true);
+    assert.equal(small.causeCheckTrigger, false);
+
+    git(dir, "switch", "main");
+    git(dir, "switch", "-c", "feat/bugfix");
+    writeFileSync(
+      join(dir, "helper.ts"),
+      "export function parse(v: string) {\n  try { return JSON.parse(v); } catch (e) { return null; }\n}\n",
+    );
+    git(dir, "add", "helper.ts");
+    git(dir, "commit", "-m", "Fix: handle invalid json fallback");
+
+    const fixRun = runAssay(["scope", "--repo", dir]);
+    assert.equal(fixRun.status, 0);
+    const fixScope = JSON.parse(fixRun.stdout);
+    assert.equal(fixScope.causeCheckTrigger, true);
+    assert.equal(fixScope.fastPath, false);
+  } finally {
+    cleanup();
+  }
+});
+
+test("verify-claims --run-repro drops non-reproducing blockers and keeps reproducible ones", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    writeFileSync(join(dir, "bug.ts"), "export const broken = true;\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-m", "Add bug.ts");
+
+    const claims = [
+      {
+        file: "bug.ts",
+        line: 1,
+        severity: "blocker",
+        message: "reproducible bug",
+        repro: "test ! -f bug.ts",
+      },
+      {
+        file: "bug.ts",
+        line: 1,
+        severity: "blocker",
+        message: "unproven bug that passes repro",
+        repro: "test -f bug.ts",
+      },
+    ];
+    const r = runAssay([
+      "verify-claims",
+      "--repo",
+      dir,
+      "--run-repro",
+      "--claims-json",
+      JSON.stringify(claims),
+    ]);
+    assert.equal(r.status, 0, `verify-claims --run-repro failed: ${r.stderr}`);
+    const data = JSON.parse(r.stdout);
+    assert.equal(data.accepted.length, 1);
+    assert.equal(data.accepted[0].message, "reproducible bug");
+    assert.equal(data.rejected.length, 1);
+    assert.match(data.rejected[0].reason, /did not reproduce/i);
+  } finally {
+    cleanup();
+  }
+});
+
