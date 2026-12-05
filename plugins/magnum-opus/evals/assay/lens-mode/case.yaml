@@ -1,0 +1,8 @@
+# Given a feature branch with a failing gate
+# When the person invokes assay with --lens
+# Then zero edits and zero commits are made and findings are reported in the terminal
+schema_version: "2"
+name: lens-mode
+proves: [assay/terminal-handoff]
+context:
+  scaffold_script: scaffold.sh

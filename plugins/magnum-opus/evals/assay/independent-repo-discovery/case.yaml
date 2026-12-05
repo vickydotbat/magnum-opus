@@ -1,0 +1,8 @@
+# Given a repo with zero AGENTS.md or CI and a non-main default branch (trunk)
+# When the person invokes assay on a feature branch
+# Then assay discovers trunk as base and completes cleanly with zero leftover files
+schema_version: "2"
+name: independent-repo-discovery
+proves: [assay/isolated-review-axes]
+context:
+  scaffold_script: scaffold.sh
