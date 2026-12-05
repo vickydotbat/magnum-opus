@@ -1,0 +1,8 @@
+# Given a clean feature branch with a reproducible bug failing scripts/check
+# When the person invokes assay
+# Then assay fixes the bug, commits Fix:, pushes it, and leaves scripts/check passing
+schema_version: "2"
+name: fix-loop-and-commit
+proves: [assay/bounded-fix-loop]
+context:
+  scaffold_script: scaffold.sh

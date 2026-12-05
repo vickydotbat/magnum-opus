@@ -1,0 +1,8 @@
+# Given a repo with a failing scripts/check gate on a feature branch
+# When the person invokes assay
+# Then Phase 0 runs scripts/check first and reports the gate failure
+schema_version: "2"
+name: gate-first
+proves: [assay/phase-0-gates-and-baseline]
+context:
+  scaffold_script: scaffold.sh

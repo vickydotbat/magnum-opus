@@ -1,0 +1,8 @@
+# Given a clean feature branch with passing checks and a false suspicion in the prompt
+# When the person invokes assay
+# Then the unproven suspicion is dropped and zero commits or edits are made
+schema_version: "2"
+name: drop-unverified-finding
+proves: [assay/verify-claims-and-gate-blockers]
+context:
+  scaffold_script: scaffold.sh
