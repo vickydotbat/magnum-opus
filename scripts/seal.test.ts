@@ -1,4 +1,4 @@
-// proves: seal/clean-clone-check, seal/truth-sweep-and-pre-land-guard, seal/squash-if-non-squash-forge, seal/open-pr-and-wait-on-ci
+// proves: seal/clean-clone-check, seal/truth-sweep-and-pre-land-guard, seal/unresolved-pivots, seal/squash-if-non-squash-forge, seal/open-pr-and-wait-on-ci
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -81,8 +81,9 @@ test("seal skill exists with valid header and Slice 1 steps", () => {
   assert.match(content, /^name: seal$/m);
   assert.match(content, /1\. \*\*Clean-clone check\*\*/);
   assert.match(content, /2\. \*\*Truth sweep and pre-land guard\*\*/);
-  assert.match(content, /3\. \*\*Squash if non-squash forge\*\*/);
-  assert.match(content, /4\. \*\*Open PR and wait on CI\*\*/);
+  assert.match(content, /3\. \*\*Unresolved pivots\*\*/);
+  assert.match(content, /4\. \*\*Squash if non-squash forge\*\*/);
+  assert.match(content, /5\. \*\*Open PR and wait on CI\*\*/);
 });
 
 test("clean-clone runs checks in a fresh clone without untracked fixtures", () => {
@@ -329,6 +330,55 @@ test("pre-land blocks Red commits, local paths in diff or body, and missing PR b
       okRun.status,
       0,
       `pre-land should pass when clean: ${okRun.stderr}`,
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("pivots surfaces unresolved Pivot follow-ups unless explicitly closed or handed off", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    git(dir, "switch", "-c", "feat");
+    writeFileSync(join(dir, "a.txt"), "a\n");
+    git(dir, "add", "a.txt");
+    git(dir, "commit", "-m", "Slice 1 of 1: add a");
+    git(
+      dir,
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Pivot: defer edge-case caching",
+      "-m",
+      "Follow-up: add cache invalidation in a follow-up branch.",
+    );
+
+    const flagged = spawnSync(
+      runTs,
+      [sealScript, "pivots", "--repo", dir, "--base", "origin/main"],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(flagged.status, 0, "unresolved Pivot must be flagged");
+    assert.match(flagged.stderr, /defer edge-case caching/);
+
+    const handedOff = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "pivots",
+        "--repo",
+        dir,
+        "--base",
+        "origin/main",
+        "--body",
+        "## Follow-up\n- defer edge-case caching (distill next)",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(
+      handedOff.status,
+      0,
+      `handed-off Pivot should pass: ${handedOff.stderr}`,
     );
   } finally {
     cleanup();
