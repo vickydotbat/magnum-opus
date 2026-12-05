@@ -455,3 +455,97 @@ test("assay eval cases exist, parse cleanly, and their scaffolds run in isolated
     }
   }
 });
+
+test("scope preserves full filename on unstaged dirty working tree", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    writeFileSync(join(dir, "alpha.ts"), "export const a = 1;\n");
+    git(dir, "add", "alpha.ts");
+    git(dir, "commit", "-m", "Add alpha");
+    git(dir, "switch", "-c", "feat/dirty");
+    writeFileSync(join(dir, "alpha.ts"), "export const a = 2;\n");
+
+    const r = runAssay(["scope", "--repo", dir]);
+    assert.equal(r.status, 0);
+    const data = JSON.parse(r.stdout);
+    assert.equal(data.dirty, true);
+    assert.ok(
+      data.files.includes("alpha.ts"),
+      `expected alpha.ts without truncation, got: ${
+        JSON.stringify(data.files)
+      }`,
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("leads skips non-executable doc citations and eval runners", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    writeFileSync(join(dir, "scripts/check"), "#!/bin/sh\necho ok\n");
+    chmodSync(join(dir, "scripts/check"), 0o755);
+    writeFileSync(join(dir, "scripts/eval"), "#!/bin/sh\necho eval\n");
+    chmodSync(join(dir, "scripts/eval"), 0o755);
+    writeFileSync(join(dir, "scripts/foo.test.ts"), "// non-executable test\n");
+    writeFileSync(
+      join(dir, "AGENTS.md"),
+      [
+        "Run `scripts/check` before push.",
+        "Run `scripts/eval --front-to-back` for live evals.",
+        "`scripts/foo.test.ts` proves it.",
+        "Run `scripts/nonexistent` for old stuff.",
+      ].join("\n"),
+    );
+
+    const r = runAssay(["leads", "--repo", dir]);
+    assert.equal(r.status, 0);
+    const data = JSON.parse(r.stdout);
+    const cmds = data.verifiedCommands.map((c: { command: string }) =>
+      c.command
+    );
+    assert.ok(cmds.includes("scripts/check"));
+    assert.ok(!cmds.some((c: string) => c.includes("eval")));
+    assert.ok(!cmds.includes("scripts/foo.test.ts"));
+    const stale = data.staleLeads.map((s: { lead: string }) => s.lead);
+    assert.ok(stale.includes("scripts/nonexistent"));
+    assert.ok(!stale.includes("scripts/foo.test.ts"));
+  } finally {
+    cleanup();
+  }
+});
+
+test("verify-claims --run-repro rejects missing repro and command-not-found (127)", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    writeFileSync(join(dir, "a.ts"), "export const x = 1;\n");
+    git(dir, "add", "a.ts");
+    git(dir, "commit", "-m", "Add a.ts");
+
+    const claims = [
+      { file: "a.ts", line: 1, severity: "blocker", message: "no repro" },
+      {
+        file: "a.ts",
+        line: 1,
+        severity: "blocker",
+        message: "broken repro",
+        repro: "definitely_missing_command_xyz_123",
+      },
+    ];
+    const r = runAssay([
+      "verify-claims",
+      "--repo",
+      dir,
+      "--run-repro",
+      "--claims-json",
+      JSON.stringify(claims),
+    ]);
+    assert.equal(r.status, 0);
+    const data = JSON.parse(r.stdout);
+    assert.equal(data.accepted.length, 0);
+    assert.equal(data.rejected.length, 2);
+  } finally {
+    cleanup();
+  }
+});

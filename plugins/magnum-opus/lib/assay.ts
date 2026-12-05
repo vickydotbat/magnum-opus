@@ -8,7 +8,14 @@
 //   lib/run-ts lib/assay.ts baseline [--repo <dir>] [--base <ref>] [--lens]
 //   lib/run-ts lib/assay.ts verify-claims [--repo <dir>] [--claims <file> | --claims-json <json>] [--strict]
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import {
+  accessSync,
+  constants,
+  existsSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+} from "node:fs";
 import { join, relative, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -165,7 +172,8 @@ function defaultBranchShortName(base: string): string {
 }
 
 function statusPaths(repo: string): string[] {
-  const raw = gitStdout(repo, ["status", "--porcelain"]);
+  const r = runGit(repo, ["status", "--porcelain"]);
+  const raw = r.status === 0 ? (r.stdout ?? "").replace(/\r?\n$/, "") : "";
   if (!raw) return [];
   return raw
     .split("\n")
@@ -262,11 +270,15 @@ export function inspectScope(opts: {
 function isExecutableOrScript(fullPath: string): boolean {
   if (!existsSync(fullPath)) return false;
   try {
-    return statSync(fullPath).isFile();
+    if (!statSync(fullPath).isFile()) return false;
+    accessSync(fullPath, constants.X_OK);
+    return true;
   } catch {
     return false;
   }
 }
+
+const NON_GATE_LEAD_RE = /(?:^|\/)scripts\/eval(?:\s|$)/;
 
 export function discoverLeads(repoDir: string): LeadsResult {
   const repo = resolve(repoDir);
@@ -300,9 +312,10 @@ export function discoverLeads(repoDir: string): LeadsResult {
       );
       if (scriptMatch) {
         const relScript = scriptMatch[1]!;
+        if (NON_GATE_LEAD_RE.test(token)) continue;
         if (isExecutableOrScript(join(repo, relScript))) {
-          addVerified(token, doc, `${relScript} exists on disk`);
-        } else {
+          addVerified(token, doc, `${relScript} is executable on disk`);
+        } else if (!existsSync(join(repo, relScript))) {
           addStale(token, doc, `${relScript} does not exist on disk`);
         }
       }
@@ -380,7 +393,7 @@ export function runGates(opts: {
   timeoutMs?: number;
 }): GatesRunResult {
   const repo = resolve(opts.repoDir);
-  const timeout = opts.timeoutMs ?? 60_000;
+  const timeout = opts.timeoutMs ?? 300_000;
   const results: GateResult[] = [];
   let ok = true;
 
@@ -448,7 +461,7 @@ function walkRepoFiles(dir: string, rootDir: string, out: string[]): void {
 function matchDefSymbol(line: string): string | undefined {
   for (const re of DEF_PATTERNS) {
     const m = line.match(re);
-    if (m && m[1] && m[1].length >= 2) return m[1];
+    if (m && m[1] && m[1].length >= 3) return m[1];
   }
   return undefined;
 }
@@ -496,7 +509,7 @@ export function sliceCallers(opts: {
       currentFile = line.slice(6).trim();
       continue;
     }
-    if (!currentFile) continue;
+    if (!currentFile || TEST_FILE_RE.test(currentFile)) continue;
     const hunk = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/);
     if (hunk) {
       const startLine = Number.parseInt(hunk[1] ?? "1", 10);
@@ -524,12 +537,18 @@ export function sliceCallers(opts: {
 
   const allFiles: string[] = [];
   walkRepoFiles(repo, repo, allFiles);
+  // Prioritize non-test callers so production references are never crowded out.
+  allFiles.sort((a, b) =>
+    Number(TEST_FILE_RE.test(a)) - Number(TEST_FILE_RE.test(b))
+  );
 
+  const MAX_CALLERS_PER_SYMBOL = 15;
   const callers: SymbolCallers[] = [];
   for (const [symbol, definedIn] of symbols.entries()) {
     const wordRe = new RegExp(`\\b${symbol}\\b`);
     const hits: CallerHit[] = [];
     for (const file of allFiles) {
+      if (hits.length >= MAX_CALLERS_PER_SYMBOL) break;
       if (file === definedIn) continue;
       let content = "";
       try {
@@ -539,6 +558,7 @@ export function sliceCallers(opts: {
       }
       const lines = content.split("\n");
       for (let i = 0; i < lines.length; i++) {
+        if (hits.length >= MAX_CALLERS_PER_SYMBOL) break;
         const text = lines[i] ?? "";
         if (wordRe.test(text)) {
           hits.push({
@@ -732,13 +752,28 @@ export function verifyClaims(opts: {
       });
       continue;
     }
-    if (opts.runRepro && typeof c.repro === "string" && c.repro.trim() !== "") {
+    if (opts.runRepro) {
+      if (typeof c.repro !== "string" || c.repro.trim() === "") {
+        rejected.push({
+          claim: raw,
+          reason: "missing repro command under --run-repro",
+        });
+        continue;
+      }
       const r = spawnSync("sh", ["-c", c.repro], {
         cwd: repo,
         encoding: "utf8",
         timeout,
         env: { ...cleanGitEnv(), CI: "1" },
       });
+      if (r.status === null || r.status === 126 || r.status === 127) {
+        rejected.push({
+          claim: raw,
+          reason:
+            `repro command failed to execute (status ${r.status}): ${c.repro}`,
+        });
+        continue;
+      }
       if (r.status === 0) {
         rejected.push({
           claim: raw,
