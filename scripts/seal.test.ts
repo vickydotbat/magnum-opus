@@ -1,4 +1,4 @@
-// proves: seal/clean-clone-check, seal/truth-sweep-and-pre-land-guard, seal/unresolved-pivots, seal/squash-if-non-squash-forge, seal/open-pr-and-wait-on-ci
+// proves: seal/clean-clone-check, seal/truth-sweep-and-pre-land-guard, seal/unresolved-pivots, seal/squash-if-non-squash-forge, seal/open-pr-and-wait-on-ci, seal/patch-series-fallback
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -84,6 +84,7 @@ test("seal skill exists with valid header and Slice 1 steps", () => {
   assert.match(content, /3\. \*\*Unresolved pivots\*\*/);
   assert.match(content, /4\. \*\*Squash if non-squash forge\*\*/);
   assert.match(content, /5\. \*\*Open PR and wait on CI\*\*/);
+  assert.match(content, /6\. \*\*Patch-series fallback\*\*/);
 });
 
 test("clean-clone runs checks in a fresh clone without untracked fixtures", () => {
@@ -379,6 +380,66 @@ test("pivots surfaces unresolved Pivot follow-ups unless explicitly closed or ha
       handedOff.status,
       0,
       `handed-off Pivot should pass: ${handedOff.stderr}`,
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("format-patch writes bisectable patch series with cover letter, trailers, and no Plan/Pivot/Red/Sign-off", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    git(dir, "remote", "remove", "origin");
+    git(dir, "switch", "-c", "feat");
+    git(dir, "commit", "--allow-empty", "-m", "Plan: add feature");
+    git(dir, "commit", "--allow-empty", "-m", "Pivot: adjust scope");
+    writeFileSync(join(dir, "test.txt"), "red test\n");
+    git(dir, "add", "test.txt");
+    git(dir, "commit", "-m", "Red 1 of 1: failing test");
+    writeFileSync(join(dir, "impl.txt"), "impl\n");
+    git(dir, "add", "impl.txt");
+    git(dir, "commit", "-m", "Slice 1 of 1: add feature");
+
+    const outDir = join(dir, ".patches");
+    const r = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "format-patch",
+        "--repo",
+        dir,
+        "--base",
+        "main",
+        "--out",
+        outDir,
+        "--title",
+        "Add feature",
+        "--body",
+        "Summary of feature.",
+        "--trailer",
+        "Refs: #123",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(r.status, 0, `format-patch should exit 0: ${r.stderr}`);
+
+    const cover = readFileSync(join(outDir, "0000-cover-letter.patch"), "utf8");
+    assert.match(cover, /Add feature/);
+    assert.match(cover, /Summary of feature\./);
+    assert.doesNotMatch(cover, /Signed-off-by:/i);
+
+    const patch1 = readFileSync(
+      join(outDir, "0001-Slice-1-of-1-add-feature.patch"),
+      "utf8",
+    );
+    assert.match(patch1, /Refs: #123/);
+    assert.match(patch1, /test\.txt/);
+    assert.match(patch1, /impl\.txt/);
+    assert.doesNotMatch(patch1, /Signed-off-by:/i);
+    assert.equal(
+      existsSync(join(outDir, "0002-Slice-1-of-1-add-feature.patch")),
+      false,
+      "Plan, Pivot, and Red commits should be omitted/folded",
     );
   } finally {
     cleanup();
