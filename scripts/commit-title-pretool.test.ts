@@ -77,7 +77,7 @@ function hook(script: string, event: unknown, ...args: string[]) {
   const input = typeof event === "string" ? event : JSON.stringify(event);
   const cmd = [runTs, "--hook", join(plugin, "hooks", script), ...args]
     .map((a) => `'${a}'`).join(" ");
-  const r = spawnSync("sh", ["-c", `${cmd}; true`], {
+  const r = spawnSync("sh", ["-c", cmd], {
     cwd: plugin,
     input,
     encoding: "utf8",
@@ -297,6 +297,78 @@ test("fails open on --no-edit, --fixup=, Merge/fixup! titles, unexpanded $MSG, n
       "antigravity.ts",
       agy(scratch, 'git commit -m "bad"'),
       "PreToolUse",
+    ),
+  );
+});
+
+test("handles trailing backslash, chained heredocs, --no-edit with -m, ANSI-C escapes, wrappers, -S/-t, --work-tree, pushd/popd, and nested $(...)", () => {
+  const { plan, other } = planRepo();
+  assertClaudePasses(
+    hook("commit-title-pretool.ts", claude(plan, "echo \\")),
+  );
+  assertClaudeDenied(
+    hook(
+      "commit-title-pretool.ts",
+      claude(plan, "git commit -F - <<'EOF' && true\nbad chained\nEOF"),
+    ),
+    "bad chained",
+  );
+  assertClaudePasses(
+    hook(
+      "commit-title-pretool.ts",
+      claude(
+        plan,
+        "cat <<'N' >/dev/null && git commit -F - <<'EOF'\nnote\nN\nSlice 1 of 2: ok\nEOF",
+      ),
+    ),
+  );
+  assertClaudeDenied(
+    hook(
+      "commit-title-pretool.ts",
+      claude(plan, 'git commit --no-edit -m "bad no-edit"'),
+    ),
+    "bad no-edit",
+  );
+  assertClaudeDenied(
+    hook(
+      "commit-title-pretool.ts",
+      claude(plan, "git commit -m $'don\\'t do this'"),
+    ),
+    "don't do this",
+  );
+  for (
+    const cmd of [
+      'git -P commit -m "bad global"',
+      'git -ccore.hooksPath=/dev/null commit -m "bad global"',
+      'env -- git commit -m "bad global"',
+      'rtk git commit -m "bad global"',
+      'git commit -m "$(echo \'a"b\')" && git commit -m "bad global"',
+    ]
+  ) {
+    assertClaudeDenied(
+      hook("commit-title-pretool.ts", claude(plan, cmd)),
+      "bad global",
+    );
+  }
+  assertClaudePasses(
+    hook(
+      "commit-title-pretool.ts",
+      claude(plan, 'git commit -Smykey -tmsg.txt -m "Slice 1 of 2: ok"'),
+    ),
+  );
+  assertClaudePasses(
+    hook(
+      "commit-title-pretool.ts",
+      claude(
+        plan,
+        `git --git-dir=${other}/.git --work-tree=${other} commit -m "normal msg"`,
+      ),
+    ),
+  );
+  assertClaudePasses(
+    hook(
+      "commit-title-pretool.ts",
+      claude(plan, `pushd ${other} && git commit -m "normal msg" && popd`),
     ),
   );
 });

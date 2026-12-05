@@ -48,6 +48,79 @@ function unescapeAnsiC(s: string): string {
   return out;
 }
 
+function skipBacktick(src: string, start: number): number | null {
+  let i = start + 1;
+  while (i < src.length) {
+    const c = src[i] ?? "";
+    if (c === "\\") {
+      i += 2;
+      continue;
+    }
+    if (c === "`") return i + 1;
+    i++;
+  }
+  return null;
+}
+
+function skipDollarParen(src: string, start: number): number | null {
+  let i = start + 2;
+  let depth = 1;
+  while (i < src.length && depth > 0) {
+    const c = src[i] ?? "";
+    if (c === "\\") {
+      i += 2;
+      continue;
+    }
+    if (c === "'") {
+      const close = src.indexOf("'", i + 1);
+      if (close < 0) return null;
+      i = close + 1;
+      continue;
+    }
+    if (c === '"') {
+      i++;
+      while (i < src.length && src[i] !== '"') {
+        const ch = src[i] ?? "";
+        if (ch === "\\") {
+          i += 2;
+          continue;
+        }
+        if (ch === "$" && src[i + 1] === "(") {
+          const next = skipDollarParen(src, i);
+          if (next === null) return null;
+          i = next;
+          continue;
+        }
+        if (ch === "`") {
+          const next = skipBacktick(src, i);
+          if (next === null) return null;
+          i = next;
+          continue;
+        }
+        i++;
+      }
+      if (i >= src.length) return null;
+      i++;
+      continue;
+    }
+    if (c === "$" && src[i + 1] === "(") {
+      depth++;
+      i += 2;
+      continue;
+    }
+    if (c === "`") {
+      const next = skipBacktick(src, i);
+      if (next === null) return null;
+      i = next;
+      continue;
+    }
+    if (c === "(") depth++;
+    else if (c === ")") depth--;
+    i++;
+  }
+  return depth === 0 ? i : null;
+}
+
 function readWord(
   src: string,
   start: number,
@@ -68,7 +141,21 @@ function readWord(
       quoted = true;
       const ansi = c === "$";
       i += ansi ? 2 : 1;
-      const close = src.indexOf("'", i);
+      let close = -1;
+      if (!ansi) {
+        close = src.indexOf("'", i);
+      } else {
+        for (let k = i; k < src.length; k++) {
+          if (src[k] === "\\") {
+            k++;
+            continue;
+          }
+          if (src[k] === "'") {
+            close = k;
+            break;
+          }
+        }
+      }
       if (close < 0) return null;
       const raw = src.slice(i, close);
       text += ansi ? unescapeAnsiC(raw) : raw;
@@ -80,7 +167,7 @@ function readWord(
       i++;
       while (i < src.length && src[i] !== '"') {
         const ch = src[i] ?? "";
-        if (ch === "\\" && i + 1 < src.length) {
+        if (ch === "\\") {
           const n = src[i + 1] ?? "";
           if (n === "\n") {
             i += 2;
@@ -92,7 +179,23 @@ function readWord(
             continue;
           }
         }
-        if (ch === "$" || ch === "`") expands = true;
+        if (ch === "$" && src[i + 1] === "(") {
+          const next = skipDollarParen(src, i);
+          if (next === null) return null;
+          expands = true;
+          text += src.slice(i, next);
+          i = next;
+          continue;
+        }
+        if (ch === "`") {
+          const next = skipBacktick(src, i);
+          if (next === null) return null;
+          expands = true;
+          text += src.slice(i, next);
+          i = next;
+          continue;
+        }
+        if (ch === "$") expands = true;
         text += ch;
         i++;
       }
@@ -102,7 +205,10 @@ function readWord(
     }
     if (c === "\\") {
       quoted = true;
-      if (i + 1 >= src.length) break;
+      if (i + 1 >= src.length) {
+        i++;
+        break;
+      }
       const n = src[i + 1] ?? "";
       if (n === "\n") {
         i += 2;
@@ -123,7 +229,12 @@ function readWord(
 function segments(src: string): Segment[] | null {
   const out: Segment[] = [];
   let words: Word[] = [];
-  let pendingHeredocs: { tag: string; tabs: boolean; quoted: boolean }[] = [];
+  let pendingHeredocs: {
+    tag: string;
+    tabs: boolean;
+    quoted: boolean;
+    target: Heredoc[];
+  }[] = [];
   let segHeredocs: Heredoc[] = [];
 
   const close = (sep: string) => {
@@ -158,6 +269,7 @@ function segments(src: string): Segment[] | null {
         tag: tag.word.text,
         tabs: doc[1] === "-",
         quoted: tag.quoted,
+        target: segHeredocs,
       });
       i = tag.next;
       continue;
@@ -174,8 +286,9 @@ function segments(src: string): Segment[] | null {
     }
     const sep = SEPS.find((s) => src.startsWith(s, i));
     if (sep) {
+      close(sep);
+      i += sep.length;
       if (sep === "\n" && pendingHeredocs.length > 0) {
-        i += sep.length;
         for (const h of pendingHeredocs) {
           const lines: string[] = [];
           while (i < src.length) {
@@ -187,17 +300,13 @@ function segments(src: string): Segment[] | null {
             lines.push(line);
           }
           const body = lines.join("\n") + (lines.length ? "\n" : "");
-          segHeredocs.push({
+          h.target.push({
             text: body,
             expands: !h.quoted && hasExpansion(body),
           });
         }
         pendingHeredocs = [];
-        close(sep);
-        continue;
       }
-      close(sep);
-      i += sep.length;
       continue;
     }
     const w = readWord(src, i);
@@ -211,11 +320,17 @@ function segments(src: string): Segment[] | null {
 
 const ENV_ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
-function stripWrappers(words: Word[]): Word[] {
+function stripWrappers(
+  words: Word[],
+): { words: Word[]; hasGitDirEnv: boolean } {
   let i = 0;
+  let hasGitDirEnv = false;
   while (i < words.length) {
     const t = words[i]?.text ?? "";
     if (ENV_ASSIGN.test(t)) {
+      if (t.startsWith("GIT_DIR=") || t.startsWith("GIT_WORK_TREE=")) {
+        hasGitDirEnv = true;
+      }
       i++;
       continue;
     }
@@ -223,9 +338,21 @@ function stripWrappers(words: Word[]): Word[] {
       i++;
       while (i < words.length) {
         const a = words[i]?.text ?? "";
-        if (ENV_ASSIGN.test(a) || a === "-i") i++;
-        else if (a === "-u" || a === "--unset") i += 2;
-        else break;
+        if (ENV_ASSIGN.test(a)) {
+          if (a.startsWith("GIT_DIR=") || a.startsWith("GIT_WORK_TREE=")) {
+            hasGitDirEnv = true;
+          }
+          i++;
+        } else if (a === "-i") {
+          i++;
+        } else if (a === "-u" || a === "--unset") {
+          i += 2;
+        } else if (a === "--") {
+          i++;
+          break;
+        } else {
+          break;
+        }
       }
       continue;
     }
@@ -234,13 +361,23 @@ function stripWrappers(words: Word[]): Word[] {
       while (i < words.length && words[i]?.text === "-p") i++;
       continue;
     }
-    if (t === "rtk" && words[i + 1]?.text === "proxy") {
-      i += 2;
-      continue;
+    if (t === "rtk") {
+      const sub = words[i + 1]?.text ?? "";
+      if (
+        sub === "proxy" || sub === "err" || sub === "test" ||
+        sub === "summary" || sub === "run"
+      ) {
+        i += 2;
+        continue;
+      }
+      if (sub && !sub.startsWith("-")) {
+        i += 1;
+        continue;
+      }
     }
     break;
   }
-  return words.slice(i);
+  return { words: words.slice(i), hasGitDirEnv };
 }
 
 const GLOBAL_VALUED = new Set([
@@ -255,6 +392,7 @@ const GLOBAL_VALUED = new Set([
 
 const GLOBAL_FLAGS = new Set([
   "-p",
+  "-P",
   "--paginate",
   "--no-pager",
   "--bare",
@@ -269,7 +407,6 @@ const GLOBAL_FLAGS = new Set([
 ]);
 
 const FAIL_OPEN_FLAGS = new Set([
-  "--no-edit",
   "--fixup",
   "--squash",
   "--reuse-message",
@@ -303,11 +440,14 @@ function checkGitCommit(
   words: Word[],
   heredocs: Heredoc[],
   baseDir: string,
+  hasGitDirEnv = false,
 ): Verdict {
   if (words.length === 0 || basename(words[0]?.text ?? "") !== "git") {
     return PASS;
   }
   let cmdDir = baseDir;
+  let explicitGitDir = hasGitDirEnv;
+  let explicitWorkTree = false;
   let i = 1;
   while (i < words.length) {
     const w = words[i] as Word;
@@ -325,12 +465,40 @@ function checkGitCommit(
       i++;
       continue;
     }
+    if (t.startsWith("-c") && t.length > 2) {
+      i++;
+      continue;
+    }
+    if (t === "--work-tree") {
+      const next = words[++i];
+      if (!next || next.expands) return PASS;
+      cmdDir = resolve(baseDir, next.text);
+      explicitWorkTree = true;
+      i++;
+      continue;
+    }
+    if (t.startsWith("--work-tree=")) {
+      if (w.expands) return PASS;
+      cmdDir = resolve(baseDir, t.slice(12));
+      explicitWorkTree = true;
+      i++;
+      continue;
+    }
+    if (t === "--git-dir") {
+      i += 2;
+      explicitGitDir = true;
+      continue;
+    }
+    if (t.startsWith("--git-dir=")) {
+      i++;
+      explicitGitDir = true;
+      continue;
+    }
     if (GLOBAL_VALUED.has(t)) {
       i += 2;
       continue;
     }
     if (
-      t.startsWith("--git-dir=") || t.startsWith("--work-tree=") ||
       t.startsWith("--namespace=") || t.startsWith("--super-prefix=") ||
       t.startsWith("--config-env=") || t.startsWith("--exec-path=")
     ) {
@@ -344,6 +512,7 @@ function checkGitCommit(
     if (t.startsWith("-")) return PASS;
     break;
   }
+  if (explicitGitDir && !explicitWorkTree) return PASS;
   if (words[i]?.text !== "commit") return PASS;
   i++;
 
@@ -393,6 +562,10 @@ function checkGitCommit(
       for (let j = 1; j < t.length; j++) {
         const ch = t[j] ?? "";
         if (ch === "C" || ch === "c" || ch === "h") return PASS;
+        if (ch === "S" || ch === "u" || ch === "t") {
+          if (ch === "t" && j + 1 >= t.length) i++;
+          break;
+        }
         if (ch === "m") {
           const rest = t.slice(j + 1);
           if (rest) {
@@ -424,6 +597,21 @@ function checkGitCommit(
   return { kind: "refuse", message: steer(title) };
 }
 
+function resolveCd(
+  dir: string | null,
+  target: Word | undefined,
+): string | null {
+  if (
+    !target || target.expands || target.text === "-" ||
+    target.text.startsWith("~")
+  ) {
+    return null;
+  }
+  if (dir !== null) return resolve(dir, target.text);
+  if (target.text.startsWith("/")) return resolve(target.text);
+  return null;
+}
+
 /** Decide whether a shell command's git commit invocations are allowed. */
 export function decide(command: string, cwd: string): Verdict {
   const segs = segments(command);
@@ -431,24 +619,31 @@ export function decide(command: string, cwd: string): Verdict {
 
   let dir: string | null = cwd;
   const dirStack: (string | null)[] = [];
+  const pushdStack: (string | null)[] = [];
 
   for (const seg of segs) {
     if (seg.sepAfter === "(") dirStack.push(dir);
-    const words = stripWrappers(seg.words);
-    if (words[0]?.text === "cd") {
-      const target = words[1];
-      if (
-        !target || target.expands || target.text === "-" ||
-        target.text.startsWith("~")
-      ) {
-        dir = null;
-      } else if (dir !== null) {
-        dir = resolve(dir, target.text);
-      } else if (target.text.startsWith("/")) {
-        dir = resolve(target.text);
+    const { words, hasGitDirEnv } = stripWrappers(seg.words);
+    const cmd = words[0]?.text;
+    if (cmd === "cd") {
+      dir = resolveCd(dir, words[1]);
+    } else if (cmd === "pushd") {
+      if (!words[1]) {
+        if (pushdStack.length === 0) {
+          dir = null;
+        } else {
+          const top = pushdStack.pop() ?? null;
+          pushdStack.push(dir);
+          dir = top;
+        }
+      } else {
+        pushdStack.push(dir);
+        dir = resolveCd(dir, words[1]);
       }
+    } else if (cmd === "popd") {
+      dir = pushdStack.length > 0 ? (pushdStack.pop() ?? null) : null;
     } else if (dir !== null && words.length > 0) {
-      const v = checkGitCommit(words, seg.heredocs, dir);
+      const v = checkGitCommit(words, seg.heredocs, dir, hasGitDirEnv);
       if (v.kind === "refuse") return v;
     }
     if (seg.sepAfter === ")") {
