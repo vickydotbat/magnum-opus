@@ -133,13 +133,17 @@ test("prepare discovers verified commands, flags stale doc leads, slices 1-hop c
       data.leads.verifiedCommands.some((c: { command: string }) =>
         c.command.includes("scripts/check")
       ),
-      `expected scripts/check in verifiedCommands: ${JSON.stringify(data.leads)}`,
+      `expected scripts/check in verifiedCommands: ${
+        JSON.stringify(data.leads)
+      }`,
     );
     assert.ok(
       data.leads.staleLeads.some((s: { lead: string }) =>
         s.lead.includes("scripts/missing-legacy-check")
       ),
-      `expected scripts/missing-legacy-check in staleLeads: ${JSON.stringify(data.leads)}`,
+      `expected scripts/missing-legacy-check in staleLeads: ${
+        JSON.stringify(data.leads)
+      }`,
     );
 
     // 1-hop caller slice
@@ -151,7 +155,9 @@ test("prepare discovers verified commands, flags stale doc leads, slices 1-hop c
         entry.symbol === "computeTotal" &&
         entry.callers.some((c) => c.file === "src/app.ts" && c.line === 3)
       ),
-      `expected 1-hop caller src/app.ts:3 for computeTotal: ${JSON.stringify(data.callers)}`,
+      `expected 1-hop caller src/app.ts:3 for computeTotal: ${
+        JSON.stringify(data.callers)
+      }`,
     );
 
     // Test quality audit flags deleted assertion
@@ -184,7 +190,7 @@ test("slice captures 1-hop callers across Python and Go fixtures", () => {
     );
     writeFileSync(
       join(dir, "main.go"),
-      "package main\n\nfunc main() {\n\t_ = FormatTag(\"v1\")\n}\n",
+      'package main\n\nfunc main() {\n\t_ = FormatTag("v1")\n}\n',
     );
     git(dir, "add", "-A");
     git(dir, "commit", "-m", "Add py and go files");
@@ -197,7 +203,7 @@ test("slice captures 1-hop callers across Python and Go fixtures", () => {
     );
     writeFileSync(
       join(dir, "util.go"),
-      "package main\n\nfunc FormatTag(s string) string {\n\treturn \"[\" + s + \"]\"\n}\n",
+      'package main\n\nfunc FormatTag(s string) string {\n\treturn "[" + s + "]"\n}\n',
     );
     git(dir, "add", "-A");
     git(dir, "commit", "-m", "Update py and go functions");
@@ -210,14 +216,19 @@ test("slice captures 1-hop callers across Python and Go fixtures", () => {
       data.callers.some((e: {
         symbol: string;
         callers: Array<{ file: string }>;
-      }) => e.symbol === "calc_fee" && e.callers.some((c) => c.file === "billing.py")),
+      }) =>
+        e.symbol === "calc_fee" &&
+        e.callers.some((c) => c.file === "billing.py")
+      ),
       `expected billing.py caller for calc_fee: ${JSON.stringify(data)}`,
     );
     assert.ok(
       data.callers.some((e: {
         symbol: string;
         callers: Array<{ file: string }>;
-      }) => e.symbol === "FormatTag" && e.callers.some((c) => c.file === "main.go")),
+      }) =>
+        e.symbol === "FormatTag" && e.callers.some((c) => c.file === "main.go")
+      ),
       `expected main.go caller for FormatTag: ${JSON.stringify(data)}`,
     );
   } finally {
@@ -261,7 +272,11 @@ test("verify-claims rejects missing file:line, nonexistent files, and out-of-ran
       "--claims-json",
       JSON.stringify(claims),
     ]);
-    assert.notEqual(strictRun.status, 0, "--strict must exit non-zero on rejected claims");
+    assert.notEqual(
+      strictRun.status,
+      0,
+      "--strict must exit non-zero on rejected claims",
+    );
   } finally {
     cleanup();
   }
@@ -290,11 +305,15 @@ test("gates runs verified commands with CI=1 and flags repo-mutating commands", 
       "--repo",
       dir,
       "--cmd",
-      "test \"$CI\" = 1",
+      'test "$CI" = 1',
       "--cmd",
       "touch mutated.tmp",
     ]);
-    assert.equal(r.status, 0, `gates runner itself should report JSON: ${r.stderr}`);
+    assert.equal(
+      r.status,
+      0,
+      `gates runner itself should report JSON: ${r.stderr}`,
+    );
     const data = JSON.parse(r.stdout);
     assert.equal(data.ok, false);
     assert.equal(data.results[0].status, 0);
