@@ -502,6 +502,60 @@ function pollPrChecksWatch(
   return { status: "failed", message: msg };
 }
 
+function verifyAndCommentTickets(
+  repo: string,
+  tickets: string[],
+  title: string,
+): void {
+  if (tickets.length === 0) return;
+  const headSha = mustGit(repo, "rev-parse", "--short", "HEAD");
+  for (const ticket of tickets) {
+    const issueId = ticket.replace(/^#/, "");
+    const view = spawnSync(
+      "gh",
+      ["issue", "view", issueId, "--json", "state"],
+      {
+        cwd: repo,
+        encoding: "utf8",
+      },
+    );
+    if (view.error) return;
+    if (view.status !== 0) {
+      throw new Error(
+        `pr: ticket ${ticket} check failed: ${
+          view.stderr.trim() || view.stdout.trim()
+        }`,
+      );
+    }
+    const raw = view.stdout.trim();
+    if (!raw) continue;
+    let state: string | undefined;
+    try {
+      state = (JSON.parse(raw) as { state?: string }).state;
+    } catch {
+      continue;
+    }
+    if (!state) continue;
+    if (state.toUpperCase() !== "OPEN") {
+      throw new Error(
+        `pr: ticket ${ticket} is not open in tracker (state: ${state})`,
+      );
+    }
+    const comment = spawnSync(
+      "gh",
+      ["issue", "comment", issueId, "--body", `Fixed on ${headSha}: ${title}`],
+      { cwd: repo, encoding: "utf8" },
+    );
+    if (comment.status !== 0) {
+      throw new Error(
+        `pr: failed to comment on ${ticket}: ${
+          comment.stderr.trim() || comment.stdout.trim()
+        }`,
+      );
+    }
+  }
+}
+
 export function openPrAndWait(opts: {
   repoDir: string;
   base: string;
@@ -543,6 +597,7 @@ export function openPrAndWait(opts: {
   if (!guard.ok) {
     throw new Error(guard.errors.join("\n"));
   }
+  verifyAndCommentTickets(repo, tickets, title);
   const baseBranch = opts.base.replace(/^origin\//, "");
   const create = spawnSync(
     "gh",
