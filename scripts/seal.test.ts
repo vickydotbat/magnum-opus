@@ -239,7 +239,16 @@ test("pre-land blocks Red commits, local paths in diff or body, and missing PR b
 
     const redRun = spawnSync(
       runTs,
-      [sealScript, "pre-land", "--repo", dir, "--base", "origin/main", "--body", "Changed `real.txt`."],
+      [
+        sealScript,
+        "pre-land",
+        "--repo",
+        dir,
+        "--base",
+        "origin/main",
+        "--body",
+        "Changed `real.txt`.",
+      ],
       { encoding: "utf8" },
     );
     assert.notEqual(redRun.status, 0, "pre-land must block Red commit");
@@ -247,16 +256,32 @@ test("pre-land blocks Red commits, local paths in diff or body, and missing PR b
 
     // Replace Red commit with Slice commit containing a local path in diff
     git(dir, "reset", "--soft", "origin/main");
-    writeFileSync(join(dir, "real.txt"), "path=/home/alice/project/secret.txt\n");
+    writeFileSync(
+      join(dir, "real.txt"),
+      "path=/home/alice/project/secret.txt\n",
+    );
     git(dir, "add", "real.txt");
     git(dir, "commit", "-m", "Slice 1 of 1: add real.txt");
 
     const pathRun = spawnSync(
       runTs,
-      [sealScript, "pre-land", "--repo", dir, "--base", "origin/main", "--body", "Changed `real.txt`."],
+      [
+        sealScript,
+        "pre-land",
+        "--repo",
+        dir,
+        "--base",
+        "origin/main",
+        "--body",
+        "Changed `real.txt`.",
+      ],
       { encoding: "utf8" },
     );
-    assert.notEqual(pathRun.status, 0, "pre-land must block local path in diff");
+    assert.notEqual(
+      pathRun.status,
+      0,
+      "pre-land must block local path in diff",
+    );
     assert.match(pathRun.stderr, /local path/i);
 
     // Fix the file in a Fix: commit, but pass a PR body with a non-existent path
@@ -278,7 +303,11 @@ test("pre-land blocks Red commits, local paths in diff or body, and missing PR b
       ],
       { encoding: "utf8" },
     );
-    assert.notEqual(staleBodyRun.status, 0, "pre-land must block missing path in PR body");
+    assert.notEqual(
+      staleBodyRun.status,
+      0,
+      "pre-land must block missing path in PR body",
+    );
     assert.match(staleBodyRun.stderr, /src\/nonexistent\.ts/);
 
     // Valid commit + valid PR body must pass
@@ -296,7 +325,11 @@ test("pre-land blocks Red commits, local paths in diff or body, and missing PR b
       ],
       { encoding: "utf8" },
     );
-    assert.equal(okRun.status, 0, `pre-land should pass when clean: ${okRun.stderr}`);
+    assert.equal(
+      okRun.status,
+      0,
+      `pre-land should pass when clean: ${okRun.stderr}`,
+    );
   } finally {
     cleanup();
   }
