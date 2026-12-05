@@ -958,3 +958,243 @@ test("checks rejects invalid flags and surfaces missing gh without hanging", () 
     cleanup();
   }
 });
+
+test("pre-land requires Closes/Fixes/Resolves for branch Ticket: lines and ignores Pivot-blocked or SHA refs", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    git(dir, "switch", "-c", "feat");
+    git(
+      dir,
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Plan: fix ticket 42",
+      "-m",
+      "Ticket: #42",
+    );
+    writeFileSync(join(dir, "a.txt"), "a\n");
+    git(dir, "add", "a.txt");
+    git(dir, "commit", "-m", "Slice 1 of 1: fix a");
+
+    const missing = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "pre-land",
+        "--repo",
+        dir,
+        "--base",
+        "origin/main",
+        "--body",
+        "Fixed `a.txt`.",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(
+      missing.status,
+      0,
+      "pre-land must fail when PR body omits Closes #42",
+    );
+    assert.match(missing.stderr, /#42/);
+
+    // Accepts Closes, Fixes, or Resolves
+    for (const kw of ["Closes #42", "Fixes #42", "Resolves: #42"]) {
+      const ok = spawnSync(
+        runTs,
+        [
+          sealScript,
+          "pre-land",
+          "--repo",
+          dir,
+          "--base",
+          "origin/main",
+          "--body",
+          `Fixed \`a.txt\`.\n\n${kw}`,
+        ],
+        { encoding: "utf8" },
+      );
+      assert.equal(
+        ok.status,
+        0,
+        `pre-land should accept ${kw}: ${ok.stderr}`,
+      );
+    }
+
+    // Pivot: Blocked on #42 or Closes: <sha> with no active ticket is not required
+    git(dir, "reset", "--soft", "origin/main");
+    git(dir, "commit", "--allow-empty", "-m", "Plan: no ticket");
+    writeFileSync(join(dir, "b.txt"), "b\n");
+    git(dir, "add", "b.txt");
+    git(dir, "commit", "-m", "Slice 1 of 1: add b");
+    const pivotSha = git(dir, "rev-parse", "--short", "HEAD");
+    git(
+      dir,
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Pivot: Blocked on #42",
+      "-m",
+      "Blocker: waiting on #42\nTicket: #42",
+    );
+    git(
+      dir,
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Fix: resolve pivot",
+      "-m",
+      `Closes: ${pivotSha}`,
+    );
+
+    const noTicketOk = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "pre-land",
+        "--repo",
+        dir,
+        "--base",
+        "origin/main",
+        "--body",
+        "Added `b.txt`.",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(
+      noTicketOk.status,
+      0,
+      `pre-land must not require Pivot-blocked #42 or SHA ${pivotSha}: ${noTicketOk.stderr}`,
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("format-body, squash, and format-patch preserve repeatable --closes, dedupe, and reject empty --closes", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    git(dir, "switch", "-c", "feat");
+    writeFileSync(join(dir, "a.txt"), "a\n");
+    git(dir, "add", "a.txt");
+    git(dir, "commit", "-m", "Slice 1 of 1: add a");
+    git(dir, "push", "-u", "origin", "feat");
+
+    const empty = spawnSync(
+      runTs,
+      [sealScript, "format-body", "--repo", dir, "--body", "Hi", "--closes", ""],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(empty.status, 0, "empty --closes must fail fast");
+
+    const bodyRun = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "format-body",
+        "--repo",
+        dir,
+        "--body",
+        "Summary of `a.txt`.",
+        "--closes",
+        "#42",
+        "--closes",
+        "#43",
+        "--closes",
+        "#42",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(
+      bodyRun.status,
+      0,
+      `format-body should exit 0: ${bodyRun.stderr}`,
+    );
+    assert.match(bodyRun.stdout, /^Closes #42$/m);
+    assert.match(bodyRun.stdout, /^Closes #43$/m);
+    assert.equal(
+      bodyRun.stdout.match(/Closes #42/g)?.length,
+      1,
+      "duplicate --closes #42 must emit once",
+    );
+
+    const preLandOk = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "pre-land",
+        "--repo",
+        dir,
+        "--base",
+        "origin/main",
+        "--body",
+        bodyRun.stdout,
+        "--closes",
+        "#42",
+        "--closes",
+        "#43",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(
+      preLandOk.status,
+      0,
+      `pre-land should exit 0 with formatted body: ${preLandOk.stderr}`,
+    );
+
+    // squash preserves --closes
+    const sqRun = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "squash",
+        "--repo",
+        dir,
+        "--base",
+        "origin/main",
+        "--branch",
+        "feat",
+        "--title",
+        "Add a",
+        "--body",
+        "Summary.",
+        "--closes",
+        "#42",
+        "--closes",
+        "#43",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(sqRun.status, 0, `squash should exit 0: ${sqRun.stderr}`);
+    const sqMsg = git(dir, "log", "-1", "--format=%B");
+    assert.match(sqMsg, /^Closes #42$/m);
+    assert.match(sqMsg, /^Closes #43$/m);
+
+    // format-patch preserves --closes
+    const outDir = join(dir, ".patches");
+    const fpRun = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "format-patch",
+        "--repo",
+        dir,
+        "--base",
+        "origin/main",
+        "--out",
+        outDir,
+        "--title",
+        "Add a",
+        "--body",
+        "Summary.",
+        "--closes",
+        "#42",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(fpRun.status, 0, `format-patch should exit 0: ${fpRun.stderr}`);
+    const cover = readFileSync(join(outDir, "0000-cover-letter.patch"), "utf8");
+    assert.match(cover, /^Closes #42$/m);
+  } finally {
+    cleanup();
+  }
+});
