@@ -5,9 +5,9 @@
 // "Slice <n> of <total>:" commit marks slice n done. The slice being built shows
 // its latest status under it: a "Red <n> of <total>:" commit, a "Fix:" commit,
 // or a "Pivot:" whose body holds a "Blocker:" line. With a display it writes
-// the page to the temp folder, opens it and prints "page: <path>". With no
-// display, over SSH, with --chat, or when the page will not open, it prints
-// the same plan as Markdown for the chat instead.
+// the page to the temp folder, tries to open it, and prints "page: <path>".
+// With no display, over SSH, or with --chat, it prints the same plan as
+// Markdown for the chat instead.
 // MO_OPEN names the command that opens the page, for tests and odd desktops.
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -233,11 +233,11 @@ function main(argv: string[]): number {
       stdio: "ignore",
       timeout: 5000,
     });
-    if (r.status === 0) {
-      console.log("page: " + file);
-      return 0;
+    if (r.status !== 0) {
+      console.error("plan-page: " + cmd + " did not open the page");
     }
-    console.error("plan-page: " + cmd + " did not open the page");
+    console.log("page: " + file);
+    return 0;
   }
   console.log(markdown(plan));
   return 0;
