@@ -688,8 +688,11 @@ export function checkBaseline(opts: {
 export function verifyClaims(opts: {
   repoDir: string;
   claims: unknown[];
+  runRepro?: boolean;
+  timeoutMs?: number;
 }): VerifyClaimsResult {
   const repo = resolve(opts.repoDir);
+  const timeout = opts.timeoutMs ?? 30_000;
   const accepted: Array<Record<string, unknown>> = [];
   const rejected: Array<{ claim: unknown; reason: string }> = [];
 
@@ -728,6 +731,21 @@ export function verifyClaims(opts: {
         reason: `line ${c.line} out of range (1..${lines.length})`,
       });
       continue;
+    }
+    if (opts.runRepro && typeof c.repro === "string" && c.repro.trim() !== "") {
+      const r = spawnSync("sh", ["-c", c.repro], {
+        cwd: repo,
+        encoding: "utf8",
+        timeout,
+        env: { ...cleanGitEnv(), CI: "1" },
+      });
+      if (r.status === 0) {
+        rejected.push({
+          claim: raw,
+          reason: `repro command exited 0 (did not reproduce): ${c.repro}`,
+        });
+        continue;
+      }
     }
     accepted.push(raw as Record<string, unknown>);
   }
@@ -785,12 +803,15 @@ if (
     const claimsFile = getFlag(rest, "--claims");
     const claimsJson = getFlag(rest, "--claims-json");
     const strict = rest.includes("--strict");
+    const runRepro = rest.includes("--run-repro");
+    const timeoutRaw = getFlag(rest, "--timeout");
+    const timeoutMs = timeoutRaw ? Number.parseInt(timeoutRaw, 10) : undefined;
     const rawText = claimsFile
       ? readFileSync(claimsFile, "utf8")
       : (claimsJson ?? "[]");
     const parsed = JSON.parse(rawText);
     const claims = Array.isArray(parsed) ? parsed : [];
-    const res = verifyClaims({ repoDir, claims });
+    const res = verifyClaims({ repoDir, claims, runRepro, timeoutMs });
     console.log(JSON.stringify(res, null, 2));
     if (strict && res.rejected.length > 0) process.exit(1);
   } else if (sub === "prepare") {
