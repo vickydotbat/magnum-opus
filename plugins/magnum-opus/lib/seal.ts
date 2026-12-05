@@ -1,6 +1,7 @@
 // Deterministic helpers for the seal skill (ADR-0002).
 //   lib/run-ts lib/seal.ts clean-clone [--repo <dir>] [--ref <ref>] --cmd <cmd>
 //   lib/run-ts lib/seal.ts pre-land [--repo <dir>] --base <base> [--head <head>] [--body <body> | --body-file <file>]
+//   lib/run-ts lib/seal.ts pivots [--repo <dir>] --base <base> [--head <head>] [--body <body> | --body-file <file>]
 //   lib/run-ts lib/seal.ts squash [--repo <dir>] --base <base> --branch <branch> --title <title> --body <body> [--remote-sha <sha>]
 //   lib/run-ts lib/seal.ts pr [--repo <dir>] --base <base> --branch <branch> --title <title> --what <what> --why <why> --proof <proof>
 import { spawnSync } from "node:child_process";
@@ -154,6 +155,85 @@ export function preLandGuard(opts: {
   return { ok: errors.length === 0, errors };
 }
 
+export type UnresolvedPivot = {
+  sha: string;
+  subject: string;
+  reason: string;
+};
+
+export function unresolvedPivots(opts: {
+  repoDir: string;
+  base: string;
+  head?: string;
+  body?: string;
+}): { ok: boolean; items: UnresolvedPivot[] } {
+  const repo = resolve(opts.repoDir);
+  const head = opts.head ?? "HEAD";
+  const raw = mustGit(
+    repo,
+    "log",
+    "--reverse",
+    "--format=%h%x1f%s%x1f%b%x1e",
+    `${opts.base}..${head}`,
+  );
+  const commits = raw
+    .split("\x1e")
+    .map((c) => c.replace(/^\n/, ""))
+    .filter((c) => c.trim() !== "")
+    .map((c) => {
+      const [sha = "", subject = "", body = ""] = c.split("\x1f");
+      return {
+        sha: sha.trim(),
+        subject: subject.trim(),
+        body: body.trimEnd(),
+      };
+    });
+
+  let lastSliceIdx = -1;
+  for (let i = 0; i < commits.length; i++) {
+    if (/^Slice \d+ of \d+:/.test(commits[i]!.subject)) lastSliceIdx = i;
+  }
+
+  const bodyLower = (opts.body ?? "").toLowerCase();
+  const hasHandoffSection =
+    /(?:^|\n)(?:#+\s*)?(?:follow-up|handed-off|closes):?/i
+      .test(opts.body ?? "");
+
+  const items: UnresolvedPivot[] = [];
+  for (let i = 0; i < commits.length; i++) {
+    const c = commits[i]!;
+    if (!c.subject.startsWith("Pivot: ")) continue;
+    const topic = c.subject.slice("Pivot: ".length).trim();
+    const isMarkedFollowUp = /^(?:Blocker|Follow-up|Deferred):/im.test(c.body);
+    const isResolvedInBody = /^(?:Resolved|Closed):/im.test(c.body);
+    const isAfterLastSlice = i > lastSliceIdx && !isResolvedInBody;
+
+    if (!isMarkedFollowUp && !isAfterLastSlice) continue;
+
+    const closedLater = commits.slice(i + 1).some((later) =>
+      new RegExp(`^(?:Closes|Resolves):\\s*${c.sha}\\b`, "im").test(
+        later.body,
+      )
+    );
+    if (closedLater) continue;
+
+    const handedOffInPr = hasHandoffSection &&
+      (bodyLower.includes(c.sha.toLowerCase()) ||
+        bodyLower.includes(topic.toLowerCase()));
+    if (handedOffInPr) continue;
+
+    items.push({
+      sha: c.sha,
+      subject: c.subject,
+      reason: isMarkedFollowUp
+        ? "Pivot has unresolved Blocker/Follow-up/Deferred item"
+        : "Pivot after last Slice has no closure or handoff",
+    });
+  }
+
+  return { ok: items.length === 0, items };
+}
+
 export function formatPrBody(opts: {
   repoDir: string;
   what: string;
@@ -276,7 +356,9 @@ function parseFlags(args: string[]): Record<string, string> {
 function main(argv: string[]): number {
   const [sub, ...rest] = argv;
   if (!sub) {
-    console.error("usage: seal.ts <clean-clone|pre-land|squash|pr> [options]");
+    console.error(
+      "usage: seal.ts <clean-clone|pre-land|pivots|squash|pr> [options]",
+    );
     return 2;
   }
   const f = parseFlags(rest);
@@ -293,6 +375,17 @@ function main(argv: string[]): number {
     const body = f["body-file"] ? readFileSync(f["body-file"], "utf8") : f.body;
     const res = preLandGuard({ repoDir, base: f.base, head: f.head, body });
     for (const err of res.errors) console.error(err);
+    return res.ok ? 0 : 1;
+  }
+  if (sub === "pivots") {
+    if (!f.base) throw new Error("pivots requires --base");
+    const body = f["body-file"] ? readFileSync(f["body-file"], "utf8") : f.body;
+    const res = unresolvedPivots({ repoDir, base: f.base, head: f.head, body });
+    for (const item of res.items) {
+      console.error(
+        `pivots: ${item.sha} ${item.subject} (${item.reason}; offer distill or Follow-up:)`,
+      );
+    }
     return res.ok ? 0 : 1;
   }
   if (sub === "squash") {
