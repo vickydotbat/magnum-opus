@@ -1,4 +1,4 @@
-// proves: seal/clean-clone-check, seal/squash-if-non-squash-forge, seal/open-pr-and-wait-on-ci
+// proves: seal/clean-clone-check, seal/truth-sweep-and-pre-land-guard, seal/squash-if-non-squash-forge, seal/open-pr-and-wait-on-ci
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -80,8 +80,9 @@ test("seal skill exists with valid header and Slice 1 steps", () => {
   const content = readFileSync(sealSkill, "utf8");
   assert.match(content, /^name: seal$/m);
   assert.match(content, /1\. \*\*Clean-clone check\*\*/);
-  assert.match(content, /2\. \*\*Squash if non-squash forge\*\*/);
-  assert.match(content, /3\. \*\*Open PR and wait on CI\*\*/);
+  assert.match(content, /2\. \*\*Truth sweep and pre-land guard\*\*/);
+  assert.match(content, /3\. \*\*Squash if non-squash forge\*\*/);
+  assert.match(content, /4\. \*\*Open PR and wait on CI\*\*/);
 });
 
 test("clean-clone runs checks in a fresh clone without untracked fixtures", () => {
@@ -223,6 +224,79 @@ esac
     assert.match(log, /GH pr checks /);
     assert.doesNotMatch(log, /GH pr merge /);
     assert.doesNotMatch(r.stdout, /Signed-off-by:/i);
+  } finally {
+    cleanup();
+  }
+});
+
+test("pre-land blocks Red commits, local paths in diff or body, and missing PR body paths", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    git(dir, "switch", "-c", "feat");
+    writeFileSync(join(dir, "real.txt"), "ok\n");
+    git(dir, "add", "real.txt");
+    git(dir, "commit", "-m", "Red 1 of 1: failing test");
+
+    const redRun = spawnSync(
+      runTs,
+      [sealScript, "pre-land", "--repo", dir, "--base", "origin/main", "--body", "Changed `real.txt`."],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(redRun.status, 0, "pre-land must block Red commit");
+    assert.match(redRun.stderr, /Red 1 of 1:/);
+
+    // Replace Red commit with Slice commit containing a local path in diff
+    git(dir, "reset", "--soft", "origin/main");
+    writeFileSync(join(dir, "real.txt"), "path=/home/alice/project/secret.txt\n");
+    git(dir, "add", "real.txt");
+    git(dir, "commit", "-m", "Slice 1 of 1: add real.txt");
+
+    const pathRun = spawnSync(
+      runTs,
+      [sealScript, "pre-land", "--repo", dir, "--base", "origin/main", "--body", "Changed `real.txt`."],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(pathRun.status, 0, "pre-land must block local path in diff");
+    assert.match(pathRun.stderr, /local path/i);
+
+    // Fix the file in a Fix: commit, but pass a PR body with a non-existent path
+    writeFileSync(join(dir, "real.txt"), "clean\n");
+    git(dir, "add", "real.txt");
+    git(dir, "commit", "-m", "Fix: remove local path");
+
+    const staleBodyRun = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "pre-land",
+        "--repo",
+        dir,
+        "--base",
+        "origin/main",
+        "--body",
+        "Updated `src/nonexistent.ts`.",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(staleBodyRun.status, 0, "pre-land must block missing path in PR body");
+    assert.match(staleBodyRun.stderr, /src\/nonexistent\.ts/);
+
+    // Valid commit + valid PR body must pass
+    const okRun = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "pre-land",
+        "--repo",
+        dir,
+        "--base",
+        "origin/main",
+        "--body",
+        "Updated `real.txt`.",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(okRun.status, 0, `pre-land should pass when clean: ${okRun.stderr}`);
   } finally {
     cleanup();
   }
