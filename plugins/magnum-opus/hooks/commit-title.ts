@@ -69,22 +69,29 @@ const git = (...a: string[]) => {
 // The branch's own first commit past the default branch, read from the
 // remote's HEAD. First parents only, so a merged-in branch's older commits
 // never stand in for it.
-export function onPlanBranch(): boolean {
-  const base = git("symbolic-ref", "--short", "refs/remotes/origin/HEAD");
+export function onPlanBranch(cwd = process.cwd()): boolean {
+  const r = gitIn(cwd);
+  const g = (...a: string[]) => {
+    const res = r(...a);
+    return res.status === 0 ? res.out.trim() : null;
+  };
+  const base = g("symbolic-ref", "--short", "refs/remotes/origin/HEAD");
   if (!base) return false;
-  const first = git("rev-list", "--first-parent", "--reverse", base + "..HEAD")
+  const first = g("rev-list", "--first-parent", "--reverse", base + "..HEAD")
     ?.split("\n")[0];
   if (!first) return false;
-  return git("log", "-1", "--format=%s", first)?.startsWith("Plan: ") ?? false;
+  return g("log", "-1", "--format=%s", first)?.startsWith("Plan: ") ?? false;
+}
+
+export function steer(title: string): string {
+  return `commit-title: "${title}" is not a title this plan branch takes. Use one of:\n` +
+    forms.map((f) => "  " + f).join("\n");
 }
 
 function check(file: string): number {
   const title = titleOf(readFileSync(file, "utf8"));
   if (titleOk(title) || !onPlanBranch()) return 0;
-  console.error(
-    `commit-title: "${title}" is not a title this plan branch takes. Use one of:\n` +
-      forms.map((f) => "  " + f).join("\n"),
-  );
+  console.error(steer(title));
   return 1;
 }
 

@@ -134,7 +134,11 @@ test("Example 1: denies bad title on plan branch with read-only .git/hooks and p
     "bad title",
   );
   const aDeny = assertAgyDenied(
-    hook("antigravity.ts", agy(plan, 'git commit -m "bad title"'), "PreToolUse"),
+    hook(
+      "antigravity.ts",
+      agy(plan, 'git commit -m "bad title"'),
+      "PreToolUse",
+    ),
     "bad title",
   );
   assert.equal(cDeny, aDeny);
@@ -275,7 +279,7 @@ test("fails open on --no-edit, --fixup=, Merge/fixup! titles, unexpanded $MSG, n
     const cmd of [
       "git commit --amend --no-edit",
       "git commit --fixup=HEAD",
-      'git commit -m "Merge branch \'main\'"',
+      "git commit -m \"Merge branch 'main'\"",
       'git commit -m "fixup! Slice 1 of 2: ok"',
       'git commit -m "$MSG"',
       "git status",
