@@ -85,13 +85,14 @@ export function stripAgentSignOff(text: string): string {
 }
 
 const localPathRe =
-  /(?:^|[\s"'`(=:])(\/(?:Users|home)\/[A-Za-z0-9._-]+\/[^\s"'`)]+|\/nix\/store\/[A-Za-z0-9._-]+|[A-Za-z]:\\Users\\[A-Za-z0-9._-]+\\[^\s"'`)]+)/;
+  /(?:^|[\s"'`(=:])(\/(?:Users|home)\/[A-Za-z0-9._-]+\/[^\s"'`)]+|\/nix\/store\/[A-Za-z0-9._-]+|[A-Za-z]:\\Users\\[A-Za-z0-9._-]+\\[^\s"'`)]+)/g;
 
 export function findLocalPaths(text: string): string[] {
   const hits: string[] = [];
   for (const line of text.split("\n")) {
-    const m = localPathRe.exec(line);
-    if (m?.[1]) hits.push(m[1]);
+    for (const m of line.matchAll(localPathRe)) {
+      if (m[1]) hits.push(m[1]);
+    }
   }
   return hits;
 }
@@ -106,7 +107,9 @@ export function extractReferencedPaths(body: string): string[] {
     }
     if (/^(https?:|mailto:|file:)/.test(candidate)) continue;
     if (
-      /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\.[A-Za-z0-9]+$/.test(candidate)
+      /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\.[A-Za-z][A-Za-z0-9]*$/.test(
+        candidate,
+      )
     ) {
       paths.add(candidate);
     }
@@ -125,14 +128,20 @@ export function preLandGuard(opts: {
   const range = `${opts.base}..${head}`;
   const errors: string[] = [];
 
-  const subjects = mustGit(repo, "log", "--format=%s", range);
+  const subjects = mustGit(repo, "log", "--reverse", "--format=%s", range);
+  const unpairedRed: string[] = [];
   for (const s of subjects.split("\n").filter(Boolean)) {
     if (/^Red \d+ of \d+:/.test(s)) {
-      errors.push(`pre-land: Red commit in push range: ${s}`);
+      unpairedRed.push(s);
+    } else if (/^Slice \d+ of \d+:/.test(s)) {
+      unpairedRed.length = 0;
     }
   }
+  for (const s of unpairedRed) {
+    errors.push(`pre-land: Red commit in push range: ${s}`);
+  }
 
-  const diff = mustGit(repo, "diff", range);
+  const diff = mustGit(repo, "diff", `${opts.base}...${head}`);
   const added = diff
     .split("\n")
     .filter((l) => l.startsWith("+") && !l.startsWith("+++ "))
@@ -291,7 +300,8 @@ export function squashBranch(opts: {
   const repo = resolve(opts.repoDir);
   const title = stripAgentSignOff(opts.title);
   const body = stripAgentSignOff(opts.body);
-  mustGit(repo, "reset", "--soft", opts.base);
+  const mergeBase = mustGit(repo, "merge-base", "HEAD", opts.base);
+  mustGit(repo, "reset", "--soft", mergeBase);
   const commitArgs = ["commit", "-m", title];
   if (body) commitArgs.push("-m", body);
   mustGit(repo, ...commitArgs);
@@ -314,13 +324,14 @@ export function openPrAndWait(opts: {
   const repo = resolve(opts.repoDir);
   const title = stripAgentSignOff(opts.title);
   const body = stripAgentSignOff(opts.body);
+  const baseBranch = opts.base.replace(/^origin\//, "");
   const create = spawnSync(
     "gh",
     [
       "pr",
       "create",
       "--base",
-      opts.base,
+      baseBranch,
       "--head",
       opts.branch,
       "--title",
@@ -342,7 +353,9 @@ export function openPrAndWait(opts: {
   });
   if (checks.status !== 0) {
     throw new Error(
-      `gh pr checks failed: ${checks.stderr.trim() || checks.stdout.trim()}`,
+      `gh pr checks failed for ${url}: ${
+        checks.stderr.trim() || checks.stdout.trim()
+      }`,
     );
   }
   return { url, checks: checks.stdout.trim() };
@@ -531,12 +544,15 @@ function main(argv: string[]): number {
     if (!f.base || !f.branch || !f.title) {
       throw new Error("squash requires --base, --branch, --title");
     }
+    const body = f["body-file"]
+      ? readFileSync(f["body-file"], "utf8")
+      : (f.body ?? "");
     squashBranch({
       repoDir,
       base: f.base,
       branch: f.branch,
       title: f.title,
-      body: f.body ?? "",
+      body,
       remoteSha: f["remote-sha"],
     });
     return 0;
@@ -545,12 +561,17 @@ function main(argv: string[]): number {
     if (!f.base || !f.branch || !f.title) {
       throw new Error("pr requires --base, --branch, --title");
     }
-    const body = formatPrBody({
-      repoDir,
-      what: f.what ?? "",
-      why: f.why ?? "",
-      proof: f.proof ?? "",
-    });
+    const rawBody = f["body-file"]
+      ? readFileSync(f["body-file"], "utf8")
+      : f.body;
+    const body = rawBody !== undefined
+      ? stripAgentSignOff(rawBody) + "\n"
+      : formatPrBody({
+        repoDir,
+        what: f.what ?? "",
+        why: f.why ?? "",
+        proof: f.proof ?? "",
+      });
     const res = openPrAndWait({
       repoDir,
       base: f.base,

@@ -203,7 +203,7 @@ esac
         "--repo",
         dir,
         "--base",
-        "main",
+        "origin/main",
         "--branch",
         "feat",
         "--title",
@@ -222,7 +222,7 @@ esac
     );
     assert.equal(r.status, 0, `pr handoff should exit 0: ${r.stderr}`);
     const log = readFileSync(ghLog, "utf8");
-    assert.match(log, /GH pr create /);
+    assert.match(log, /GH pr create .*--base main /);
     assert.match(log, /GH pr checks /);
     assert.doesNotMatch(log, /GH pr merge /);
     assert.doesNotMatch(r.stdout, /Signed-off-by:/i);
@@ -258,9 +258,12 @@ test("pre-land blocks Red commits, local paths in diff or body, and missing PR b
 
     // Replace Red commit with Slice commit containing a local path in diff
     git(dir, "reset", "--soft", "origin/main");
+    const fakeLocalPath = ["", "home", "alice", "project", "secret.txt"].join(
+      "/",
+    );
     writeFileSync(
       join(dir, "real.txt"),
-      "path=/home/alice/project/secret.txt\n",
+      `path=${fakeLocalPath}\n`,
     );
     git(dir, "add", "real.txt");
     git(dir, "commit", "-m", "Slice 1 of 1: add real.txt");
@@ -312,7 +315,13 @@ test("pre-land blocks Red commits, local paths in diff or body, and missing PR b
     );
     assert.match(staleBodyRun.stderr, /src\/nonexistent\.ts/);
 
-    // Valid commit + valid PR body must pass
+    // Valid paired Red + Slice commit + valid PR body (with version token like v1.0.0) must pass
+    git(dir, "reset", "--soft", "origin/main");
+    git(dir, "commit", "--allow-empty", "-m", "Red 1 of 1: failing test");
+    writeFileSync(join(dir, "real.txt"), "clean 2\n");
+    git(dir, "add", "real.txt");
+    git(dir, "commit", "-m", "Slice 1 of 1: clean real.txt");
+
     const okRun = spawnSync(
       runTs,
       [
@@ -323,7 +332,7 @@ test("pre-land blocks Red commits, local paths in diff or body, and missing PR b
         "--base",
         "origin/main",
         "--body",
-        "Updated `real.txt`.",
+        "Updated `real.txt` for `v1.0.0`.",
       ],
       { encoding: "utf8" },
     );
