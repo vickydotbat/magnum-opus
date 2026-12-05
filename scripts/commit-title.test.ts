@@ -366,6 +366,7 @@ test("Example 2: read-only .git/hooks with absent or stale commit-msg exits 0 si
   const staleFile = join(staleHooks, "commit-msg");
   const staleText = "#!/bin/sh\n# magnum-opus commit-title hook\n# stale\n";
   writeFileSync(staleFile, staleText, { mode: 0o755 });
+  chmodSync(staleFile, 0o444);
   chmodSync(staleHooks, 0o555);
   roDirs.push(staleHooks);
   const r2 = install(stale);

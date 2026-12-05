@@ -144,30 +144,43 @@ function install(): number {
     return 2;
   }
   const file = join(hooks, "commit-msg");
-  if (existsSync(file) && !readFileSync(file, "utf8").includes(marker)) {
+  const plugin = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const want = hookText(plugin);
+  const existing = existsSync(file) ? readFileSync(file, "utf8") : null;
+  if (existing !== null && !existing.includes(marker)) {
     console.log(
       "commit-title: the title check is off, since this repo already has a commit-msg hook.",
     );
     return 0;
   }
-  const plugin = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-  try {
-    mkdirSync(hooks, { recursive: true });
-    writeFileSync(file, hookText(plugin));
-    chmodSync(file, 0o755);
-  } catch {
-    // A sandboxed shell mounts the hooks folder read-only.
-    console.log(
-      "commit-title: the title check is off, since this shell cannot write git hooks. To put it in, run this in your own terminal, in this repo:\n  " +
-        [
-          join(plugin, "lib", "run-ts"),
-          fileURLToPath(import.meta.url),
-          "install",
-        ].map(q).join(" "),
-    );
-    return 0;
+  if (existing !== want) {
+    try {
+      mkdirSync(hooks, { recursive: true });
+      writeFileSync(file, want);
+      chmodSync(file, 0o755);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === "EROFS" || code === "EACCES" || code === "EPERM") {
+        // A sandboxed shell mounts the hooks folder read-only; PreToolUse
+        // enforces commit titles instead.
+        return 0;
+      }
+      console.log(
+        "commit-title: the title check is off, since this shell cannot write git hooks. To put it in, run this in your own terminal, in this repo:\n  " +
+          [
+            join(plugin, "lib", "run-ts"),
+            fileURLToPath(import.meta.url),
+            "install",
+          ].map(q).join(" "),
+      );
+      return 0;
+    }
   }
-  rmSync(join(gitDir, "magnum-opus-moved"), { force: true });
+  try {
+    rmSync(join(gitDir, "magnum-opus-moved"), { force: true });
+  } catch {
+    // ignore if .git is read-only
+  }
   console.log(
     shellOnly
       ? "commit-title: the title check is in, but this shell turns git hooks off, so it runs only where git runs hooks."
