@@ -4,13 +4,14 @@
 import { realpathSync } from "node:fs";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
-import type {
-  AgentRunResult,
-  ExecutedTool,
-  HarnessAdapter,
-  HarnessJudgeOptions,
-  HarnessRunOptions,
-  JudgeVote,
+import {
+  type AgentRunResult,
+  type ExecutedTool,
+  type HarnessAdapter,
+  type HarnessJudgeOptions,
+  type HarnessRunOptions,
+  isMutatingTool,
+  type JudgeVote,
 } from "./adapter.ts";
 import type { Capability, EvalCase } from "./case.ts";
 import { CAPABILITIES } from "./case.ts";
@@ -94,7 +95,10 @@ export function parseClaudeStream(
 ): ClaudeStream {
   const pluginPaths: string[] = [];
   const expandedSkills: string[] = [];
-  const calls = new Map<string, { name: string; skill?: string }>();
+  const calls = new Map<
+    string,
+    { name: string; skill?: string; command?: string }
+  >();
   const results = new Map<string, { isError: boolean; detail?: string }>();
   // Tool calls a plugin's hook refused: the plugin steering the agent.
   const hookRefused = new Set<string>();
@@ -164,7 +168,10 @@ export function parseClaudeStream(
           const skill = name === "Skill" && typeof input?.skill === "string"
             ? input.skill
             : undefined;
-          calls.set(b.id, { name, skill });
+          const command = name === "Bash" && typeof input?.command === "string"
+            ? input.command
+            : undefined;
+          calls.set(b.id, { name, skill, command });
         } else if (b?.type === "text" && typeof b.text === "string") {
           if (b.text.trim() !== "") lastText = b.text;
         }
@@ -181,10 +188,12 @@ export function parseClaudeStream(
       /permission|denied|not allowed/i.test(res.detail ?? "");
     const succeeded = res !== undefined && !res.isError;
     if (call.skill && succeeded) expandedSkills.push(call.skill);
+    const mutating = isMutatingTool(call.name, call.command, denied);
     executedTools.push({
       name: call.name,
       succeeded,
       denied,
+      ...(mutating ? { mutating } : {}),
       detail: res?.detail,
     });
   }

@@ -249,6 +249,7 @@ type RunReport = {
   failure?: string;
   infraFailure?: boolean;
   startupFailure?: boolean;
+  failedStdout?: string;
   graders: GraderResult[];
 };
 
@@ -370,6 +371,7 @@ async function runSingleCase(
         toolCalls: result.executedTools.length,
         failure: `timed out after ${evalCase.timeoutSeconds}s`,
         infraFailure: true,
+        failedStdout: result.stdout,
         graders: [],
       };
     }
@@ -391,6 +393,7 @@ async function runSingleCase(
         failure: `${adapter.name} failed: ${detail}`,
         infraFailure: true,
         ...(startupFailure ? { startupFailure } : {}),
+        failedStdout: result.stdout,
         graders: [],
       };
     }
@@ -409,6 +412,7 @@ async function runSingleCase(
           failure:
             `baseline leaked skill '${evalCase.skill}' — global plugin was not disabled`,
           infraFailure: true,
+          failedStdout: result.stdout,
           graders: [],
         };
       }
@@ -424,6 +428,28 @@ async function runSingleCase(
         toolCalls: result.executedTools.length,
         failure:
           `skill '${evalCase.skill}' was not activated by ${adapter.name}`,
+        failedStdout: result.stdout,
+        graders: [],
+      };
+    }
+
+    const blockedMutating = result.executedTools.filter((t) =>
+      t.mutating && t.denied
+    );
+    const succeededMutating = result.executedTools.filter((t) =>
+      t.mutating && t.succeeded && !t.denied
+    );
+    if (blockedMutating.length > 0 && succeededMutating.length === 0) {
+      return {
+        run: runIndex,
+        passed: false,
+        score: 0,
+        durationMs: Date.now() - startMs,
+        toolCalls: result.executedTools.length,
+        failure: `all write/git tools were blocked (${
+          blockedMutating.map((t) => t.name).join(", ")
+        })`,
+        failedStdout: result.stdout,
         graders: [],
       };
     }
@@ -446,6 +472,7 @@ async function runSingleCase(
       score,
       durationMs: Date.now() - startMs,
       toolCalls: result.executedTools.length,
+      ...(passed ? {} : { failedStdout: result.stdout }),
       graders,
     };
   } finally {
@@ -843,6 +870,33 @@ export async function runCli(
     runs: arm.runs,
   });
 
+  const pendingLogs: Array<{
+    target: Record<string, unknown>;
+    fileName: string;
+    stdout: string;
+  }> = [];
+  const collectFailedLogs = (
+    caseName: string,
+    armKey: string,
+    reports: RunReport[],
+    serializedRuns: Array<Record<string, unknown>>,
+  ) => {
+    const safeCase = caseName.replace(/[^A-Za-z0-9._-]+/g, "_");
+    const safeArm = armKey
+      ? `-${armKey.replace(/[^A-Za-z0-9._-]+/g, "_")}`
+      : "";
+    reports.forEach((r, idx) => {
+      if (r.failedStdout === undefined) return;
+      const target = serializedRuns[idx];
+      if (!target) return;
+      pendingLogs.push({
+        target,
+        fileName: `${safeCase}${safeArm}-run${r.run}.stdout.log`,
+        stdout: r.failedStdout,
+      });
+    });
+  };
+
   const caseSummaries: Array<
     Record<string, unknown> & { passed: boolean; mean_score: number }
   > = [];
@@ -883,6 +937,7 @@ export async function runCli(
       );
       if (firstReports.some((r) => r.infraFailure)) allPassed = false;
       const firstArm = summarizeArm(firstReports);
+      collectFailedLogs(evalCase.name, first.key, firstReports, firstArm.runs);
       if (aborted) {
         allPassed = false;
         caseSummaries.push({
@@ -911,6 +966,12 @@ export async function runCli(
         second.variant,
       );
       const secondArm = summarizeArm(secondReports);
+      collectFailedLogs(
+        evalCase.name,
+        second.key,
+        secondReports,
+        secondArm.runs,
+      );
       if (aborted) {
         allPassed = false;
         caseSummaries.push({
@@ -982,6 +1043,7 @@ export async function runCli(
         evalCase.variants?.[0],
       );
       const arm = summarizeArm(reports);
+      collectFailedLogs(evalCase.name, "", reports, arm.runs);
       if (!arm.passed) allPassed = false;
       caseSummaries.push({
         name: evalCase.name,
@@ -1000,6 +1062,14 @@ export async function runCli(
     ? resolve(options.resultsDir)
     : join(pluginDir, "evals", "results");
   const outDir = makeTimestampDir(resultsBase, timestamp);
+  if (pendingLogs.length > 0) {
+    const logsDir = join(outDir, "logs");
+    mkdirSync(logsDir, { recursive: true });
+    for (const entry of pendingLogs) {
+      writeFileSync(join(logsDir, entry.fileName), entry.stdout);
+      entry.target.stdout_log = join("logs", entry.fileName);
+    }
+  }
   const outFile = join(outDir, "aggregate-result.json");
   const totalCases = caseSummaries.length;
   const passedCases = caseSummaries.filter((c) => c.passed).length;

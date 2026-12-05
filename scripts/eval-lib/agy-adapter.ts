@@ -13,14 +13,15 @@ import {
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import type {
-  AgentRunResult,
-  ExecutedTool,
-  HarnessAdapter,
-  HarnessJudgeOptions,
-  HarnessRunOptions,
-  JudgeVote,
-  PluginMode,
+import {
+  type AgentRunResult,
+  type ExecutedTool,
+  type HarnessAdapter,
+  type HarnessJudgeOptions,
+  type HarnessRunOptions,
+  isMutatingTool,
+  type JudgeVote,
+  type PluginMode,
 } from "./adapter.ts";
 import type { Capability, EvalCase } from "./case.ts";
 import { parseJudgeVerdict } from "./judge.ts";
@@ -151,6 +152,7 @@ export function parseAgyStream(stdout: string): StreamState {
     {
       stepType: string;
       toolName?: string;
+      command?: string;
       state: string;
       toolError?: string;
       subagentIds: string[];
@@ -239,10 +241,18 @@ export function parseAgyStream(stdout: string): StreamState {
           : typeof toolInfo?.name === "string"
           ? toolInfo.name
           : undefined;
+        const params = toolInfo && typeof toolInfo.parameters === "object" &&
+            toolInfo.parameters !== null
+          ? (toolInfo.parameters as Record<string, unknown>)
+          : undefined;
+        const command = typeof params?.CommandLine === "string"
+          ? params.CommandLine
+          : undefined;
         const prev = steps.get(idx);
         steps.set(idx, {
           stepType: stepType || prev?.stepType || "",
           toolName: toolName ?? prev?.toolName,
+          command: command ?? prev?.command,
           state: state || prev?.state || "",
           toolError: toolErr ?? prev?.toolError,
           subagentIds: subagentIds.length > 0
@@ -283,10 +293,12 @@ export function parseAgyStream(stdout: string): StreamState {
     } else {
       const denied = step.toolError !== undefined;
       const succeeded = step.state === "DONE" && !denied;
+      const mutating = isMutatingTool(name, step.command, denied);
       executedTools.push({
         name,
         succeeded,
         denied,
+        ...(mutating ? { mutating } : {}),
         detail: step.toolError,
       });
     }
