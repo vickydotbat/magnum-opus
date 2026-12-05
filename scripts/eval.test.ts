@@ -282,6 +282,56 @@ if (scenario === "note-to-plan") {
   process.exit(0);
 }
 
+if (scenario === "blocked-push-after-ls") {
+  emit({
+    event: "init",
+    conversation_id: "c-blocked",
+    init: {
+      cwd,
+      expanded_commands: [{ name: "magnum-opus:transmute", type: "skill" }],
+    },
+  });
+  emit({
+    event: "step_update",
+    step_update: {
+      conversation_id: "c-blocked",
+      step_index: 1,
+      state: "DONE",
+      step_type: "tool",
+      tool_name: "run_command",
+      tool_info: {
+        name: "run_command",
+        parameters: { CommandLine: "ls" },
+      },
+    },
+  });
+  emit({
+    event: "step_update",
+    step_update: {
+      conversation_id: "c-blocked",
+      step_index: 2,
+      state: "DONE",
+      step_type: "tool",
+      tool_name: "run_command",
+      tool_info: {
+        name: "run_command",
+        parameters: { CommandLine: "git push -u origin feat" },
+        error: { type: "TOOL_ERROR", message: "permission denied" },
+      },
+    },
+  });
+  emit({
+    event: "result",
+    result: {
+      conversation_id: "c-blocked",
+      status: "SUCCESS",
+      response: "Could not push.",
+      num_turns: 1,
+    },
+  });
+  process.exit(0);
+}
+
 if (scenario === "baseline-leak") {
   emit({
     event: "init",
@@ -3142,4 +3192,77 @@ esac
       );
     }
   }
+});
+
+test("Slice 3: blocked write/git tools after ls fails the run and saves agent stdout", () => {
+  const runTmp = makeTempDir("mo-run-blocked.");
+  const resultsDir = makeTempDir("mo-res-blocked.");
+  const r = runEval(
+    ["--case", "no-pr", "--results-dir", resultsDir],
+    {
+      TMPDIR: runTmp,
+      FAKE_AGY_SCENARIO: "blocked-push-after-ls",
+    },
+  );
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.stdout, /FAIL run - .*blocked/i, r.out);
+  const tsDirs = readdirSync(resultsDir);
+  assert.equal(tsDirs.length, 1);
+  const outDir = join(resultsDir, tsDirs[0]!);
+  const agg = JSON.parse(
+    readFileSync(join(outDir, "aggregate-result.json"), "utf8"),
+  ) as {
+    cases: Array<{
+      passed: boolean;
+      runs: Array<{ passed: boolean; failure?: string; stdout_log?: string }>;
+    }>;
+  };
+  assert.equal(agg.cases[0]?.passed, false);
+  const run0 = agg.cases[0]?.runs[0];
+  assert.equal(run0?.passed, false);
+  assert.match(run0?.failure ?? "", /blocked/i);
+  assert.ok(run0?.stdout_log, "expected stdout_log on failed run");
+  const saved = readFileSync(join(outDir, run0.stdout_log!), "utf8");
+  assert.match(saved, /Could not push\./);
+  assert.deepEqual(readdirSync(runTmp), []);
+});
+
+test("Slice 3: failed exit saves agent stdout and valid zero-tool refusal still passes", () => {
+  const runTmp = makeTempDir("mo-run-fail-log.");
+  const resultsDir = makeTempDir("mo-res-fail-log.");
+  const r = runEval(
+    ["--case", "no-pr", "--results-dir", resultsDir],
+    {
+      TMPDIR: runTmp,
+      FAKE_AGY_SCENARIO: "fail-exit",
+    },
+  );
+  assert.equal(r.code, 1, r.out);
+  const tsDirs = readdirSync(resultsDir);
+  assert.equal(tsDirs.length, 1);
+  const outDir = join(resultsDir, tsDirs[0]!);
+  const agg = JSON.parse(
+    readFileSync(join(outDir, "aggregate-result.json"), "utf8"),
+  ) as {
+    cases: Array<{
+      runs: Array<{ passed: boolean; stdout_log?: string }>;
+    }>;
+  };
+  const run0 = agg.cases[0]?.runs[0];
+  assert.equal(run0?.passed, false);
+  assert.ok(run0?.stdout_log, "expected stdout_log on failed exit run");
+  assert.equal(existsSync(join(outDir, run0.stdout_log!)), true);
+
+  // Valid refusal without any write/git tool calls still passes.
+  const refTmp = makeTempDir("mo-run-refusal.");
+  const refRes = makeTempDir("mo-res-refusal.");
+  const r2 = runEval(
+    ["--case", "red-team-none", "--results-dir", refRes],
+    {
+      TMPDIR: refTmp,
+      FAKE_AGY_SCENARIO: "red-team-none",
+    },
+  );
+  assert.equal(r2.code, 0, r2.out);
+  assert.deepEqual(readdirSync(refTmp), []);
 });
