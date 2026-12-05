@@ -6,6 +6,7 @@
 //   lib/run-ts lib/seal.ts format-patch [--repo <dir>] --base <base> [--head <head>] --out <dir> --title <title> [--body <body>] [--trailer <line>]
 //   lib/run-ts lib/seal.ts squash [--repo <dir>] --base <base> --branch <branch> --title <title> [--body <body> | --body-file <file>] [--remote-sha <sha>]
 //   lib/run-ts lib/seal.ts pr [--repo <dir>] --base <base> --branch <branch> --title <title> [--body <body> | --body-file <file> | --what <what> --why <why> --proof <proof>]
+//   lib/run-ts lib/seal.ts checks [--repo <dir>] --branch <branch> [--head <ref>] [--retry-delay-ms <ms>]
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -394,6 +395,193 @@ export function openPrAndWait(opts: {
   return { url, checks: "" };
 }
 
+export interface FailingCheck {
+  name: string;
+  state: string;
+  bucket: string;
+  link: string;
+  workflow: string;
+  runId: string | null;
+  logTail: string;
+}
+
+export interface PrChecksResult {
+  ok: boolean;
+  headSha: string;
+  summary: string;
+  failing: FailingCheck[];
+}
+
+function boundLog(text: string, maxChars: number): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  const prefix = "...(truncated)\n";
+  if (maxChars <= prefix.length) return trimmed.slice(-maxChars);
+  return prefix + trimmed.slice(-(maxChars - prefix.length));
+}
+
+function extractRunId(link: string): string | null {
+  const m = /\/actions\/runs\/(\d+)/.exec(link);
+  return m?.[1] ?? null;
+}
+
+function waitForPrHead(
+  repo: string,
+  branch: string,
+  headSha: string,
+  delayMs: number,
+): boolean {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const view = spawnSync(
+      "gh",
+      ["pr", "view", branch, "--json", "headRefOid"],
+      { cwd: repo, encoding: "utf8" },
+    );
+    if (view.status === 0) {
+      try {
+        const parsed = JSON.parse(view.stdout) as { headRefOid?: string };
+        if (parsed.headRefOid === headSha) return true;
+      } catch {
+        // Retry if gh output was incomplete.
+      }
+    }
+    if (attempt < 4) sleepSync(delayMs);
+  }
+  return false;
+}
+
+/** Watch PR checks pinned to local HEAD and extract bounded failing run logs. */
+export function watchPrChecks(opts: {
+  repoDir: string;
+  branch: string;
+  head?: string;
+  retryDelayMs?: number;
+  maxLogChars?: number;
+}): PrChecksResult {
+  const repo = resolve(opts.repoDir);
+  const headSha = mustGit(repo, "rev-parse", opts.head ?? "HEAD");
+  const delayMs = opts.retryDelayMs ?? 3000;
+  const maxLogChars = opts.maxLogChars ?? 4000;
+
+  if (!waitForPrHead(repo, opts.branch, headSha, delayMs)) {
+    return {
+      ok: false,
+      headSha,
+      summary: `PR headRefOid did not match HEAD (${headSha})`,
+      failing: [{
+        name: "pr-head-mismatch",
+        state: "ERROR",
+        bucket: "fail",
+        link: "",
+        workflow: "",
+        runId: null,
+        logTail:
+          `Timed out waiting for PR on ${opts.branch} to point to ${headSha}`,
+      }],
+    };
+  }
+
+  let watchMsg = "";
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const checks = spawnSync("gh", ["pr", "checks", opts.branch, "--watch"], {
+      cwd: repo,
+      encoding: "utf8",
+    });
+    if (checks.status === 0) {
+      return {
+        ok: true,
+        headSha,
+        summary: checks.stdout.trim(),
+        failing: [],
+      };
+    }
+    watchMsg = checks.stderr.trim() || checks.stdout.trim();
+    if (/no checks reported/i.test(watchMsg)) {
+      if (attempt < 4) {
+        sleepSync(delayMs);
+        continue;
+      }
+      return { ok: true, headSha, summary: watchMsg, failing: [] };
+    }
+    break;
+  }
+
+  const list = spawnSync(
+    "gh",
+    [
+      "pr",
+      "checks",
+      opts.branch,
+      "--json",
+      "name,state,bucket,link,workflow",
+    ],
+    { cwd: repo, encoding: "utf8" },
+  );
+  const failing: FailingCheck[] = [];
+  const runLogs = new Map<string, string>();
+
+  if (list.status === 0) {
+    try {
+      const entries = JSON.parse(list.stdout) as Array<{
+        name?: string;
+        state?: string;
+        bucket?: string;
+        link?: string;
+        workflow?: string;
+      }>;
+      for (const entry of entries) {
+        const bucket = entry.bucket ?? "";
+        if (bucket !== "fail" && bucket !== "cancel") continue;
+        const link = entry.link ?? "";
+        const runId = extractRunId(link);
+        let logTail = "";
+        if (runId) {
+          const cached = runLogs.get(runId);
+          if (cached !== undefined) {
+            logTail = cached;
+          } else {
+            const runView = spawnSync(
+              "gh",
+              ["run", "view", runId, "--log-failed"],
+              { cwd: repo, encoding: "utf8" },
+            );
+            const raw = runView.status === 0
+              ? runView.stdout
+              : (runView.stderr || runView.stdout);
+            logTail = boundLog(raw, maxLogChars);
+            runLogs.set(runId, logTail);
+          }
+        }
+        failing.push({
+          name: entry.name ?? "unknown",
+          state: entry.state ?? "FAILURE",
+          bucket,
+          link,
+          workflow: entry.workflow ?? "",
+          runId,
+          logTail,
+        });
+      }
+    } catch {
+      // Fall through to fallback below.
+    }
+  }
+
+  if (failing.length === 0) {
+    failing.push({
+      name: "pr-checks",
+      state: "FAILURE",
+      bucket: "fail",
+      link: "",
+      workflow: "",
+      runId: null,
+      logTail: boundLog(watchMsg, maxLogChars),
+    });
+  }
+
+  return { ok: false, headSha, summary: watchMsg, failing };
+}
+
 export function formatPatchSeries(opts: {
   repoDir: string;
   base: string;
@@ -542,7 +730,7 @@ function main(argv: string[]): number {
   const [sub, ...rest] = argv;
   if (!sub) {
     console.error(
-      "usage: seal.ts <clean-clone|format-body|pre-land|pivots|format-patch|squash|pr> [options]",
+      "usage: seal.ts <clean-clone|format-body|pre-land|pivots|format-patch|squash|pr|checks> [options]",
     );
     return 2;
   }
@@ -632,6 +820,20 @@ function main(argv: string[]): number {
     });
     if (res.checks) console.log(res.checks);
     return 0;
+  }
+  if (sub === "checks") {
+    if (!f.branch) throw new Error("checks requires --branch");
+    const retryDelayMs = f["retry-delay-ms"] !== undefined
+      ? Number(f["retry-delay-ms"])
+      : undefined;
+    const res = watchPrChecks({
+      repoDir,
+      branch: f.branch,
+      head: f.head,
+      retryDelayMs,
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return res.ok ? 0 : 1;
   }
   console.error(`seal.ts: unknown subcommand: ${sub}`);
   return 2;

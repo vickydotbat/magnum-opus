@@ -509,7 +509,10 @@ test("checks returns failing check names, run ID, and bounded failed log tail, e
     const binDir = join(dir, "bin");
     mkdirSync(binDir, { recursive: true });
     const ghLog = join(dir, "gh.log");
-    const hugeLog = Array.from({ length: 200 }, (_, i) => `line-${i}: ${"x".repeat(40)}`).join("\n");
+    const hugeLog = Array.from(
+      { length: 200 },
+      (_, i) => `line-${i}: ${"x".repeat(40)}`,
+    ).join("\n");
     writeFileSync(
       join(binDir, "gh"),
       `#!/bin/sh
@@ -567,13 +570,19 @@ exit 1
         env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
       },
     );
-    assert.notEqual(r.status, 0, "checks must exit non-zero when a check fails");
+    assert.notEqual(
+      r.status,
+      0,
+      "checks must exit non-zero when a check fails",
+    );
     const parsed = JSON.parse(r.stdout);
     assert.equal(parsed.ok, false);
     assert.equal(parsed.headSha, headSha);
     assert.equal(parsed.failing.length, 2);
 
-    const actionsFail = parsed.failing.find((c: { name: string }) => c.name === "unit-tests");
+    const actionsFail = parsed.failing.find((c: { name: string }) =>
+      c.name === "unit-tests"
+    );
     assert.ok(actionsFail, "unit-tests should be in failing checks");
     assert.equal(actionsFail.runId, "987654");
     assert.match(actionsFail.logTail, /FAIL: expected 1 to equal 2/);
@@ -582,7 +591,9 @@ exit 1
       `logTail should be bounded, got ${actionsFail.logTail.length}`,
     );
 
-    const externalFail = parsed.failing.find((c: { name: string }) => c.name === "external-lint");
+    const externalFail = parsed.failing.find((c: { name: string }) =>
+      c.name === "external-lint"
+    );
     assert.ok(externalFail, "external-lint should be in failing checks");
     assert.equal(externalFail.runId, null);
     assert.equal(externalFail.link, "https://external.example.com/build/42");
@@ -666,7 +677,11 @@ exit 1
         env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
       },
     );
-    assert.equal(r.status, 0, `checks should exit 0 once HEAD checks pass: ${r.stderr}`);
+    assert.equal(
+      r.status,
+      0,
+      `checks should exit 0 once HEAD checks pass: ${r.stderr}`,
+    );
     const parsed = JSON.parse(r.stdout);
     assert.equal(parsed.ok, true);
     assert.equal(parsed.headSha, headSha);
