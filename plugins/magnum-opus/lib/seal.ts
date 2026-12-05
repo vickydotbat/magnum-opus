@@ -408,8 +408,9 @@ export function unresolvedPivots(opts: {
   head?: string;
   body?: string;
 }): { ok: boolean; items: UnresolvedPivot[] } {
+  const repo = resolve(opts.repoDir);
   const commits = readBranchCommits(
-    resolve(opts.repoDir),
+    repo,
     opts.base,
     opts.head ?? "HEAD",
   );
@@ -431,7 +432,11 @@ export function unresolvedPivots(opts: {
     const topic = c.subject.slice("Pivot: ".length).trim();
     const isMarkedFollowUp = /^(?:Blocker|Follow-up|Deferred):/im.test(c.body);
     const isResolvedInBody = /^(?:Resolved|Closed):/im.test(c.body);
-    const isAfterLastSlice = i > lastSliceIdx && !isResolvedInBody;
+    const isEmptyCommit =
+      mustGit(repo, "diff-tree", "--no-commit-id", "--name-only", "-r", c.sha)
+        .trim() === "";
+    const isAfterLastSlice = i > lastSliceIdx && !isResolvedInBody &&
+      isEmptyCommit;
 
     if (!isMarkedFollowUp && !isAfterLastSlice) continue;
 

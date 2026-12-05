@@ -443,6 +443,47 @@ test("pivots surfaces unresolved Pivot follow-ups unless explicitly closed or ha
   }
 });
 
+test("pivots allows a non-empty Pivot commit after the last Slice when no follow-up is declared", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    git(dir, "switch", "-c", "feat");
+    writeFileSync(join(dir, "a.txt"), "a\n");
+    git(dir, "add", "a.txt");
+    git(dir, "commit", "-m", "Slice 1 of 1: add a");
+
+    writeFileSync(join(dir, "b.txt"), "b\n");
+    git(dir, "add", "b.txt");
+    git(dir, "commit", "-m", "Pivot: widen scope and implement b");
+
+    const ok = spawnSync(
+      runTs,
+      [sealScript, "pivots", "--repo", dir, "--base", "origin/main"],
+      { encoding: "utf8" },
+    );
+    assert.equal(ok.status, 0, `non-empty Pivot should pass: ${ok.stderr}`);
+
+    git(
+      dir,
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Pivot: unimplemented follow-up plan",
+    );
+    const emptyFlagged = spawnSync(
+      runTs,
+      [sealScript, "pivots", "--repo", dir, "--base", "origin/main"],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(
+      emptyFlagged.status,
+      0,
+      "empty Pivot after last Slice must still be flagged",
+    );
+  } finally {
+    cleanup();
+  }
+});
+
 test("format-patch writes bisectable patch series with cover letter, trailers, and no Plan/Pivot/Red/Sign-off", () => {
   const { dir, cleanup } = makeTempRepo();
   try {
