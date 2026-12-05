@@ -3850,5 +3850,8 @@ test("Slice 4: every distill post-receive scaffold matches the shared template a
       `distill/${name}/scaffold.sh must be executable`,
     );
   }
-  assert.ok(checked.length >= 29, `expected >= 29 scaffolds, got ${checked.length}`);
+  assert.ok(
+    checked.length >= 29,
+    `expected >= 29 scaffolds, got ${checked.length}`,
+  );
 });
