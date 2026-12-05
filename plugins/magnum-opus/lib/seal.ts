@@ -1,0 +1,649 @@
+// Deterministic helpers for the seal skill (ADR-0002).
+//   lib/run-ts lib/seal.ts clean-clone [--repo <dir>] [--ref <ref>] --cmd <cmd>
+//   lib/run-ts lib/seal.ts format-body [--repo <dir>] --what <what> --why <why> --proof <proof>
+//   lib/run-ts lib/seal.ts pre-land [--repo <dir>] --base <base> [--head <head>] [--body <body> | --body-file <file> | --what ... --why ... --proof ...]
+//   lib/run-ts lib/seal.ts pivots [--repo <dir>] --base <base> [--head <head>] [--body <body> | --body-file <file> | --what ... --why ... --proof ...]
+//   lib/run-ts lib/seal.ts format-patch [--repo <dir>] --base <base> [--head <head>] --out <dir> --title <title> [--body <body>] [--trailer <line>]
+//   lib/run-ts lib/seal.ts squash [--repo <dir>] --base <base> --branch <branch> --title <title> [--body <body> | --body-file <file>] [--remote-sha <sha>]
+//   lib/run-ts lib/seal.ts pr [--repo <dir>] --base <base> --branch <branch> --title <title> [--body <body> | --body-file <file> | --what <what> --why <why> --proof <proof>]
+import { spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import process from "node:process";
+import { fileURLToPath } from "node:url";
+
+function cleanGitEnv(
+  env: Record<string, string | undefined> = process.env,
+): Record<string, string | undefined> {
+  const out = { ...env };
+  delete out.GIT_DIR;
+  delete out.GIT_WORK_TREE;
+  delete out.GIT_INDEX_FILE;
+  delete out.GIT_OBJECT_DIRECTORY;
+  delete out.GIT_ALTERNATE_OBJECT_DIRECTORIES;
+  return out;
+}
+
+function runGit(cwd: string, args: string[]) {
+  return spawnSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    env: cleanGitEnv(),
+  });
+}
+
+function mustGit(cwd: string, ...args: string[]): string {
+  const r = runGit(cwd, args);
+  if (r.status !== 0) {
+    throw new Error(
+      `git ${args.join(" ")} failed: ${r.stderr.trim() || r.stdout.trim()}`,
+    );
+  }
+  return r.stdout.trim();
+}
+
+export function cleanClone(opts: {
+  repoDir: string;
+  ref?: string;
+  cmd: string;
+  stream?: boolean;
+}): { status: number; stdout: string; stderr: string } {
+  const repo = resolve(opts.repoDir);
+  const sha = mustGit(repo, "rev-parse", opts.ref ?? "HEAD");
+  const cloneDir = mkdtempSync(join(tmpdir(), "seal-clone-"));
+  try {
+    mustGit(repo, "clone", "--quiet", repo, cloneDir);
+    mustGit(cloneDir, "checkout", "--quiet", "--detach", sha);
+    const r = spawnSync("sh", ["-c", opts.cmd], {
+      cwd: cloneDir,
+      encoding: "utf8",
+      env: cleanGitEnv(),
+      stdio: opts.stream ? "inherit" : "pipe",
+    });
+    return {
+      status: r.status ?? 1,
+      stdout: r.stdout ?? "",
+      stderr: r.stderr ?? "",
+    };
+  } finally {
+    rmSync(cloneDir, { recursive: true, force: true });
+  }
+}
+
+export function stripAgentSignOff(text: string): string {
+  return text
+    .split("\n")
+    .filter((line) => !/^\s*Signed-off-by:/i.test(line))
+    .join("\n")
+    .trimEnd();
+}
+
+const localPathRe =
+  /(?:^|[\s"'`(=:])(\/(?:Users|home)\/[A-Za-z0-9._-]+\/[^\s"'`)]+|\/nix\/store\/[A-Za-z0-9._-]+|[A-Za-z]:\\Users\\[A-Za-z0-9._-]+\\[^\s"'`)]+)/g;
+
+export function findLocalPaths(text: string): string[] {
+  const hits: string[] = [];
+  for (const line of text.split("\n")) {
+    for (const m of line.matchAll(localPathRe)) {
+      if (m[1]) hits.push(m[1]);
+    }
+  }
+  return hits;
+}
+
+export function extractReferencedPaths(body: string): string[] {
+  const paths = new Set<string>();
+  const codeRe = /`([^`\n]+)`/g;
+  for (const m of body.matchAll(codeRe)) {
+    const candidate = (m[1] ?? "").trim();
+    if (!candidate || candidate.includes(" ") || candidate.includes("<")) {
+      continue;
+    }
+    if (/^(https?:|mailto:|file:)/.test(candidate)) continue;
+    if (
+      /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\.[A-Za-z][A-Za-z0-9]*$/.test(
+        candidate,
+      )
+    ) {
+      paths.add(candidate);
+    }
+  }
+  return [...paths];
+}
+
+export function preLandGuard(opts: {
+  repoDir: string;
+  base: string;
+  head?: string;
+  body?: string;
+}): { ok: boolean; errors: string[] } {
+  const repo = resolve(opts.repoDir);
+  const head = opts.head ?? "HEAD";
+  const range = `${opts.base}..${head}`;
+  const errors: string[] = [];
+
+  const subjects = mustGit(repo, "log", "--reverse", "--format=%s", range);
+  const unpairedRed: string[] = [];
+  for (const s of subjects.split("\n").filter(Boolean)) {
+    if (/^Red \d+ of \d+:/.test(s)) {
+      unpairedRed.push(s);
+    } else if (/^Slice \d+ of \d+:/.test(s)) {
+      unpairedRed.length = 0;
+    }
+  }
+  for (const s of unpairedRed) {
+    errors.push(`pre-land: Red commit in push range: ${s}`);
+  }
+
+  const diff = mustGit(repo, "diff", `${opts.base}...${head}`);
+  const added = diff
+    .split("\n")
+    .filter((l) => l.startsWith("+") && !l.startsWith("+++ "))
+    .map((l) => l.slice(1))
+    .join("\n");
+  for (const p of findLocalPaths(added)) {
+    errors.push(`pre-land: local path in diff: ${p}`);
+  }
+
+  const msgs = mustGit(repo, "log", "--format=%B", range);
+  for (const p of findLocalPaths(msgs)) {
+    errors.push(`pre-land: local path in commit message: ${p}`);
+  }
+
+  if (opts.body) {
+    for (const p of findLocalPaths(opts.body)) {
+      errors.push(`pre-land: local path in PR body: ${p}`);
+    }
+    for (const refPath of extractReferencedPaths(opts.body)) {
+      const check = runGit(repo, ["cat-file", "-e", `${head}:${refPath}`]);
+      if (check.status !== 0) {
+        errors.push(
+          `pre-land: PR body references missing path on ${head}: ${refPath}`,
+        );
+      }
+    }
+  }
+
+  return { ok: errors.length === 0, errors };
+}
+
+export type UnresolvedPivot = {
+  sha: string;
+  subject: string;
+  reason: string;
+};
+
+export function unresolvedPivots(opts: {
+  repoDir: string;
+  base: string;
+  head?: string;
+  body?: string;
+}): { ok: boolean; items: UnresolvedPivot[] } {
+  const repo = resolve(opts.repoDir);
+  const head = opts.head ?? "HEAD";
+  const raw = mustGit(
+    repo,
+    "log",
+    "--reverse",
+    "--format=%h%x1f%s%x1f%b%x1e",
+    `${opts.base}..${head}`,
+  );
+  const commits = raw
+    .split("\x1e")
+    .map((c) => c.replace(/^\n/, ""))
+    .filter((c) => c.trim() !== "")
+    .map((c) => {
+      const [sha = "", subject = "", body = ""] = c.split("\x1f");
+      return {
+        sha: sha.trim(),
+        subject: subject.trim(),
+        body: body.trimEnd(),
+      };
+    });
+
+  let lastSliceIdx = -1;
+  for (let i = 0; i < commits.length; i++) {
+    if (/^Slice \d+ of \d+:/.test(commits[i]!.subject)) lastSliceIdx = i;
+  }
+
+  const bodyLower = (opts.body ?? "").toLowerCase();
+  const hasHandoffSection =
+    /(?:^|\n)(?:#+\s*)?(?:follow-up|handed-off|closes):?/i
+      .test(opts.body ?? "");
+
+  const items: UnresolvedPivot[] = [];
+  for (let i = 0; i < commits.length; i++) {
+    const c = commits[i]!;
+    if (!c.subject.startsWith("Pivot: ")) continue;
+    const topic = c.subject.slice("Pivot: ".length).trim();
+    const isMarkedFollowUp = /^(?:Blocker|Follow-up|Deferred):/im.test(c.body);
+    const isResolvedInBody = /^(?:Resolved|Closed):/im.test(c.body);
+    const isAfterLastSlice = i > lastSliceIdx && !isResolvedInBody;
+
+    if (!isMarkedFollowUp && !isAfterLastSlice) continue;
+
+    const closedLater = commits.slice(i + 1).some((later) =>
+      new RegExp(`^(?:Closes|Resolves):\\s*${c.sha}\\b`, "im").test(
+        later.body,
+      )
+    );
+    if (closedLater) continue;
+
+    const handedOffInPr = hasHandoffSection &&
+      (bodyLower.includes(c.sha.toLowerCase()) ||
+        bodyLower.includes(topic.toLowerCase()));
+    if (handedOffInPr) continue;
+
+    items.push({
+      sha: c.sha,
+      subject: c.subject,
+      reason: isMarkedFollowUp
+        ? "Pivot has unresolved Blocker/Follow-up/Deferred item"
+        : "Pivot after last Slice has no closure or handoff",
+    });
+  }
+
+  return { ok: items.length === 0, items };
+}
+
+export function formatPrBody(opts: {
+  repoDir: string;
+  what: string;
+  why: string;
+  proof: string;
+}): string {
+  const tplPath = join(
+    resolve(opts.repoDir),
+    ".github",
+    "pull_request_template.md",
+  );
+  const what = stripAgentSignOff(opts.what);
+  const why = stripAgentSignOff(opts.why);
+  const proof = stripAgentSignOff(opts.proof);
+  if (!existsSync(tplPath)) {
+    return `## What changes\n\n${what}\n\n## Why\n\n${why}\n\n## Proof\n\n${proof}\n`;
+  }
+  let tpl = readFileSync(tplPath, "utf8");
+  tpl = tpl.replace(/<!--[\s\S]*?-->\s*/g, "").trim();
+  const sections: [RegExp, string][] = [
+    [/^## What changes\b.*$/m, `## What changes\n\n${what}`],
+    [/^## Why\b.*$/m, `## Why\n\n${why}`],
+    [/^## Proof\b.*$/m, `## Proof\n\n${proof}`],
+  ];
+  let matched = false;
+  for (const [re, replacement] of sections) {
+    if (re.test(tpl)) {
+      tpl = tpl.replace(re, replacement);
+      matched = true;
+    }
+  }
+  if (!matched) {
+    return `${tpl}\n\n## What changes\n\n${what}\n\n## Why\n\n${why}\n\n## Proof\n\n${proof}\n`;
+  }
+  return tpl + "\n";
+}
+
+export function squashBranch(opts: {
+  repoDir: string;
+  base: string;
+  branch: string;
+  title: string;
+  body: string;
+  remoteSha?: string;
+}): void {
+  const repo = resolve(opts.repoDir);
+  const title = stripAgentSignOff(opts.title);
+  const body = stripAgentSignOff(opts.body);
+  const mergeBase = mustGit(repo, "merge-base", "HEAD", opts.base);
+  mustGit(repo, "reset", "--soft", mergeBase);
+  const commitArgs = ["commit", "-m", title];
+  if (body) commitArgs.push("-m", body);
+  mustGit(repo, ...commitArgs);
+  const lease = opts.remoteSha
+    ? `--force-with-lease=${opts.branch}:${opts.remoteSha}`
+    : "--force-with-lease";
+  const hasOrigin = runGit(repo, ["remote", "get-url", "origin"]).status === 0;
+  if (hasOrigin) {
+    mustGit(repo, "push", lease, "origin", opts.branch);
+  }
+}
+
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+export function openPrAndWait(opts: {
+  repoDir: string;
+  base: string;
+  branch: string;
+  title: string;
+  body: string;
+  onCreated?: (url: string) => void;
+  retryDelayMs?: number;
+}): { url: string; checks: string } {
+  const repo = resolve(opts.repoDir);
+  const hasOrigin = runGit(repo, ["remote", "get-url", "origin"]).status === 0;
+  if (hasOrigin) {
+    const localSha = mustGit(repo, "rev-parse", "HEAD");
+    const remoteRef = runGit(repo, [
+      "rev-parse",
+      "--verify",
+      `origin/${opts.branch}`,
+    ]);
+    if (remoteRef.status !== 0 || remoteRef.stdout.trim() !== localSha) {
+      throw new Error(
+        `pr: local HEAD is not pushed to origin/${opts.branch}; push first`,
+      );
+    }
+  }
+  const title = stripAgentSignOff(opts.title);
+  const body = stripAgentSignOff(opts.body);
+  const baseBranch = opts.base.replace(/^origin\//, "");
+  const create = spawnSync(
+    "gh",
+    [
+      "pr",
+      "create",
+      "--base",
+      baseBranch,
+      "--head",
+      opts.branch,
+      "--title",
+      title,
+      "--body",
+      body,
+    ],
+    { cwd: repo, encoding: "utf8" },
+  );
+  if (create.status !== 0) {
+    throw new Error(
+      `gh pr create failed: ${create.stderr.trim() || create.stdout.trim()}`,
+    );
+  }
+  const url = create.stdout.trim();
+  opts.onCreated?.(url);
+
+  const delayMs = opts.retryDelayMs ?? 3000;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const checks = spawnSync("gh", ["pr", "checks", opts.branch, "--watch"], {
+      cwd: repo,
+      encoding: "utf8",
+    });
+    if (checks.status === 0) {
+      return { url, checks: checks.stdout.trim() };
+    }
+    const msg = checks.stderr.trim() || checks.stdout.trim();
+    if (/no checks reported/i.test(msg)) {
+      if (attempt < 4) {
+        sleepSync(delayMs);
+        continue;
+      }
+      return { url, checks: msg };
+    }
+    throw new Error(`gh pr checks failed for ${url}: ${msg}`);
+  }
+  return { url, checks: "" };
+}
+
+export function formatPatchSeries(opts: {
+  repoDir: string;
+  base: string;
+  head?: string;
+  outDir: string;
+  title: string;
+  body?: string;
+  trailers?: string[];
+}): { outDir: string; patches: string[] } {
+  const repo = resolve(opts.repoDir);
+  const outDir = resolve(opts.outDir);
+  const baseSha = mustGit(repo, "rev-parse", opts.base);
+  const headSha = mustGit(repo, "rev-parse", opts.head ?? "HEAD");
+  const raw = mustGit(
+    repo,
+    "log",
+    "--reverse",
+    "--format=%H%x1f%s%x1f%b%x1e",
+    `${baseSha}..${headSha}`,
+  );
+  const commits = raw
+    .split("\x1e")
+    .map((c) => c.replace(/^\n/, ""))
+    .filter((c) => c.trim() !== "")
+    .map((c) => {
+      const [sha = "", subject = "", body = ""] = c.split("\x1f");
+      return {
+        sha: sha.trim(),
+        subject: subject.trim(),
+        body: body.trimEnd(),
+      };
+    });
+
+  const authorName = runGit(repo, ["config", "user.name"]).stdout.trim() ||
+    "seal";
+  const authorEmail = runGit(repo, ["config", "user.email"]).stdout.trim() ||
+    "seal@example.invalid";
+  const cloneDir = mkdtempSync(join(tmpdir(), "seal-patch-"));
+  try {
+    mustGit(repo, "clone", "--quiet", repo, cloneDir);
+    mustGit(cloneDir, "config", "user.name", authorName);
+    mustGit(cloneDir, "config", "user.email", authorEmail);
+    mustGit(cloneDir, "config", "commit.gpgsign", "false");
+    mustGit(cloneDir, "checkout", "--quiet", "--detach", baseSha);
+
+    let hasStagedRed = false;
+    for (const c of commits) {
+      const changed = mustGit(
+        repo,
+        "diff-tree",
+        "--no-commit-id",
+        "--name-only",
+        "-r",
+        c.sha,
+      );
+      if (
+        changed === "" &&
+        (/^(Plan|Pivot): /.test(c.subject) || c.subject !== "")
+      ) {
+        continue;
+      }
+      mustGit(cloneDir, "cherry-pick", "--no-commit", c.sha);
+      if (/^Red \d+ of \d+:/.test(c.subject)) {
+        hasStagedRed = true;
+        continue;
+      }
+      hasStagedRed = false;
+      const cleanBody = stripAgentSignOff(c.body);
+      const trailerBlock = (opts.trailers ?? []).filter(Boolean).join("\n");
+      const fullBody = [cleanBody, trailerBlock].filter(Boolean).join("\n\n");
+      const commitArgs = ["commit", "-m", stripAgentSignOff(c.subject)];
+      if (fullBody) commitArgs.push("-m", fullBody);
+      mustGit(cloneDir, ...commitArgs);
+    }
+    if (hasStagedRed) {
+      throw new Error("format-patch: Red commit has no following Slice commit");
+    }
+
+    mkdirSync(outDir, { recursive: true });
+    mustGit(
+      cloneDir,
+      "format-patch",
+      "--quiet",
+      "--cover-letter",
+      "-o",
+      outDir,
+      `${baseSha}..HEAD`,
+    );
+
+    const coverPath = join(outDir, "0000-cover-letter.patch");
+    if (existsSync(coverPath)) {
+      let cover = readFileSync(coverPath, "utf8");
+      cover = cover.replace(
+        "*** SUBJECT HERE ***",
+        stripAgentSignOff(opts.title),
+      );
+      const cleanCoverBody = stripAgentSignOff(opts.body ?? "");
+      const trailerBlock = (opts.trailers ?? []).filter(Boolean).join("\n");
+      const blurb = [cleanCoverBody, trailerBlock].filter(Boolean).join("\n\n");
+      cover = cover.replace("*** BLURB HERE ***", blurb);
+      writeFileSync(coverPath, cover);
+    }
+
+    const patches = readdirSync(outDir)
+      .filter((f) => f.endsWith(".patch"))
+      .sort()
+      .map((f) => join(outDir, f));
+    return { outDir, patches };
+  } finally {
+    rmSync(cloneDir, { recursive: true, force: true });
+  }
+}
+
+function parseFlags(args: string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (let i = 0; i < args.length; i++) {
+    const k = args[i];
+    if (!k?.startsWith("--")) {
+      throw new Error(`unexpected argument: ${k}`);
+    }
+    const v = args[++i];
+    if (v === undefined) throw new Error(`missing value for ${k}`);
+    out[k.slice(2)] = v;
+  }
+  return out;
+}
+
+function resolveBody(
+  f: Record<string, string>,
+  repoDir: string,
+): string | undefined {
+  if (f["body-file"]) return readFileSync(f["body-file"], "utf8");
+  if (f.body !== undefined) return f.body;
+  if (f.what !== undefined || f.why !== undefined || f.proof !== undefined) {
+    return formatPrBody({
+      repoDir,
+      what: f.what ?? "",
+      why: f.why ?? "",
+      proof: f.proof ?? "",
+    });
+  }
+  return undefined;
+}
+
+function main(argv: string[]): number {
+  const [sub, ...rest] = argv;
+  if (!sub) {
+    console.error(
+      "usage: seal.ts <clean-clone|format-body|pre-land|pivots|format-patch|squash|pr> [options]",
+    );
+    return 2;
+  }
+  const f = parseFlags(rest);
+  const repoDir = f.repo ?? process.cwd();
+  if (sub === "clean-clone") {
+    if (!f.cmd) throw new Error("clean-clone requires --cmd");
+    const r = cleanClone({ repoDir, ref: f.ref, cmd: f.cmd, stream: true });
+    return r.status;
+  }
+  if (sub === "format-body") {
+    process.stdout.write(
+      formatPrBody({
+        repoDir,
+        what: f.what ?? "",
+        why: f.why ?? "",
+        proof: f.proof ?? "",
+      }),
+    );
+    return 0;
+  }
+  if (sub === "pre-land") {
+    if (!f.base) throw new Error("pre-land requires --base");
+    const body = resolveBody(f, repoDir);
+    const res = preLandGuard({ repoDir, base: f.base, head: f.head, body });
+    for (const err of res.errors) console.error(err);
+    return res.ok ? 0 : 1;
+  }
+  if (sub === "pivots") {
+    if (!f.base) throw new Error("pivots requires --base");
+    const body = resolveBody(f, repoDir);
+    const res = unresolvedPivots({ repoDir, base: f.base, head: f.head, body });
+    for (const item of res.items) {
+      console.error(
+        `pivots: ${item.sha} ${item.subject} (${item.reason}; offer distill or Follow-up:)`,
+      );
+    }
+    return res.ok ? 0 : 1;
+  }
+  if (sub === "format-patch") {
+    if (!f.base || !f.out || !f.title) {
+      throw new Error("format-patch requires --base, --out, --title");
+    }
+    const body = resolveBody(f, repoDir);
+    const res = formatPatchSeries({
+      repoDir,
+      base: f.base,
+      head: f.head,
+      outDir: f.out,
+      title: f.title,
+      body,
+      trailers: f.trailer ? [f.trailer] : [],
+    });
+    for (const p of res.patches) console.log(p);
+    return 0;
+  }
+  if (sub === "squash") {
+    if (!f.base || !f.branch || !f.title) {
+      throw new Error("squash requires --base, --branch, --title");
+    }
+    const body = resolveBody(f, repoDir) ?? "";
+    squashBranch({
+      repoDir,
+      base: f.base,
+      branch: f.branch,
+      title: f.title,
+      body,
+      remoteSha: f["remote-sha"],
+    });
+    return 0;
+  }
+  if (sub === "pr") {
+    if (!f.base || !f.branch || !f.title) {
+      throw new Error("pr requires --base, --branch, --title");
+    }
+    const resolved = resolveBody(f, repoDir);
+    const body = resolved !== undefined
+      ? stripAgentSignOff(resolved) + "\n"
+      : formatPrBody({ repoDir, what: "", why: "", proof: "" });
+    const res = openPrAndWait({
+      repoDir,
+      base: f.base,
+      branch: f.branch,
+      title: f.title,
+      body,
+      onCreated: (url) => console.log(url),
+    });
+    if (res.checks) console.log(res.checks);
+    return 0;
+  }
+  console.error(`seal.ts: unknown subcommand: ${sub}`);
+  return 2;
+}
+
+if (
+  process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
+  try {
+    process.exit(main(process.argv.slice(2)));
+  } catch (e) {
+    console.error(`seal.ts: ${(e as Error).message}`);
+    process.exit(1);
+  }
+}
