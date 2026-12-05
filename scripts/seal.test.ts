@@ -46,6 +46,9 @@ function makeTempRepo(): { dir: string; bare: string; cleanup: () => void } {
   mkdirSync(dir, { recursive: true });
   git(bare, "init", "--bare", "-b", "main");
   git(dir, "init", "-b", "main");
+  git(dir, "config", "user.name", "Test");
+  git(dir, "config", "user.email", "test@example.invalid");
+  git(dir, "config", "commit.gpgsign", "false");
   mkdirSync(join(dir, ".github"), { recursive: true });
   writeFileSync(
     join(dir, ".github/pull_request_template.md"),
@@ -70,7 +73,10 @@ function makeTempRepo(): { dir: string; bare: string; cleanup: () => void } {
 }
 
 test("seal skill exists with valid header and Slice 1 steps", () => {
-  assert.ok(existsSync(sealSkill), "plugins/magnum-opus/skills/seal/SKILL.md should exist");
+  assert.ok(
+    existsSync(sealSkill),
+    "plugins/magnum-opus/skills/seal/SKILL.md should exist",
+  );
   const content = readFileSync(sealSkill, "utf8");
   assert.match(content, /^name: seal$/m);
   assert.match(content, /1\. \*\*Clean-clone check\*\*/);
