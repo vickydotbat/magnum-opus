@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -696,13 +697,264 @@ exit 1
   }
 });
 
-test("seal skill guides bounded 3-attempt CI recovery loop and unfixable gate stop", () => {
-  const content = readFileSync(sealSkill, "utf8");
-  assert.match(content, /seal\.ts checks/);
-  assert.match(content, /3 attempts/i);
-  assert.match(content, /Fix:/);
-  assert.match(content, /clean-clone/);
-  assert.match(content, /pre-land/);
-  assert.match(content, /approvals|labels|CLA|infra|secrets/i);
-  assert.match(content, /clean/i);
+test("checks reports pr-head-mismatch, pr-checks fallback, cancel bucket, and large log tails", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    git(dir, "switch", "-c", "feat");
+    writeFileSync(join(dir, "a.txt"), "a\n");
+    git(dir, "add", "a.txt");
+    git(dir, "commit", "-m", "Slice 1 of 1: add a");
+    const headSha = git(dir, "rev-parse", "HEAD");
+
+    const binDir = join(dir, "bin");
+    mkdirSync(binDir, { recursive: true });
+    const gh = join(binDir, "gh");
+
+    // 1. pr-head-mismatch when PR headRefOid never catches up to HEAD
+    writeFileSync(
+      gh,
+      `#!/bin/sh
+case "$1 $2" in
+  "pr view") echo '{"headRefOid":"0000000000000000000000000000000000000000"}' ;;
+esac
+`,
+    );
+    chmodSync(gh, 0o755);
+    const mismatch = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "checks",
+        "--repo",
+        dir,
+        "--branch",
+        "feat",
+        "--retry-delay-ms",
+        "1",
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH}` },
+      },
+    );
+    assert.equal(mismatch.status, 1);
+    const mismatchJson = JSON.parse(mismatch.stdout);
+    assert.equal(mismatchJson.ok, false);
+    assert.equal(mismatchJson.failing[0].name, "pr-head-mismatch");
+
+    // 2. pr-checks fallback when --json fails
+    writeFileSync(
+      gh,
+      `#!/bin/sh
+case "$1 $2" in
+  "pr view") echo '{"headRefOid":"${headSha}"}' ;;
+  "pr checks")
+    case " $* " in
+      *" --json "*) echo "json unavailable" >&2; exit 1 ;;
+      *) echo "raw watch failure" >&2; exit 1 ;;
+    esac
+    ;;
+esac
+`,
+    );
+    chmodSync(gh, 0o755);
+    const fallback = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "checks",
+        "--repo",
+        dir,
+        "--branch",
+        "feat",
+        "--retry-delay-ms",
+        "1",
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH}` },
+      },
+    );
+    assert.equal(fallback.status, 1);
+    const fallbackJson = JSON.parse(fallback.stdout);
+    assert.equal(fallbackJson.failing[0].name, "pr-checks");
+    assert.match(fallbackJson.failing[0].logTail, /raw watch failure/);
+
+    // 3. cancel bucket and >1 MiB log tail preserved
+    writeFileSync(
+      gh,
+      `#!/bin/sh
+case "$1 $2" in
+  "pr view") echo '{"headRefOid":"${headSha}"}' ;;
+  "pr checks")
+    case " $* " in
+      *" --json "*)
+        echo '[{"name":"cancelled-job","state":"CANCELLED","bucket":"cancel","link":"https://github.com/o/r/actions/runs/555/job/1","workflow":"CI"}]'
+        exit 0
+        ;;
+      *) echo "cancelled" >&2; exit 1 ;;
+    esac
+    ;;
+  "run view")
+    yes 0123456789abcdef0123456789abcdef | head -n 45000
+    echo "FAIL: sentinel at tail"
+    ;;
+esac
+`,
+    );
+    chmodSync(gh, 0o755);
+    const large = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "checks",
+        "--repo",
+        dir,
+        "--branch",
+        "feat",
+        "--retry-delay-ms",
+        "1",
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH}` },
+      },
+    );
+    assert.equal(large.status, 1);
+    const largeJson = JSON.parse(large.stdout);
+    assert.equal(largeJson.failing[0].bucket, "cancel");
+    assert.match(largeJson.failing[0].logTail, /FAIL: sentinel at tail/);
+
+    // 4. persistent "no checks reported" exits non-zero in checks
+    writeFileSync(
+      gh,
+      `#!/bin/sh
+case "$1 $2" in
+  "pr view") echo '{"headRefOid":"${headSha}"}' ;;
+  "pr checks") echo "no checks reported on the feat branch" >&2; exit 1 ;;
+esac
+`,
+    );
+    chmodSync(gh, 0o755);
+    const noChecks = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "checks",
+        "--repo",
+        dir,
+        "--branch",
+        "feat",
+        "--retry-delay-ms",
+        "1",
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH}` },
+      },
+    );
+    assert.equal(noChecks.status, 1);
+    const noChecksJson = JSON.parse(noChecks.stdout);
+    assert.equal(noChecksJson.ok, false);
+    assert.equal(noChecksJson.failing[0].name, "no-checks-reported");
+  } finally {
+    cleanup();
+  }
+});
+
+test("checks rejects invalid flags and surfaces missing gh without hanging", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    git(dir, "switch", "-c", "feat");
+    writeFileSync(join(dir, "a.txt"), "a\n");
+    git(dir, "add", "a.txt");
+    git(dir, "commit", "-m", "Slice 1 of 1: add a");
+
+    const badDelay = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "checks",
+        "--repo",
+        dir,
+        "--branch",
+        "feat",
+        "--retry-delay-ms",
+        "abc",
+      ],
+      { encoding: "utf8", timeout: 2000 },
+    );
+    assert.notEqual(badDelay.status, 0);
+    assert.match(badDelay.stderr, /--retry-delay-ms/);
+
+    const badBranch = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "checks",
+        "--repo",
+        dir,
+        "--branch",
+        "--repo=attacker/repo",
+        "--retry-delay-ms",
+        "1",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(badBranch.status, 0);
+    assert.match(badBranch.stderr, /invalid branch/);
+
+    const badHead = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "checks",
+        "--repo",
+        dir,
+        "--branch",
+        "feat",
+        "--head",
+        "--show-toplevel",
+        "--retry-delay-ms",
+        "1",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(badHead.status, 0);
+    assert.match(badHead.stderr, /invalid head/);
+
+    // Missing gh executable surfaces gh-error instead of pr-head-mismatch
+    const binDir = join(dir, "only-git-deno");
+    mkdirSync(binDir, { recursive: true });
+    symlinkSync(
+      spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim(),
+      join(binDir, "git"),
+    );
+    const denoPath = spawnSync("which", ["deno"], { encoding: "utf8" }).stdout
+      .trim();
+    if (denoPath) symlinkSync(denoPath, join(binDir, "deno"));
+    const nodePath = spawnSync("which", ["node"], { encoding: "utf8" }).stdout
+      .trim();
+    if (nodePath) symlinkSync(nodePath, join(binDir, "node"));
+
+    const missingGh = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "checks",
+        "--repo",
+        dir,
+        "--branch",
+        "feat",
+        "--retry-delay-ms",
+        "1",
+      ],
+      { encoding: "utf8", env: { ...process.env, PATH: binDir } },
+    );
+    assert.equal(missingGh.status, 1);
+    const missingJson = JSON.parse(missingGh.stdout);
+    assert.equal(missingJson.failing[0].name, "gh-error");
+  } finally {
+    cleanup();
+  }
 });

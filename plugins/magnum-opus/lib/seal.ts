@@ -319,7 +319,45 @@ export function squashBranch(opts: {
 }
 
 function sleepSync(ms: number): void {
+  if (!Number.isFinite(ms) || ms <= 0) return;
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function assertSafeArg(value: string, name: string): string {
+  if (!value || value.startsWith("-")) {
+    throw new Error(`invalid ${name}: ${value}`);
+  }
+  return value;
+}
+
+function pollPrChecksWatch(
+  repo: string,
+  branch: string,
+  delayMs: number,
+): { status: "passed" | "no-checks" | "failed"; message: string } {
+  let msg = "";
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const checks = spawnSync("gh", ["pr", "checks", branch, "--watch"], {
+      cwd: repo,
+      encoding: "utf8",
+    });
+    if (checks.error) {
+      return { status: "failed", message: checks.error.message };
+    }
+    if (checks.status === 0) {
+      return { status: "passed", message: (checks.stdout ?? "").trim() };
+    }
+    msg = (checks.stderr ?? "").trim() || (checks.stdout ?? "").trim();
+    if (/no checks reported/i.test(msg)) {
+      if (attempt < 4) {
+        sleepSync(delayMs);
+        continue;
+      }
+      return { status: "no-checks", message: msg };
+    }
+    return { status: "failed", message: msg };
+  }
+  return { status: "failed", message: msg };
 }
 
 export function openPrAndWait(opts: {
@@ -374,25 +412,12 @@ export function openPrAndWait(opts: {
   opts.onCreated?.(url);
 
   const delayMs = opts.retryDelayMs ?? 3000;
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const checks = spawnSync("gh", ["pr", "checks", opts.branch, "--watch"], {
-      cwd: repo,
-      encoding: "utf8",
-    });
-    if (checks.status === 0) {
-      return { url, checks: checks.stdout.trim() };
-    }
-    const msg = checks.stderr.trim() || checks.stdout.trim();
-    if (/no checks reported/i.test(msg)) {
-      if (attempt < 4) {
-        sleepSync(delayMs);
-        continue;
-      }
-      return { url, checks: msg };
-    }
-    throw new Error(`gh pr checks failed for ${url}: ${msg}`);
+  const branch = assertSafeArg(opts.branch, "branch");
+  const polled = pollPrChecksWatch(repo, branch, delayMs);
+  if (polled.status === "passed" || polled.status === "no-checks") {
+    return { url, checks: polled.message };
   }
-  return { url, checks: "" };
+  throw new Error(`gh pr checks failed for ${url}: ${polled.message}`);
 }
 
 export interface FailingCheck {
@@ -430,24 +455,29 @@ function waitForPrHead(
   branch: string,
   headSha: string,
   delayMs: number,
-): boolean {
+): { matched: boolean; error?: string } {
   for (let attempt = 0; attempt < 5; attempt++) {
     const view = spawnSync(
       "gh",
       ["pr", "view", branch, "--json", "headRefOid"],
       { cwd: repo, encoding: "utf8" },
     );
+    if (view.error) {
+      return { matched: false, error: view.error.message };
+    }
     if (view.status === 0) {
       try {
-        const parsed = JSON.parse(view.stdout) as { headRefOid?: string };
-        if (parsed.headRefOid === headSha) return true;
+        const parsed = JSON.parse(view.stdout ?? "") as {
+          headRefOid?: string;
+        };
+        if (parsed.headRefOid === headSha) return { matched: true };
       } catch {
         // Retry if gh output was incomplete.
       }
     }
     if (attempt < 4) sleepSync(delayMs);
   }
-  return false;
+  return { matched: false };
 }
 
 /** Watch PR checks pinned to local HEAD and extract bounded failing run logs. */
@@ -459,11 +489,39 @@ export function watchPrChecks(opts: {
   maxLogChars?: number;
 }): PrChecksResult {
   const repo = resolve(opts.repoDir);
-  const headSha = mustGit(repo, "rev-parse", opts.head ?? "HEAD");
+  const branch = assertSafeArg(opts.branch, "branch");
+  const headArg = assertSafeArg(opts.head ?? "HEAD", "head");
+  const headSha = mustGit(
+    repo,
+    "rev-parse",
+    "--verify",
+    "--end-of-options",
+    headArg,
+  );
   const delayMs = opts.retryDelayMs ?? 3000;
+  if (!Number.isFinite(delayMs) || delayMs < 0) {
+    throw new Error(`invalid retryDelayMs: ${delayMs}`);
+  }
   const maxLogChars = opts.maxLogChars ?? 4000;
 
-  if (!waitForPrHead(repo, opts.branch, headSha, delayMs)) {
+  const headWait = waitForPrHead(repo, branch, headSha, delayMs);
+  if (!headWait.matched) {
+    if (headWait.error) {
+      return {
+        ok: false,
+        headSha,
+        summary: `gh pr view failed: ${headWait.error}`,
+        failing: [{
+          name: "gh-error",
+          state: "ERROR",
+          bucket: "fail",
+          link: "",
+          workflow: "",
+          runId: null,
+          logTail: boundLog(headWait.error, maxLogChars),
+        }],
+      };
+    }
     return {
       ok: false,
       headSha,
@@ -475,35 +533,36 @@ export function watchPrChecks(opts: {
         link: "",
         workflow: "",
         runId: null,
-        logTail:
-          `Timed out waiting for PR on ${opts.branch} to point to ${headSha}`,
+        logTail: `Timed out waiting for PR on ${branch} to point to ${headSha}`,
       }],
     };
   }
 
-  let watchMsg = "";
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const checks = spawnSync("gh", ["pr", "checks", opts.branch, "--watch"], {
-      cwd: repo,
-      encoding: "utf8",
-    });
-    if (checks.status === 0) {
-      return {
-        ok: true,
-        headSha,
-        summary: checks.stdout.trim(),
-        failing: [],
-      };
-    }
-    watchMsg = checks.stderr.trim() || checks.stdout.trim();
-    if (/no checks reported/i.test(watchMsg)) {
-      if (attempt < 4) {
-        sleepSync(delayMs);
-        continue;
-      }
-      return { ok: true, headSha, summary: watchMsg, failing: [] };
-    }
-    break;
+  const polled = pollPrChecksWatch(repo, branch, delayMs);
+  if (polled.status === "passed") {
+    return {
+      ok: true,
+      headSha,
+      summary: polled.message,
+      failing: [],
+    };
+  }
+  const watchMsg = polled.message;
+  if (polled.status === "no-checks") {
+    return {
+      ok: false,
+      headSha,
+      summary: watchMsg,
+      failing: [{
+        name: "no-checks-reported",
+        state: "PENDING",
+        bucket: "pending",
+        link: "",
+        workflow: "",
+        runId: null,
+        logTail: boundLog(watchMsg, maxLogChars),
+      }],
+    };
   }
 
   const list = spawnSync(
@@ -511,7 +570,7 @@ export function watchPrChecks(opts: {
     [
       "pr",
       "checks",
-      opts.branch,
+      branch,
       "--json",
       "name,state,bucket,link,workflow",
     ],
@@ -520,9 +579,9 @@ export function watchPrChecks(opts: {
   const failing: FailingCheck[] = [];
   const runLogs = new Map<string, string>();
 
-  if (list.status === 0) {
+  if (!list.error && list.status === 0) {
     try {
-      const entries = JSON.parse(list.stdout) as Array<{
+      const entries = JSON.parse(list.stdout ?? "") as Array<{
         name?: string;
         state?: string;
         bucket?: string;
@@ -543,11 +602,15 @@ export function watchPrChecks(opts: {
             const runView = spawnSync(
               "gh",
               ["run", "view", runId, "--log-failed"],
-              { cwd: repo, encoding: "utf8" },
+              { cwd: repo, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
             );
-            const raw = runView.status === 0
-              ? runView.stdout
-              : (runView.stderr || runView.stdout);
+            const raw = runView.status === 0 ? (runView.stdout ?? "") : [
+              runView.stdout ?? "",
+              runView.stderr ?? "",
+              runView.error?.message ?? "",
+            ]
+              .filter(Boolean)
+              .join("\n");
             logTail = boundLog(raw, maxLogChars);
             runLogs.set(runId, logTail);
           }
@@ -826,6 +889,12 @@ function main(argv: string[]): number {
     const retryDelayMs = f["retry-delay-ms"] !== undefined
       ? Number(f["retry-delay-ms"])
       : undefined;
+    if (
+      retryDelayMs !== undefined &&
+      (!Number.isFinite(retryDelayMs) || retryDelayMs < 0)
+    ) {
+      throw new Error("--retry-delay-ms must be a non-negative finite number");
+    }
     const res = watchPrChecks({
       repoDir,
       branch: f.branch,
