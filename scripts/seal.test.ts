@@ -15,6 +15,12 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import {
+  discoverBranchTickets,
+  formatPrBody,
+  hasClosingLine,
+  preLandGuard,
+} from "../plugins/magnum-opus/lib/seal.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const runTs = join(root, "plugins/magnum-opus/lib/run-ts");
@@ -431,6 +437,47 @@ test("pivots surfaces unresolved Pivot follow-ups unless explicitly closed or ha
       handedOff.status,
       0,
       `handed-off Pivot should pass: ${handedOff.stderr}`,
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("pivots allows a non-empty Pivot commit after the last Slice when no follow-up is declared", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    git(dir, "switch", "-c", "feat");
+    writeFileSync(join(dir, "a.txt"), "a\n");
+    git(dir, "add", "a.txt");
+    git(dir, "commit", "-m", "Slice 1 of 1: add a");
+
+    writeFileSync(join(dir, "b.txt"), "b\n");
+    git(dir, "add", "b.txt");
+    git(dir, "commit", "-m", "Pivot: widen scope and implement b");
+
+    const ok = spawnSync(
+      runTs,
+      [sealScript, "pivots", "--repo", dir, "--base", "origin/main"],
+      { encoding: "utf8" },
+    );
+    assert.equal(ok.status, 0, `non-empty Pivot should pass: ${ok.stderr}`);
+
+    git(
+      dir,
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Pivot: unimplemented follow-up plan",
+    );
+    const emptyFlagged = spawnSync(
+      runTs,
+      [sealScript, "pivots", "--repo", dir, "--base", "origin/main"],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(
+      emptyFlagged.status,
+      0,
+      "empty Pivot after last Slice must still be flagged",
     );
   } finally {
     cleanup();
@@ -954,6 +1001,762 @@ test("checks rejects invalid flags and surfaces missing gh without hanging", () 
     assert.equal(missingGh.status, 1);
     const missingJson = JSON.parse(missingGh.stdout);
     assert.equal(missingJson.failing[0].name, "gh-error");
+  } finally {
+    cleanup();
+  }
+});
+
+test("pre-land requires Closes/Fixes/Resolves for branch Ticket: lines and ignores Pivot-blocked or SHA refs", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    git(dir, "switch", "-c", "feat");
+    git(
+      dir,
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Plan: fix ticket 42",
+      "-m",
+      "Ticket: #42",
+    );
+    writeFileSync(join(dir, "a.txt"), "a\n");
+    git(dir, "add", "a.txt");
+    git(dir, "commit", "-m", "Slice 1 of 1: fix a");
+
+    const missing = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "pre-land",
+        "--repo",
+        dir,
+        "--base",
+        "origin/main",
+        "--body",
+        "Fixed `a.txt`.",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(
+      missing.status,
+      0,
+      "pre-land must fail when PR body omits Closes #42",
+    );
+    assert.match(missing.stderr, /#42/);
+
+    // Accepts Closes, Fixes, or Resolves
+    for (const kw of ["Closes #42", "Fixes #42", "Resolves: #42"]) {
+      const ok = spawnSync(
+        runTs,
+        [
+          sealScript,
+          "pre-land",
+          "--repo",
+          dir,
+          "--base",
+          "origin/main",
+          "--body",
+          `Fixed \`a.txt\`.\n\n${kw}`,
+        ],
+        { encoding: "utf8" },
+      );
+      assert.equal(
+        ok.status,
+        0,
+        `pre-land should accept ${kw}: ${ok.stderr}`,
+      );
+    }
+
+    // Pivot: Blocked on #42 or Closes: <sha> with no active ticket is not required
+    git(dir, "reset", "--soft", "origin/main");
+    git(dir, "commit", "--allow-empty", "-m", "Plan: no ticket");
+    writeFileSync(join(dir, "b.txt"), "b\n");
+    git(dir, "add", "b.txt");
+    git(dir, "commit", "-m", "Slice 1 of 1: add b");
+    git(
+      dir,
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Pivot: Blocked on #42",
+      "-m",
+      "Blocker: waiting on #42\nTicket: #42",
+    );
+    const pivotSha = git(dir, "rev-parse", "HEAD");
+    git(
+      dir,
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Fix: resolve pivot",
+      "-m",
+      `Closes: ${pivotSha}\nTicket: ${pivotSha.slice(0, 7)}`,
+    );
+
+    const noTicketOk = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "pre-land",
+        "--repo",
+        dir,
+        "--base",
+        "origin/main",
+        "--body",
+        "Added `b.txt`.",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(
+      noTicketOk.status,
+      0,
+      `pre-land must not require Pivot-blocked #42 or SHA ${pivotSha}: ${noTicketOk.stderr}`,
+    );
+
+    // Plan Ticket: #42 blocked by Pivot: Blocked on #42 emits no Closes line
+    git(dir, "reset", "--soft", "origin/main");
+    git(
+      dir,
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Plan: fix 42",
+      "-m",
+      "Ticket: #42",
+    );
+    git(
+      dir,
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Pivot: Blocked on #42",
+      "-m",
+      "Blocker: waiting on #42\nTicket: #42",
+    );
+    const blockedOk = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "pre-land",
+        "--repo",
+        dir,
+        "--base",
+        "origin/main",
+        "--body",
+        "Added `b.txt`.",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(
+      blockedOk.status,
+      0,
+      `pre-land must not require Plan ticket #42 when blocked by Pivot: ${blockedOk.stderr}`,
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("format-body, squash, and format-patch preserve repeatable --closes, dedupe, and reject empty --closes", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    git(dir, "switch", "-c", "feat");
+    writeFileSync(join(dir, "a.txt"), "a\n");
+    git(dir, "add", "a.txt");
+    git(dir, "commit", "-m", "Slice 1 of 1: add a");
+    git(dir, "push", "-u", "origin", "feat");
+
+    const empty = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "format-body",
+        "--repo",
+        dir,
+        "--body",
+        "Hi",
+        "--closes",
+        "",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(empty.status, 0, "empty --closes must fail fast");
+
+    const bodyRun = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "format-body",
+        "--repo",
+        dir,
+        "--body",
+        "Summary of `a.txt`.",
+        "--closes",
+        "#42",
+        "--closes",
+        "#43",
+        "--closes",
+        "#42",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(
+      bodyRun.status,
+      0,
+      `format-body should exit 0: ${bodyRun.stderr}`,
+    );
+    assert.match(bodyRun.stdout, /^Closes #42$/m);
+    assert.match(bodyRun.stdout, /^Closes #43$/m);
+    assert.equal(
+      bodyRun.stdout.match(/Closes #42/g)?.length,
+      1,
+      "duplicate --closes #42 must emit once",
+    );
+
+    const preLandOk = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "pre-land",
+        "--repo",
+        dir,
+        "--base",
+        "origin/main",
+        "--body",
+        bodyRun.stdout,
+        "--closes",
+        "#42",
+        "--closes",
+        "#43",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(
+      preLandOk.status,
+      0,
+      `pre-land should exit 0 with formatted body: ${preLandOk.stderr}`,
+    );
+
+    // squash preserves --closes
+    const sqRun = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "squash",
+        "--repo",
+        dir,
+        "--base",
+        "origin/main",
+        "--branch",
+        "feat",
+        "--title",
+        "Add a",
+        "--body",
+        "Summary.",
+        "--closes",
+        "#42",
+        "--closes",
+        "#43",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(sqRun.status, 0, `squash should exit 0: ${sqRun.stderr}`);
+    const sqMsg = git(dir, "log", "-1", "--format=%B");
+    assert.match(sqMsg, /^Closes #42$/m);
+    assert.match(sqMsg, /^Closes #43$/m);
+
+    // format-patch preserves --closes
+    const outDir = join(dir, ".patches");
+    const fpRun = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "format-patch",
+        "--repo",
+        dir,
+        "--base",
+        "origin/main",
+        "--out",
+        outDir,
+        "--title",
+        "Add a",
+        "--body",
+        "Summary.",
+        "--closes",
+        "#42",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(
+      fpRun.status,
+      0,
+      `format-patch should exit 0: ${fpRun.stderr}`,
+    );
+    const cover = readFileSync(join(outDir, "0000-cover-letter.patch"), "utf8");
+    assert.match(cover, /^Closes #42$/m);
+  } finally {
+    cleanup();
+  }
+});
+
+test("pr verifies open ticket in mock tracker, posts closure comment, includes Closes #42, and mock forge closes on merge", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    git(dir, "switch", "-c", "feat");
+    git(
+      dir,
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Plan: fix bug 42",
+      "-m",
+      "Ticket: #42",
+    );
+    writeFileSync(join(dir, "fix.txt"), "fixed\n");
+    git(dir, "add", "fix.txt");
+    git(dir, "commit", "-m", "Slice 1 of 1: fix bug");
+    git(dir, "push", "-u", "origin", "feat");
+
+    const binDir = join(dir, ".bin");
+    const ghLog = join(dir, ".gh.log");
+    const issueState = join(dir, ".issue-42-state");
+    const prBodyFile = join(dir, ".pr-body.txt");
+    writeFileSync(issueState, "OPEN");
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(
+      join(binDir, "gh"),
+      `#!/bin/sh
+echo "GH $*" >> "${ghLog}"
+case "$1 $2" in
+  "issue view")
+    state=$(cat "${issueState}")
+    echo "{\\"state\\":\\"$state\\"}"
+    ;;
+  "issue comment")
+    echo "COMMENT $*" >> "${ghLog}"
+    ;;
+  "pr create")
+    while [ $# -gt 0 ]; do
+      if [ "$1" = "--body" ]; then
+        printf '%s' "$2" > "${prBodyFile}"
+        break
+      fi
+      shift
+    done
+    echo "https://example.invalid/org/repo/pull/99"
+    ;;
+  "pr checks")
+    echo "ci/check pass"
+    ;;
+  "pr merge")
+    if grep -qE '(^|[[:space:]])(Closes|Fixes|Resolves):?[[:space:]]+#42([[:space:]]|$)' "${prBodyFile}"; then
+      printf 'CLOSED' > "${issueState}"
+    fi
+    ;;
+esac
+`,
+    );
+    chmodSync(join(binDir, "gh"), 0o755);
+    const env = { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` };
+
+    const r = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "pr",
+        "--repo",
+        dir,
+        "--base",
+        "origin/main",
+        "--branch",
+        "feat",
+        "--title",
+        "Fix bug #42",
+        "--what",
+        "Fixes `fix.txt`.",
+        "--why",
+        "Resolves bug.",
+        "--proof",
+        "./check.sh passed.",
+      ],
+      { encoding: "utf8", env },
+    );
+    assert.equal(r.status, 0, `pr should exit 0: ${r.stderr}`);
+
+    const log = readFileSync(ghLog, "utf8");
+    assert.match(log, /GH issue view 42/);
+    assert.match(log, /GH issue comment 42/);
+    const body = readFileSync(prBodyFile, "utf8");
+    assert.match(body, /^Closes #42$/m);
+
+    // Mock forge closes #42 when PR is merged
+    spawnSync(join(binDir, "gh"), ["pr", "merge", "99"], { encoding: "utf8" });
+    assert.equal(readFileSync(issueState, "utf8"), "CLOSED");
+
+    // Closed ticket must not be linked to close
+    const closedRun = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "pr",
+        "--repo",
+        dir,
+        "--base",
+        "origin/main",
+        "--branch",
+        "feat",
+        "--title",
+        "Fix bug #42",
+        "--body",
+        "Fixes `fix.txt`.\n\nCloses #42",
+      ],
+      { encoding: "utf8", env },
+    );
+    assert.notEqual(
+      closedRun.status,
+      0,
+      "pr must fail when ticket is already closed in tracker",
+    );
+    assert.match(closedRun.stderr, /#42/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("pr runs unchanged against no-tracker repos when branch has no ticket and no --closes", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    git(dir, "switch", "-c", "feat");
+    writeFileSync(join(dir, "a.txt"), "a\n");
+    git(dir, "add", "a.txt");
+    git(dir, "commit", "-m", "Slice 1 of 1: add a");
+    git(dir, "push", "-u", "origin", "feat");
+
+    const binDir = join(dir, ".bin");
+    const ghLog = join(dir, ".gh.log");
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(
+      join(binDir, "gh"),
+      `#!/bin/sh
+echo "GH $*" >> "${ghLog}"
+case "$1 $2" in
+  "issue "*)
+    echo "no tracker" >&2
+    exit 1
+    ;;
+  "pr create") echo "https://example.invalid/org/repo/pull/100" ;;
+  "pr checks") echo "ci/check pass" ;;
+esac
+`,
+    );
+    chmodSync(join(binDir, "gh"), 0o755);
+
+    const r = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "pr",
+        "--repo",
+        dir,
+        "--base",
+        "origin/main",
+        "--branch",
+        "feat",
+        "--title",
+        "Add a",
+        "--body",
+        "Added `a.txt`.",
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
+      },
+    );
+    assert.equal(r.status, 0, `pr should exit 0 without tracker: ${r.stderr}`);
+    const log = readFileSync(ghLog, "utf8");
+    assert.doesNotMatch(log, /GH issue /);
+  } finally {
+    cleanup();
+  }
+});
+
+test("assay regressions: squash->pr, atomic comments, PROJ keys, closing syntax, and boundary guards", () => {
+  assert.equal(hasClosingLine("Fixes #42.", "#42"), true);
+  assert.equal(hasClosingLine("Closes #42, Closes #43", "#43"), true);
+  assert.throws(
+    () =>
+      preLandGuard({ repoDir: root, base: "-S__nonexistent__", body: "ok" }),
+    /invalid --base/,
+  );
+
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    // Symlink escape in formatPrBody
+    const outside = join(dirname(dir), `outside-${Date.now()}.txt`);
+    writeFileSync(outside, "SECRET=1\n");
+    mkdirSync(join(dir, ".github"), { recursive: true });
+    const tpl = join(dir, ".github", "pull_request_template.md");
+    rmSync(tpl, { force: true });
+    symlinkSync(outside, tpl);
+    try {
+      assert.throws(
+        () => formatPrBody({ repoDir: dir, what: "w", why: "y", proof: "p" }),
+        /escapes repository/,
+      );
+    } finally {
+      rmSync(join(dir, ".github", "pull_request_template.md"), { force: true });
+      rmSync(outside, { force: true });
+    }
+
+    // Custom pull_request_template.md fails fast instead of appending generic sections
+    writeFileSync(tpl, "## Summary\n\n## Acceptance\n");
+    assert.throws(
+      () => formatPrBody({ repoDir: dir, what: "w", why: "y", proof: "p" }),
+      /custom sections/,
+    );
+    writeFileSync(tpl, "## What changes\n\n## Why\n\n## Proof\n");
+
+    // Non-GitHub forge: pr --cmd and --checks-cmd work without calling gh
+    const { dir: altDir, cleanup: altCleanup } = makeTempRepo();
+    try {
+      git(altDir, "switch", "-c", "feat-alt");
+      git(
+        altDir,
+        "commit",
+        "--allow-empty",
+        "-m",
+        "Plan: close GAME-1089",
+        "-m",
+        "Ticket: GAME-1089",
+      );
+      git(altDir, "commit", "--allow-empty", "-m", "Slice 1 of 1: done");
+      git(altDir, "push", "-u", "origin", "feat-alt");
+      const fakeBin = join(altDir, "..", "fake-bin");
+      mkdirSync(fakeBin, { recursive: true });
+      const ghStub = join(fakeBin, "gh");
+      writeFileSync(
+        ghStub,
+        "#!/bin/sh\necho 'gh must not be called' >&2\nexit 99\n",
+      );
+      chmodSync(ghStub, 0o755);
+      const outDir = join(altDir, "..", "pr-env");
+      mkdirSync(outDir, { recursive: true });
+      const prCmd = [
+        `printf '%s' "$SEAL_PR_BASE" > ${join(outDir, "base")}`,
+        `printf '%s' "$SEAL_PR_BRANCH" > ${join(outDir, "branch")}`,
+        `printf '%s' "$SEAL_PR_TITLE" > ${join(outDir, "title")}`,
+        `printf '%s' "$SEAL_PR_BODY" > ${join(outDir, "body")}`,
+        `echo 'https://forge.example/pulls/99'`,
+      ].join(" && ");
+      const checksCmd =
+        `test "$SEAL_PR_URL" = "https://forge.example/pulls/99" && echo "checks ok"`;
+      const r = spawnSync(
+        runTs,
+        [
+          sealScript,
+          "pr",
+          "--repo",
+          altDir,
+          "--base",
+          "origin/main",
+          "--branch",
+          "feat-alt",
+          "--title",
+          "Fix GAME-1089",
+          "--body",
+          "## Summary\n\nFixed it.",
+          "--cmd",
+          prCmd,
+          "--checks-cmd",
+          checksCmd,
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+          },
+        },
+      );
+      assert.equal(r.status, 0, `pr --cmd should exit 0: ${r.stderr}`);
+      assert.match(r.stdout, /https:\/\/forge\.example\/pulls\/99/);
+      assert.match(r.stdout, /checks ok/);
+      assert.equal(readFileSync(join(outDir, "base"), "utf8"), "main");
+      assert.equal(readFileSync(join(outDir, "branch"), "utf8"), "feat-alt");
+      assert.equal(
+        readFileSync(join(outDir, "title"), "utf8"),
+        "Fix GAME-1089",
+      );
+      assert.match(
+        readFileSync(join(outDir, "body"), "utf8"),
+        /Closes GAME-1089/,
+      );
+    } finally {
+      altCleanup();
+    }
+
+    // Pivot Follow-up prose mentioning #42 does not drop Plan Ticket: #42; PROJ-123 & squash->pr work; atomic comments
+    git(dir, "switch", "-c", "feat");
+    git(
+      dir,
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Plan: fix 42 and PROJ-123",
+      "-m",
+      "Ticket: #42 (parser crash), PROJ-123.",
+    );
+    git(
+      dir,
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Pivot: defer caching",
+      "-m",
+      "Follow-up: handle #99 split out of #42.",
+    );
+    writeFileSync(join(dir, "a.txt"), "1\n");
+    git(dir, "add", "a.txt");
+    git(dir, "commit", "-m", "Slice 1 of 1: fix");
+    assert.deepEqual(
+      discoverBranchTickets({ repoDir: dir, base: "origin/main" }),
+      [
+        "#42",
+        "PROJ-123",
+      ],
+    );
+
+    const fmt = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "format-body",
+        "--repo",
+        dir,
+        "--what",
+        "Fix",
+        "--why",
+        "Why",
+        "--proof",
+        "Ok",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(fmt.status, 0, fmt.stderr);
+    assert.match(fmt.stdout, /^Closes #42$/m);
+    assert.match(fmt.stdout, /^Closes PROJ-123$/m);
+
+    git(dir, "push", "-u", "origin", "feat");
+    const sq = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "squash",
+        "--repo",
+        dir,
+        "--base",
+        "origin/main",
+        "--branch",
+        "feat",
+        "--title",
+        "Fix #42",
+        "--body",
+        "Fixed `a.txt`.",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(sq.status, 0, sq.stderr);
+
+    const binDir = join(dir, ".bin");
+    const ghLog = join(dir, ".gh.log");
+    const prBodyFile = join(dir, ".pr-body.txt");
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(
+      join(binDir, "gh"),
+      `#!/bin/sh
+echo "GH $*" >> "${ghLog}"
+case "$1 $2" in
+  "issue view")
+    if [ "$3" != "42" ]; then echo "unexpected issue: $3" >&2; exit 1; fi
+    echo '{"state":"OPEN"}'
+    ;;
+  "pr create")
+    if [ "\${FAIL_CREATE:-0}" = "1" ]; then echo "create failed" >&2; exit 1; fi
+    while [ $# -gt 0 ]; do
+      if [ "$1" = "--body" ]; then printf '%s' "$2" > "${prBodyFile}"; break; fi
+      shift
+    done
+    echo "https://example.invalid/org/repo/pull/101"
+    ;;
+  "pr checks") echo "ok" ;;
+esac
+`,
+    );
+    chmodSync(join(binDir, "gh"), 0o755);
+
+    const failCreate = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "pr",
+        "--repo",
+        dir,
+        "--base",
+        "origin/main",
+        "--branch",
+        "feat",
+        "--title",
+        "Fix #42",
+        "--what",
+        "Fixed `a.txt`.",
+        "--why",
+        "Bug.",
+        "--proof",
+        "Ok.",
+      ],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          FAIL_CREATE: "1",
+          PATH: `${binDir}:${process.env.PATH ?? ""}`,
+        },
+      },
+    );
+    assert.notEqual(failCreate.status, 0);
+    assert.doesNotMatch(readFileSync(ghLog, "utf8"), /GH issue comment/);
+
+    writeFileSync(ghLog, "");
+    const okPr = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "pr",
+        "--repo",
+        dir,
+        "--base",
+        "origin/main",
+        "--branch",
+        "feat",
+        "--title",
+        "Fix #42",
+        "--what",
+        "Fixed `a.txt`.",
+        "--why",
+        "Bug.",
+        "--proof",
+        "Ok.",
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
+      },
+    );
+    assert.equal(okPr.status, 0, okPr.stderr);
+    const bodyText = readFileSync(prBodyFile, "utf8");
+    assert.match(bodyText, /^Closes #42$/m);
+    assert.match(bodyText, /^Closes PROJ-123$/m);
+    assert.match(readFileSync(ghLog, "utf8"), /GH issue comment 42/);
   } finally {
     cleanup();
   }

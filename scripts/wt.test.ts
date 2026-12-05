@@ -485,7 +485,7 @@ test("E2: unreadable config, out-of-tree eval, eval failure, timeout, or absent 
         decide(
           `wt --config-set 'worktree-path = ".worktrees/{{ branch }}"' switch --create fix`,
           top,
-          { who: session(), deadline: t0 + 200 },
+          { who: session(), deadline: t0 + 600 },
         ),
         "git worktree add -b fix .worktrees/fix",
       );

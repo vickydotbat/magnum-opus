@@ -1,11 +1,11 @@
 // Deterministic helpers for the seal skill (ADR-0002).
 //   lib/run-ts lib/seal.ts clean-clone [--repo <dir>] [--ref <ref>] --cmd <cmd>
-//   lib/run-ts lib/seal.ts format-body [--repo <dir>] --what <what> --why <why> --proof <proof>
-//   lib/run-ts lib/seal.ts pre-land [--repo <dir>] --base <base> [--head <head>] [--body <body> | --body-file <file> | --what ... --why ... --proof ...]
+//   lib/run-ts lib/seal.ts format-body [--repo <dir>] [--body <body> | --body-file <file> | --what <what> --why <why> --proof <proof>] [--closes <ticket>]...
+//   lib/run-ts lib/seal.ts pre-land [--repo <dir>] --base <base> [--head <head>] [--body <body> | --body-file <file> | --what ... --why ... --proof ...] [--closes <ticket>]...
 //   lib/run-ts lib/seal.ts pivots [--repo <dir>] --base <base> [--head <head>] [--body <body> | --body-file <file> | --what ... --why ... --proof ...]
-//   lib/run-ts lib/seal.ts format-patch [--repo <dir>] --base <base> [--head <head>] --out <dir> --title <title> [--body <body>] [--trailer <line>]
-//   lib/run-ts lib/seal.ts squash [--repo <dir>] --base <base> --branch <branch> --title <title> [--body <body> | --body-file <file>] [--remote-sha <sha>]
-//   lib/run-ts lib/seal.ts pr [--repo <dir>] --base <base> --branch <branch> --title <title> [--body <body> | --body-file <file> | --what <what> --why <why> --proof <proof>]
+//   lib/run-ts lib/seal.ts format-patch [--repo <dir>] --base <base> [--head <head>] --out <dir> --title <title> [--body <body>] [--trailer <line>]... [--closes <ticket>]...
+//   lib/run-ts lib/seal.ts squash [--repo <dir>] --base <base> --branch <branch> --title <title> [--body <body> | --body-file <file>] [--remote-sha <sha>] [--closes <ticket>]...
+//   lib/run-ts lib/seal.ts pr [--repo <dir>] --base <base> --branch <branch> --title <title> [--body <body> | --body-file <file> | --what <what> --why <why> --proof <proof>] [--closes <ticket>]... [--cmd <pr-cmd>] [--checks-cmd <cmd>]
 //   lib/run-ts lib/seal.ts checks [--repo <dir>] --branch <branch> [--head <ref>] [--retry-delay-ms <ms>]
 import { spawnSync } from "node:child_process";
 import {
@@ -14,11 +14,12 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
@@ -121,18 +122,219 @@ export function extractReferencedPaths(body: string): string[] {
   return [...paths];
 }
 
+type BranchCommit = {
+  sha: string;
+  subject: string;
+  body: string;
+};
+
+function assertSafeGitRef(ref: string, label: string): void {
+  if (!ref || ref.startsWith("-")) {
+    throw new Error(`invalid ${label}: ${ref}`);
+  }
+}
+
+function readBranchCommits(
+  repo: string,
+  base: string,
+  head: string,
+): BranchCommit[] {
+  assertSafeGitRef(base, "--base");
+  assertSafeGitRef(head, "--head");
+  const raw = mustGit(
+    repo,
+    "log",
+    "-z",
+    "--reverse",
+    "--format=%H%n%s%n%b",
+    "--end-of-options",
+    `${base}..${head}`,
+  );
+  return raw
+    .split("\0")
+    .filter((c) => c !== "")
+    .map((c) => {
+      const nl1 = c.indexOf("\n");
+      if (nl1 === -1) return { sha: c.trim(), subject: "", body: "" };
+      const nl2 = c.indexOf("\n", nl1 + 1);
+      if (nl2 === -1) {
+        return {
+          sha: c.slice(0, nl1).trim(),
+          subject: c.slice(nl1 + 1).trim(),
+          body: "",
+        };
+      }
+      return {
+        sha: c.slice(0, nl1).trim(),
+        subject: c.slice(nl1 + 1, nl2).trim(),
+        body: c.slice(nl2 + 1).trimEnd(),
+      };
+    });
+}
+
+function isCommitSha(token: string): boolean {
+  return /^[0-9a-f]{7,40}$/i.test(token);
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function hasClosingLine(body: string, ticket: string): boolean {
+  const re = new RegExp(
+    `(?:^|[\\n,;])[ \\t]*(?:Closes|Fixes|Resolves):?[ \\t]+${
+      escapeRegExp(ticket)
+    }(?=$|[\\s,.;:])`,
+    "im",
+  );
+  return re.test(body);
+}
+
+const VALID_TICKET_RE =
+  /^(?:#[0-9]+|[A-Z][A-Z0-9]+-[0-9]+|[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[0-9]+)$/;
+
+export function normalizeCloses(closes?: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of closes ?? []) {
+    const t = raw.trim();
+    if (!t) throw new Error("empty --closes value");
+    if (
+      t.startsWith("-") ||
+      t.replace(/^#/, "").startsWith("-") ||
+      /^https?:\/\//i.test(t)
+    ) {
+      throw new Error(`invalid --closes value: ${t}`);
+    }
+    if (!seen.has(t)) {
+      seen.add(t);
+      out.push(t);
+    }
+  }
+  return out;
+}
+
+export function appendClosesToBody(body: string, tickets: string[]): string {
+  const missing = normalizeCloses(tickets).filter(
+    (t) => !hasClosingLine(body, t),
+  );
+  if (missing.length === 0) return body;
+  const lines = missing.map((t) => `Closes ${t}`).join("\n");
+  const trimmed = body.trimEnd();
+  return trimmed ? `${trimmed}\n\n${lines}\n` : `${lines}\n`;
+}
+
+function parseTicketTokens(text: string): string[] {
+  const tokens: string[] = [];
+  for (const m of text.matchAll(/^[ \t]*Ticket:[ \t]*(.+)$/gim)) {
+    for (const part of (m[1] ?? "").split(/[\s,]+/)) {
+      const t = part.replace(/^[([{"']+|[)\]}"'.;:]+$/g, "").trim();
+      if (t && !isCommitSha(t) && VALID_TICKET_RE.test(t)) {
+        tokens.push(t);
+      }
+    }
+  }
+  return tokens;
+}
+
+function extractClosingTickets(text: string): string[] {
+  const out: string[] = [];
+  const re =
+    /(?:^|[\n,;])[ \t]*(?:Closes|Fixes|Resolves):?[ \t]+(#[0-9]+|[A-Z][A-Z0-9]+-[0-9]+|[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[0-9]+)(?=$|[\s,.;:])/gim;
+  for (const m of text.matchAll(re)) {
+    if (m[1]) out.push(m[1]);
+  }
+  return out;
+}
+
+function isPivotClosedLater(
+  commits: BranchCommit[],
+  idx: number,
+  sha: string,
+): boolean {
+  const full = sha.toLowerCase();
+  return commits.slice(idx + 1).some((later) => {
+    for (
+      const m of later.body.matchAll(
+        /^[ \t]*(?:Closes|Resolves):[ \t]*([0-9a-f]{7,40})\b/gim,
+      )
+    ) {
+      const ref = (m[1] ?? "").toLowerCase();
+      if (ref && (full.startsWith(ref) || ref.startsWith(full))) return true;
+    }
+    return false;
+  });
+}
+
+export function discoverBranchTickets(opts: {
+  repoDir: string;
+  base: string;
+  head?: string;
+}): string[] {
+  const commits = readBranchCommits(
+    resolve(opts.repoDir),
+    opts.base,
+    opts.head ?? "HEAD",
+  );
+  const discovered: string[] = [];
+  const seen = new Set<string>();
+  const blocked = new Set<string>();
+
+  for (let i = 0; i < commits.length; i++) {
+    const c = commits[i]!;
+    const isPivot = c.subject.startsWith("Pivot: ");
+    const isBlockedPivot = isPivot &&
+      (/^Pivot:\s*Blocked on\b/i.test(c.subject) ||
+        /^(?:Blocker|Follow-up|Deferred):/im.test(c.body)) &&
+      !/^(?:Resolved|Closed):/im.test(c.body) &&
+      !isPivotClosedLater(commits, i, c.sha);
+
+    if (isBlockedPivot) {
+      for (const t of parseTicketTokens(c.body)) blocked.add(t);
+      for (
+        const m of c.subject.matchAll(
+          /(?:^|[\s(])(#[0-9]+|[A-Z][A-Z0-9]+-[0-9]+)(?=$|[\s),.;:])/g,
+        )
+      ) {
+        if (m[1]) blocked.add(m[1]);
+      }
+      continue;
+    }
+    if (isPivot) continue;
+
+    for (const t of parseTicketTokens(c.body)) {
+      if (!seen.has(t)) {
+        seen.add(t);
+        discovered.push(t);
+      }
+    }
+  }
+
+  return discovered.filter((t) => !blocked.has(t));
+}
+
 export function preLandGuard(opts: {
   repoDir: string;
   base: string;
   head?: string;
   body?: string;
+  closes?: string[];
 }): { ok: boolean; errors: string[] } {
   const repo = resolve(opts.repoDir);
   const head = opts.head ?? "HEAD";
+  assertSafeGitRef(opts.base, "--base");
+  assertSafeGitRef(head, "--head");
   const range = `${opts.base}..${head}`;
   const errors: string[] = [];
 
-  const subjects = mustGit(repo, "log", "--reverse", "--format=%s", range);
+  const subjects = mustGit(
+    repo,
+    "log",
+    "--reverse",
+    "--format=%s",
+    "--end-of-options",
+    range,
+  );
   const unpairedRed: string[] = [];
   for (const s of subjects.split("\n").filter(Boolean)) {
     if (/^Red \d+ of \d+:/.test(s)) {
@@ -145,7 +347,12 @@ export function preLandGuard(opts: {
     errors.push(`pre-land: Red commit in push range: ${s}`);
   }
 
-  const diff = mustGit(repo, "diff", `${opts.base}...${head}`);
+  const diff = mustGit(
+    repo,
+    "diff",
+    "--end-of-options",
+    `${opts.base}...${head}`,
+  );
   const added = diff
     .split("\n")
     .filter((l) => l.startsWith("+") && !l.startsWith("+++ "))
@@ -155,7 +362,7 @@ export function preLandGuard(opts: {
     errors.push(`pre-land: local path in diff: ${p}`);
   }
 
-  const msgs = mustGit(repo, "log", "--format=%B", range);
+  const msgs = mustGit(repo, "log", "--format=%B", "--end-of-options", range);
   for (const p of findLocalPaths(msgs)) {
     errors.push(`pre-land: local path in commit message: ${p}`);
   }
@@ -171,6 +378,18 @@ export function preLandGuard(opts: {
           `pre-land: PR body references missing path on ${head}: ${refPath}`,
         );
       }
+    }
+  }
+
+  const requiredTickets = normalizeCloses([
+    ...discoverBranchTickets({ repoDir: repo, base: opts.base, head }),
+    ...(opts.closes ?? []),
+  ]);
+  for (const ticket of requiredTickets) {
+    if (!opts.body || !hasClosingLine(opts.body, ticket)) {
+      errors.push(
+        `pre-land: PR body omits closing line for ticket ${ticket} (expected Closes ${ticket})`,
+      );
     }
   }
 
@@ -190,26 +409,11 @@ export function unresolvedPivots(opts: {
   body?: string;
 }): { ok: boolean; items: UnresolvedPivot[] } {
   const repo = resolve(opts.repoDir);
-  const head = opts.head ?? "HEAD";
-  const raw = mustGit(
+  const commits = readBranchCommits(
     repo,
-    "log",
-    "--reverse",
-    "--format=%h%x1f%s%x1f%b%x1e",
-    `${opts.base}..${head}`,
+    opts.base,
+    opts.head ?? "HEAD",
   );
-  const commits = raw
-    .split("\x1e")
-    .map((c) => c.replace(/^\n/, ""))
-    .filter((c) => c.trim() !== "")
-    .map((c) => {
-      const [sha = "", subject = "", body = ""] = c.split("\x1f");
-      return {
-        sha: sha.trim(),
-        subject: subject.trim(),
-        body: body.trimEnd(),
-      };
-    });
 
   let lastSliceIdx = -1;
   for (let i = 0; i < commits.length; i++) {
@@ -228,24 +432,25 @@ export function unresolvedPivots(opts: {
     const topic = c.subject.slice("Pivot: ".length).trim();
     const isMarkedFollowUp = /^(?:Blocker|Follow-up|Deferred):/im.test(c.body);
     const isResolvedInBody = /^(?:Resolved|Closed):/im.test(c.body);
-    const isAfterLastSlice = i > lastSliceIdx && !isResolvedInBody;
+    const isEmptyCommit =
+      mustGit(repo, "diff-tree", "--no-commit-id", "--name-only", "-r", c.sha)
+        .trim() === "";
+    const isAfterLastSlice = i > lastSliceIdx && !isResolvedInBody &&
+      isEmptyCommit;
 
     if (!isMarkedFollowUp && !isAfterLastSlice) continue;
 
-    const closedLater = commits.slice(i + 1).some((later) =>
-      new RegExp(`^(?:Closes|Resolves):\\s*${c.sha}\\b`, "im").test(
-        later.body,
-      )
-    );
-    if (closedLater) continue;
+    if (isPivotClosedLater(commits, i, c.sha)) continue;
 
+    const shortSha = c.sha.slice(0, 7);
     const handedOffInPr = hasHandoffSection &&
-      (bodyLower.includes(c.sha.toLowerCase()) ||
+      (bodyLower.includes(shortSha.toLowerCase()) ||
+        bodyLower.includes(c.sha.toLowerCase()) ||
         bodyLower.includes(topic.toLowerCase()));
     if (handedOffInPr) continue;
 
     items.push({
-      sha: c.sha,
+      sha: shortSha,
       subject: c.subject,
       reason: isMarkedFollowUp
         ? "Pivot has unresolved Blocker/Follow-up/Deferred item"
@@ -273,7 +478,15 @@ export function formatPrBody(opts: {
   if (!existsSync(tplPath)) {
     return `## What changes\n\n${what}\n\n## Why\n\n${why}\n\n## Proof\n\n${proof}\n`;
   }
-  let tpl = readFileSync(tplPath, "utf8");
+  const repoReal = realpathSync(resolve(opts.repoDir));
+  const tplReal = realpathSync(tplPath);
+  const rel = relative(repoReal, tplReal);
+  if (
+    rel.startsWith("..") || rel === "" || resolve(repoReal, rel) !== tplReal
+  ) {
+    throw new Error("pull_request_template.md escapes repository");
+  }
+  let tpl = readFileSync(tplReal, "utf8");
   tpl = tpl.replace(/<!--[\s\S]*?-->\s*/g, "").trim();
   const sections: [RegExp, string][] = [
     [/^## What changes\b.*$/m, `## What changes\n\n${what}`],
@@ -288,7 +501,9 @@ export function formatPrBody(opts: {
     }
   }
   if (!matched) {
-    return `${tpl}\n\n## What changes\n\n${what}\n\n## Why\n\n${why}\n\n## Proof\n\n${proof}\n`;
+    throw new Error(
+      "pull_request_template.md uses custom sections; pass --body or --body-file instead of --what/--why/--proof",
+    );
   }
   return tpl + "\n";
 }
@@ -300,11 +515,24 @@ export function squashBranch(opts: {
   title: string;
   body: string;
   remoteSha?: string;
+  closes?: string[];
 }): void {
   const repo = resolve(opts.repoDir);
+  assertSafeGitRef(opts.base, "--base");
+  assertSafeGitRef(opts.branch, "--branch");
   const title = stripAgentSignOff(opts.title);
-  const body = stripAgentSignOff(opts.body);
-  const mergeBase = mustGit(repo, "merge-base", "HEAD", opts.base);
+  const tickets = normalizeCloses([
+    ...discoverBranchTickets({ repoDir: repo, base: opts.base, head: "HEAD" }),
+    ...(opts.closes ?? []),
+  ]);
+  const body = appendClosesToBody(stripAgentSignOff(opts.body), tickets);
+  const mergeBase = mustGit(
+    repo,
+    "merge-base",
+    "--end-of-options",
+    "HEAD",
+    opts.base,
+  );
   mustGit(repo, "reset", "--soft", mergeBase);
   const commitArgs = ["commit", "-m", title];
   if (body) commitArgs.push("-m", body);
@@ -314,7 +542,7 @@ export function squashBranch(opts: {
     : "--force-with-lease";
   const hasOrigin = runGit(repo, ["remote", "get-url", "origin"]).status === 0;
   if (hasOrigin) {
-    mustGit(repo, "push", lease, "origin", opts.branch);
+    mustGit(repo, "push", lease, "origin", "--", opts.branch);
   }
 }
 
@@ -360,16 +588,108 @@ function pollPrChecksWatch(
   return { status: "failed", message: msg };
 }
 
+function githubIssueId(ticket: string): string | null {
+  const m = /^#([0-9]+)$/.exec(ticket);
+  return m ? m[1]! : null;
+}
+
+function verifyTicketsOpen(repo: string, tickets: string[]): boolean {
+  const ghTickets = tickets
+    .map((t) => ({ ticket: t, issueId: githubIssueId(t) }))
+    .filter((x): x is { ticket: string; issueId: string } =>
+      x.issueId !== null
+    );
+  if (ghTickets.length === 0) return false;
+  for (const { ticket, issueId } of ghTickets) {
+    const view = spawnSync(
+      "gh",
+      ["issue", "view", issueId, "--json", "state"],
+      {
+        cwd: repo,
+        encoding: "utf8",
+      },
+    );
+    if (view.error) {
+      const code = (view.error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") return false;
+      throw new Error(
+        `pr: ticket ${ticket} check failed: ${view.error.message}`,
+      );
+    }
+    if (view.status !== 0) {
+      throw new Error(
+        `pr: ticket ${ticket} check failed: ${
+          view.stderr.trim() || view.stdout.trim()
+        }`,
+      );
+    }
+    const raw = view.stdout.trim();
+    if (!raw) {
+      throw new Error(`pr: ticket ${ticket} check returned empty output`);
+    }
+    let state: string | undefined;
+    try {
+      state = (JSON.parse(raw) as { state?: string }).state;
+    } catch {
+      throw new Error(
+        `pr: ticket ${ticket} check returned invalid JSON: ${raw}`,
+      );
+    }
+    if (!state) {
+      throw new Error(`pr: ticket ${ticket} check returned no state`);
+    }
+    if (state.toUpperCase() !== "OPEN") {
+      throw new Error(
+        `pr: ticket ${ticket} is not open in tracker (state: ${state})`,
+      );
+    }
+  }
+  return true;
+}
+
+function commentClosedTickets(
+  repo: string,
+  tickets: string[],
+  title: string,
+): void {
+  const ghTickets = tickets
+    .map((t) => ({ ticket: t, issueId: githubIssueId(t) }))
+    .filter((x): x is { ticket: string; issueId: string } =>
+      x.issueId !== null
+    );
+  if (ghTickets.length === 0) return;
+  const headSha = mustGit(repo, "rev-parse", "--short", "HEAD");
+  for (const { ticket, issueId } of ghTickets) {
+    const comment = spawnSync(
+      "gh",
+      ["issue", "comment", issueId, "--body", `Fixed on ${headSha}: ${title}`],
+      { cwd: repo, encoding: "utf8" },
+    );
+    if (comment.status !== 0) {
+      throw new Error(
+        `pr: failed to comment on ${ticket}: ${
+          comment.stderr.trim() || comment.stdout.trim()
+        }`,
+      );
+    }
+  }
+}
+
 export function openPrAndWait(opts: {
   repoDir: string;
   base: string;
   branch: string;
   title: string;
   body: string;
+  closes?: string[];
+  prCmd?: string;
+  checksCmd?: string;
   onCreated?: (url: string) => void;
   retryDelayMs?: number;
 }): { url: string; checks: string } {
   const repo = resolve(opts.repoDir);
+  assertSafeGitRef(opts.base, "--base");
+  assertSafeGitRef(opts.branch, "--branch");
   const hasOrigin = runGit(repo, ["remote", "get-url", "origin"]).status === 0;
   if (hasOrigin) {
     const localSha = mustGit(repo, "rev-parse", "HEAD");
@@ -385,31 +705,101 @@ export function openPrAndWait(opts: {
     }
   }
   const title = stripAgentSignOff(opts.title);
-  const body = stripAgentSignOff(opts.body);
-  const baseBranch = opts.base.replace(/^origin\//, "");
-  const create = spawnSync(
-    "gh",
-    [
-      "pr",
-      "create",
-      "--base",
-      baseBranch,
-      "--head",
-      opts.branch,
-      "--title",
-      title,
-      "--body",
-      body,
-    ],
-    { cwd: repo, encoding: "utf8" },
-  );
-  if (create.status !== 0) {
-    throw new Error(
-      `gh pr create failed: ${create.stderr.trim() || create.stdout.trim()}`,
-    );
+  const commits = readBranchCommits(repo, opts.base, "HEAD");
+  const squashedTickets = commits.length === 1
+    ? extractClosingTickets(commits[0]!.body)
+    : [];
+  const tickets = normalizeCloses([
+    ...discoverBranchTickets({ repoDir: repo, base: opts.base, head: "HEAD" }),
+    ...squashedTickets,
+    ...extractClosingTickets(opts.body),
+    ...(opts.closes ?? []),
+  ]);
+  const body = appendClosesToBody(stripAgentSignOff(opts.body), tickets);
+  const guard = preLandGuard({
+    repoDir: repo,
+    base: opts.base,
+    head: "HEAD",
+    body,
+    closes: tickets,
+  });
+  if (!guard.ok) {
+    throw new Error(guard.errors.join("\n"));
   }
-  const url = create.stdout.trim();
-  opts.onCreated?.(url);
+  const baseBranch = opts.base.replace(/^origin\//, "");
+  const prEnv = {
+    ...process.env,
+    SEAL_PR_BASE: baseBranch,
+    SEAL_PR_BRANCH: opts.branch,
+    SEAL_PR_TITLE: title,
+    SEAL_PR_BODY: body,
+  };
+  let url = "";
+  if (opts.prCmd) {
+    const create = spawnSync("sh", ["-c", opts.prCmd], {
+      cwd: repo,
+      encoding: "utf8",
+      env: prEnv,
+    });
+    if (create.error || create.status !== 0) {
+      throw new Error(
+        `pr --cmd failed: ${
+          create.error?.message || (create.stderr ?? "").trim() ||
+          (create.stdout ?? "").trim()
+        }`,
+      );
+    }
+    url = (create.stdout ?? "").trim();
+    opts.onCreated?.(url);
+  } else {
+    const ghVerified = verifyTicketsOpen(repo, tickets);
+    const create = spawnSync(
+      "gh",
+      [
+        "pr",
+        "create",
+        "--base",
+        baseBranch,
+        "--head",
+        opts.branch,
+        "--title",
+        title,
+        "--body",
+        body,
+      ],
+      { cwd: repo, encoding: "utf8" },
+    );
+    if (create.status !== 0) {
+      throw new Error(
+        `gh pr create failed: ${create.stderr.trim() || create.stdout.trim()}`,
+      );
+    }
+    url = create.stdout.trim();
+    if (ghVerified) {
+      commentClosedTickets(repo, tickets, title);
+    }
+    opts.onCreated?.(url);
+  }
+
+  if (opts.checksCmd) {
+    const checks = spawnSync("sh", ["-c", opts.checksCmd], {
+      cwd: repo,
+      encoding: "utf8",
+      env: { ...prEnv, SEAL_PR_URL: url },
+    });
+    if (checks.error || checks.status !== 0) {
+      throw new Error(
+        `pr --checks-cmd failed for ${url}: ${
+          checks.error?.message || (checks.stderr ?? "").trim() ||
+          (checks.stdout ?? "").trim()
+        }`,
+      );
+    }
+    return { url, checks: (checks.stdout ?? "").trim() };
+  }
+  if (opts.prCmd) {
+    return { url, checks: "" };
+  }
 
   const delayMs = opts.retryDelayMs ?? 3000;
   const branch = assertSafeArg(opts.branch, "branch");
@@ -653,30 +1043,22 @@ export function formatPatchSeries(opts: {
   title: string;
   body?: string;
   trailers?: string[];
+  closes?: string[];
 }): { outDir: string; patches: string[] } {
   const repo = resolve(opts.repoDir);
   const outDir = resolve(opts.outDir);
+  const head = opts.head ?? "HEAD";
   const baseSha = mustGit(repo, "rev-parse", opts.base);
-  const headSha = mustGit(repo, "rev-parse", opts.head ?? "HEAD");
-  const raw = mustGit(
-    repo,
-    "log",
-    "--reverse",
-    "--format=%H%x1f%s%x1f%b%x1e",
-    `${baseSha}..${headSha}`,
-  );
-  const commits = raw
-    .split("\x1e")
-    .map((c) => c.replace(/^\n/, ""))
-    .filter((c) => c.trim() !== "")
-    .map((c) => {
-      const [sha = "", subject = "", body = ""] = c.split("\x1f");
-      return {
-        sha: sha.trim(),
-        subject: subject.trim(),
-        body: body.trimEnd(),
-      };
-    });
+  const headSha = mustGit(repo, "rev-parse", head);
+  const commits = readBranchCommits(repo, baseSha, headSha);
+  const tickets = normalizeCloses([
+    ...discoverBranchTickets({ repoDir: repo, base: opts.base, head }),
+    ...(opts.closes ?? []),
+  ]);
+  const allTrailers = [
+    ...(opts.trailers ?? []).filter(Boolean),
+    ...tickets.map((t) => `Closes ${t}`),
+  ];
 
   const authorName = runGit(repo, ["config", "user.name"]).stdout.trim() ||
     "seal";
@@ -713,7 +1095,7 @@ export function formatPatchSeries(opts: {
       }
       hasStagedRed = false;
       const cleanBody = stripAgentSignOff(c.body);
-      const trailerBlock = (opts.trailers ?? []).filter(Boolean).join("\n");
+      const trailerBlock = allTrailers.join("\n");
       const fullBody = [cleanBody, trailerBlock].filter(Boolean).join("\n\n");
       const commitArgs = ["commit", "-m", stripAgentSignOff(c.subject)];
       if (fullBody) commitArgs.push("-m", fullBody);
@@ -742,7 +1124,7 @@ export function formatPatchSeries(opts: {
         stripAgentSignOff(opts.title),
       );
       const cleanCoverBody = stripAgentSignOff(opts.body ?? "");
-      const trailerBlock = (opts.trailers ?? []).filter(Boolean).join("\n");
+      const trailerBlock = allTrailers.join("\n");
       const blurb = [cleanCoverBody, trailerBlock].filter(Boolean).join("\n\n");
       cover = cover.replace("*** BLURB HERE ***", blurb);
       writeFileSync(coverPath, cover);
@@ -758,8 +1140,14 @@ export function formatPatchSeries(opts: {
   }
 }
 
-function parseFlags(args: string[]): Record<string, string> {
-  const out: Record<string, string> = {};
+type ParsedFlags = {
+  single: Record<string, string>;
+  multi: Record<string, string[]>;
+};
+
+function parseFlags(args: string[]): ParsedFlags {
+  const single: Record<string, string> = {};
+  const multi: Record<string, string[]> = {};
   for (let i = 0; i < args.length; i++) {
     const k = args[i];
     if (!k?.startsWith("--")) {
@@ -767,9 +1155,12 @@ function parseFlags(args: string[]): Record<string, string> {
     }
     const v = args[++i];
     if (v === undefined) throw new Error(`missing value for ${k}`);
-    out[k.slice(2)] = v;
+    const name = k.slice(2);
+    single[name] = v;
+    (multi[name] ??= []).push(v);
   }
-  return out;
+  if (multi.closes) normalizeCloses(multi.closes);
+  return { single, multi };
 }
 
 function resolveBody(
@@ -797,7 +1188,8 @@ function main(argv: string[]): number {
     );
     return 2;
   }
-  const f = parseFlags(rest);
+  const { single: f, multi } = parseFlags(rest);
+  const closes = multi.closes ?? [];
   const repoDir = f.repo ?? process.cwd();
   if (sub === "clean-clone") {
     if (!f.cmd) throw new Error("clean-clone requires --cmd");
@@ -805,20 +1197,46 @@ function main(argv: string[]): number {
     return r.status;
   }
   if (sub === "format-body") {
-    process.stdout.write(
+    const baseBody = resolveBody(f, repoDir) ??
       formatPrBody({
         repoDir,
         what: f.what ?? "",
         why: f.why ?? "",
         proof: f.proof ?? "",
-      }),
+      });
+    let baseRef = f.base;
+    if (!baseRef) {
+      for (const candidate of ["origin/main", "main"]) {
+        if (
+          runGit(repoDir, ["rev-parse", "--verify", "--quiet", candidate])
+            .status === 0
+        ) {
+          baseRef = candidate;
+          break;
+        }
+      }
+    }
+    const branchTickets = baseRef
+      ? discoverBranchTickets({ repoDir, base: baseRef, head: f.head })
+      : [];
+    process.stdout.write(
+      appendClosesToBody(stripAgentSignOff(baseBody), [
+        ...branchTickets,
+        ...closes,
+      ]),
     );
     return 0;
   }
   if (sub === "pre-land") {
     if (!f.base) throw new Error("pre-land requires --base");
     const body = resolveBody(f, repoDir);
-    const res = preLandGuard({ repoDir, base: f.base, head: f.head, body });
+    const res = preLandGuard({
+      repoDir,
+      base: f.base,
+      head: f.head,
+      body,
+      closes,
+    });
     for (const err of res.errors) console.error(err);
     return res.ok ? 0 : 1;
   }
@@ -845,7 +1263,8 @@ function main(argv: string[]): number {
       outDir: f.out,
       title: f.title,
       body,
-      trailers: f.trailer ? [f.trailer] : [],
+      trailers: multi.trailer ?? [],
+      closes,
     });
     for (const p of res.patches) console.log(p);
     return 0;
@@ -862,6 +1281,7 @@ function main(argv: string[]): number {
       title: f.title,
       body,
       remoteSha: f["remote-sha"],
+      closes,
     });
     return 0;
   }
@@ -879,6 +1299,9 @@ function main(argv: string[]): number {
       branch: f.branch,
       title: f.title,
       body,
+      closes,
+      prCmd: f.cmd,
+      checksCmd: f["checks-cmd"],
       onCreated: (url) => console.log(url),
     });
     if (res.checks) console.log(res.checks);
