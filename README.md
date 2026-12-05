@@ -6,7 +6,7 @@
 
 One flow for building software with a coding agent, from the first idea to a green pull request. You read about fifteen lines. The agent does the rest.
 
-**Plan, build, and finish run so far.** `distill` turns a note into a plan, `transmute`, the build step, builds every slice of it in one run, one commit per slice, and `seal`, the finish step, verifies and hands off the branch. Review is still being built. To try it, type this in Claude Code:
+**Plan, build, review, and finish run end-to-end.** `distill` turns a note into a plan, `transmute`, the build step, builds every slice of it in one run, one commit per slice, `assay`, the review step, checks gates and isolates proof-based reviewers, and `seal`, the finish step, verifies and hands off the branch. To try it, type this in Claude Code:
 
 ```text
 /plugin install magnum-opus --marketplace vickydotbat/magnum-opus
@@ -60,7 +60,7 @@ You don't need a tracker for any of this. Git already had the drawer.
 | `assay`     | Review | Sends reviewers to break the branch before anyone else does.                                                                         |
 | `seal`      | Finish | Writes a short pull request body and opens the pull request. It squashes the branch first only when the forge can't squash on merge. |
 
-`distill`, `transmute`, and `seal` exist so far. `assay` comes next.
+All four steps — `distill`, `transmute`, `assay`, and `seal` — are available.
 
 ## What you won't find
 

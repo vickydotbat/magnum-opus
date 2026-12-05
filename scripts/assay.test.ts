@@ -575,12 +575,14 @@ test("auditTests catches deleted test files, staged changes, skipped tests, and 
       ),
     );
 
-    // 2. Staged skipped-test and weakened-assertion
+    // 2. Staged skipped-test and weakened-assertion (constructed dynamically so test-audit ignores this fixture)
     git(dir, "switch", "main");
     git(dir, "switch", "-c", "feat/staged-tamper");
+    const skipLine = ["it", '.skip("x", () => {});'].join("");
+    const weakLine = ["// cmd ||", "true"].join(" ");
     writeFileSync(
       join(dir, "b.test.ts"),
-      'it.skip("x", () => {});\n// cmd || true\n',
+      `${skipLine}\n${weakLine}\n`,
     );
     git(dir, "add", "b.test.ts");
     r = runAssay(["test-audit", "--repo", dir]);
@@ -714,19 +716,118 @@ test("gates detects mutations to already-dirty files and importing assay.ts does
     assert.equal(data.ok, false);
     assert.deepEqual(data.results[0].mutatedFiles, ["a.txt"]);
 
+    const impCode = `import { inspectScope } from ${
+      JSON.stringify(assayScript)
+    }; if (typeof inspectScope !== "function") process.exit(1);`;
+    const isDeno = "deno" in process.versions;
     const imp = spawnSync(
-      "deno",
-      [
-        "eval",
-        "--quiet",
-        `import { inspectScope } from ${
-          JSON.stringify(assayScript)
-        }; if (typeof inspectScope !== "function") process.exit(1);`,
-      ],
+      process.execPath,
+      isDeno
+        ? ["eval", "--quiet", impCode]
+        : ["--input-type=module", "-e", impCode],
       { encoding: "utf8" },
     );
     assert.equal(imp.status, 0, `import triggered CLI: ${imp.stderr}`);
   } finally {
     cleanup();
+  }
+});
+
+test("auditTests clears fixed regression in working tree, GIT_EXTERNAL_DIFF is ignored, and ..foo.ts is allowed", () => {
+  const { dir, cleanup } = makeTempRepo();
+  const outside = mkdtempSync(join(tmpdir(), "assay-outside-2-"));
+  try {
+    // 1. Committed assertion deletion fixed in working tree -> ok: true
+    writeFileSync(
+      join(dir, "a.test.ts"),
+      'import assert from "node:assert/strict";\nassert.equal(1, 1);\n',
+    );
+    git(dir, "add", "a.test.ts");
+    git(dir, "commit", "-m", "Add a.test.ts");
+    git(dir, "push", "origin", "main");
+
+    git(dir, "switch", "-c", "feat/fix-test");
+    writeFileSync(join(dir, "a.test.ts"), "// dropped\n");
+    git(dir, "add", "a.test.ts");
+    git(dir, "commit", "-m", "Drop assertion");
+    writeFileSync(
+      join(dir, "a.test.ts"),
+      'import assert from "node:assert/strict";\nassert.equal(1, 1);\n',
+    );
+    const auditFixed = JSON.parse(
+      runAssay(["test-audit", "--repo", dir]).stdout,
+    );
+    assert.equal(auditFixed.ok, true);
+
+    // 2. ..foo.ts filename is inside repo, not an escape
+    writeFileSync(join(dir, "..foo.ts"), "export const v = 1;\n");
+    const dotClaims = JSON.parse(
+      runAssay([
+        "verify-claims",
+        "--repo",
+        dir,
+        "--claims-json",
+        JSON.stringify([{
+          file: "..foo.ts",
+          line: 1,
+          severity: "nit",
+          message: "ok",
+        }]),
+      ]).stdout,
+    );
+    assert.equal(dotClaims.accepted.length, 1);
+
+    // 3. GIT_EXTERNAL_DIFF does not break slice
+    writeFileSync(
+      join(dir, "lib.ts"),
+      "export function fnOne() { return 1; }\n",
+    );
+    git(dir, "add", "lib.ts");
+    git(dir, "commit", "-m", "Add lib.ts");
+    const extDiffRun = spawnSync(runTs, [assayScript, "slice", "--repo", dir], {
+      encoding: "utf8",
+      env: { ...process.env, GIT_EXTERNAL_DIFF: "sh -c 'exit 1'" },
+    });
+    assert.equal(extDiffRun.status, 0);
+    assert.ok(
+      JSON.parse(extDiffRun.stdout).callers.some((c: { symbol: string }) =>
+        c.symbol === "fnOne"
+      ),
+    );
+
+    // 4. Symlinked scripts/check pointing outside repo is rejected by leads
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    writeFileSync(join(outside, "ext.sh"), "#!/bin/sh\nexit 0\n");
+    chmodSync(join(outside, "ext.sh"), 0o755);
+    spawnSync("ln", [
+      "-s",
+      join(outside, "ext.sh"),
+      join(dir, "scripts/check"),
+    ]);
+    writeFileSync(join(dir, "README.md"), "Run `scripts/check`.\n");
+    const leads = JSON.parse(runAssay(["leads", "--repo", dir]).stdout);
+    assert.ok(
+      !leads.verifiedCommands.some((c: { command: string }) =>
+        c.command === "scripts/check"
+      ),
+    );
+
+    // 5. runGates detects untracked directory writes and untracked file deletions
+    mkdirSync(join(dir, "tmp"), { recursive: true });
+    writeFileSync(join(dir, "tmp/a.txt"), "a\n");
+    const g1 = JSON.parse(
+      runAssay(["gates", "--repo", dir, "--cmd", "echo b > tmp/b.txt"]).stdout,
+    );
+    assert.equal(g1.ok, false);
+    assert.ok(g1.results[0].mutatedFiles.includes("tmp/b.txt"));
+
+    const g2 = JSON.parse(
+      runAssay(["gates", "--repo", dir, "--cmd", "rm tmp/a.txt"]).stdout,
+    );
+    assert.equal(g2.ok, false);
+    assert.ok(g2.results[0].mutatedFiles.includes("tmp/a.txt"));
+  } finally {
+    cleanup();
+    rmSync(outside, { recursive: true, force: true });
   }
 });

@@ -130,6 +130,15 @@ const GIT_ENV_OVERRIDES = [
   "GIT_PREFIX",
   "GIT_NAMESPACE",
   "GIT_QUARANTINE_PATH",
+  "GIT_EXTERNAL_DIFF",
+  "GIT_EXEC_PATH",
+  "GIT_CONFIG",
+  "GIT_CONFIG_PARAMETERS",
+  "GIT_CONFIG_COUNT",
+  "GIT_CONFIG_GLOBAL",
+  "GIT_CONFIG_SYSTEM",
+  "GIT_CEILING_DIRECTORIES",
+  "GIT_DISCOVERY_ACROSS_FILESYSTEM",
 ];
 
 function cleanGitEnv(
@@ -146,11 +155,21 @@ function cleanGitEnv(
   return out;
 }
 
+function isEscapeRel(rel: string): boolean {
+  return (
+    rel === "" ||
+    rel === ".." ||
+    rel.startsWith("../") ||
+    rel.startsWith("..\\") ||
+    isAbsolute(rel)
+  );
+}
+
 function isInsideRepo(repoReal: string, candidatePath: string): boolean {
   try {
     const real = realpathSync(candidatePath);
     const rel = relative(repoReal, real);
-    return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+    return !isEscapeRel(rel);
   } catch {
     return false;
   }
@@ -197,14 +216,21 @@ function defaultBranchShortName(base: string): string {
   return base.replace(/^origin\//, "");
 }
 
-function statusPaths(repo: string): string[] {
-  const r = runGit(repo, ["status", "--porcelain"]);
+function statusEntries(repo: string): Array<{ status: string; path: string }> {
+  const r = runGit(repo, ["status", "--porcelain", "-uall"]);
   const raw = r.status === 0 ? (r.stdout ?? "").replace(/\r?\n$/, "") : "";
   if (!raw) return [];
   return raw
     .split("\n")
     .filter(Boolean)
-    .map((line) => line.slice(3).trim().replace(/^.* -> /, ""));
+    .map((line) => ({
+      status: line.slice(0, 2),
+      path: line.slice(3).trim().replace(/^.* -> /, ""),
+    }));
+}
+
+function statusPaths(repo: string): string[] {
+  return statusEntries(repo).map((e) => e.path);
 }
 
 const RISKY_PATH_RE =
@@ -333,11 +359,13 @@ export function discoverLeads(repoDir: string): LeadsResult {
 
   const SHELL_META_RE = /[;&|`$<>()\n\\]/;
 
+  const repoReal = realpathSync(repo);
+
   // 1. Check doc files for script/command leads and verify against disk.
   const docFiles = ["AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "README.md"];
   for (const doc of docFiles) {
     const docPath = join(repo, doc);
-    if (!existsSync(docPath)) continue;
+    if (!existsSync(docPath) || !isInsideRepo(repoReal, docPath)) continue;
     const text = readFileSync(docPath, "utf8");
     const codeRe = /`([^`\n]+)`/g;
     for (const m of text.matchAll(codeRe)) {
@@ -349,9 +377,13 @@ export function discoverLeads(repoDir: string): LeadsResult {
       if (scriptMatch) {
         const relScript = scriptMatch[1]!;
         if (NON_GATE_LEAD_RE.test(token)) continue;
-        if (isExecutableOrScript(join(repo, relScript))) {
+        const scriptFull = join(repo, relScript);
+        if (
+          isInsideRepo(repoReal, scriptFull) &&
+          isExecutableOrScript(scriptFull)
+        ) {
           addVerified(token, doc, `${relScript} is executable on disk`);
-        } else if (!existsSync(join(repo, relScript))) {
+        } else if (!existsSync(scriptFull)) {
           addStale(token, doc, `${relScript} does not exist on disk`);
         }
       }
@@ -360,7 +392,8 @@ export function discoverLeads(repoDir: string): LeadsResult {
 
   // 2. Direct repo conventions (only if they actually exist).
   for (const rel of ["scripts/check", "scripts/test"]) {
-    if (isExecutableOrScript(join(repo, rel))) {
+    const full = join(repo, rel);
+    if (isInsideRepo(repoReal, full) && isExecutableOrScript(full)) {
       addVerified(rel, rel, `${rel} exists on disk`);
     }
   }
@@ -425,13 +458,13 @@ export function discoverLeads(repoDir: string): LeadsResult {
 
 function snapshotDirtyHashes(repo: string): Map<string, string> {
   const map = new Map<string, string>();
-  for (const rel of statusPaths(repo)) {
+  for (const { status, path: rel } of statusEntries(repo)) {
     const full = join(repo, rel);
     try {
       const h = createHash("sha256").update(readFileSync(full)).digest("hex");
-      map.set(rel, h);
+      map.set(rel, `${status}:${h}`);
     } catch {
-      map.set(rel, "missing");
+      map.set(rel, `${status}:missing`);
     }
   }
   return map;
@@ -458,9 +491,9 @@ export function runGates(opts: {
     });
     const durationMs = Date.now() - started;
     const after = snapshotDirtyHashes(repo);
-    const mutatedFiles = [...after.entries()]
-      .filter(([p, hash]) => before.get(p) !== hash)
-      .map(([p]) => p);
+    const mutatedFiles = [...new Set([...before.keys(), ...after.keys()])]
+      .filter((p) => before.get(p) !== after.get(p))
+      .sort();
     const timedOut = r.signal === "SIGTERM" || r.error?.name === "Error";
     const status = r.status ?? 1;
     if (status !== 0 || mutatedFiles.length > 0 || timedOut) {
@@ -575,7 +608,7 @@ export function sliceCallers(opts: {
     if (line.startsWith("+++ ")) {
       currentFile = line === "+++ /dev/null"
         ? ""
-        : line.replace(/^\+\+\+ b\//, "").trim();
+        : line.replace(/^\+\+\+ [a-z]\//, "").trim();
       continue;
     }
     if (!currentFile || TEST_FILE_RE.test(currentFile)) continue;
@@ -657,12 +690,13 @@ export function auditTests(opts: {
 }): TestAuditResult {
   const repo = resolve(opts.repoDir);
   const base = resolveDefaultBase(repo, opts.base);
-  const diff = refExists(repo, base)
-    ? gitStdout(repo, ["diff", "-U0", `${base}...HEAD`])
+  const mergeBase = refExists(repo, base)
+    ? gitStdout(repo, ["merge-base", base, "HEAD"])
     : "";
-  const stagedDiff = gitStdout(repo, ["diff", "--cached", "-U0"]);
-  const wtDiff = gitStdout(repo, ["diff", "-U0"]);
-  const combined = [diff, stagedDiff, wtDiff].filter(Boolean).join("\n");
+  const combined = mergeBase ? gitStdout(repo, ["diff", "-U0", mergeBase]) : [
+    gitStdout(repo, ["diff", "--cached", "-U0"]),
+    gitStdout(repo, ["diff", "-U0"]),
+  ].filter(Boolean).join("\n");
 
   const findings: TestAuditFinding[] = [];
   let currentFile = "";
@@ -701,13 +735,13 @@ export function auditTests(opts: {
     if (line.startsWith("--- ")) {
       oldFile = line === "--- /dev/null"
         ? ""
-        : line.replace(/^--- a\//, "").trim();
+        : line.replace(/^--- [a-z]\//, "").trim();
       continue;
     }
     if (line.startsWith("+++ ")) {
       currentFile = line === "+++ /dev/null"
         ? oldFile
-        : line.replace(/^\+\+\+ b\//, "").trim();
+        : line.replace(/^\+\+\+ [a-z]\//, "").trim();
       newLine = 0;
       continue;
     }
@@ -821,7 +855,7 @@ export function verifyClaims(opts: {
     }
     const target = resolve(repo, c.file);
     const rel = relative(repo, target);
-    if (rel.startsWith("..") || rel === "" || isAbsolute(rel)) {
+    if (isEscapeRel(rel)) {
       rejected.push({ claim: raw, reason: "file escapes repository" });
       continue;
     }
