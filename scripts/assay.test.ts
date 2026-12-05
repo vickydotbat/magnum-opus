@@ -1,0 +1,306 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const runTs = join(root, "plugins/magnum-opus/lib/run-ts");
+const assayScript = join(root, "plugins/magnum-opus/lib/assay.ts");
+
+function git(cwd: string, ...args: string[]): string {
+  const r = spawnSync("git", ["-c", "commit.gpgsign=false", ...args], {
+    cwd,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: "Test",
+      GIT_AUTHOR_EMAIL: "test@example.invalid",
+      GIT_COMMITTER_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@example.invalid",
+    },
+  });
+  if (r.status !== 0) {
+    throw new Error(`git ${args.join(" ")} failed: ${r.stderr || r.stdout}`);
+  }
+  return r.stdout.trim();
+}
+
+function makeTempRepo(opts?: { bare?: boolean }): {
+  dir: string;
+  bare?: string;
+  cleanup: () => void;
+} {
+  const base = mkdtempSync(join(tmpdir(), "assay-test-"));
+  const dir = join(base, "repo");
+  mkdirSync(dir, { recursive: true });
+  git(dir, "init", "-b", "main");
+  git(dir, "config", "user.name", "Test");
+  git(dir, "config", "user.email", "test@example.invalid");
+  git(dir, "config", "commit.gpgsign", "false");
+  writeFileSync(join(dir, "README.md"), "# Temp\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-m", "Initial commit");
+  let bare: string | undefined;
+  if (opts?.bare !== false) {
+    bare = join(base, "origin.git");
+    mkdirSync(bare, { recursive: true });
+    git(bare, "init", "--bare", "-b", "main");
+    git(dir, "remote", "add", "origin", bare);
+    git(dir, "push", "-u", "origin", "main");
+    git(dir, "remote", "set-head", "origin", "--auto");
+  }
+  return {
+    dir,
+    bare,
+    cleanup: () => rmSync(base, { recursive: true, force: true }),
+  };
+}
+
+function runAssay(args: string[]) {
+  return spawnSync(runTs, [assayScript, ...args], {
+    encoding: "utf8",
+  });
+}
+
+test("prepare discovers verified commands, flags stale doc leads, slices 1-hop callers, and flags deleted assertions", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    writeFileSync(
+      join(dir, "scripts/check"),
+      "#!/bin/sh\necho ok\n",
+    );
+    chmodSync(join(dir, "scripts/check"), 0o755);
+    writeFileSync(
+      join(dir, "AGENTS.md"),
+      [
+        "# Agent guide",
+        "Run `scripts/check` before pushing.",
+        "Also run `scripts/missing-legacy-check` for old stuff.",
+      ].join("\n"),
+    );
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(
+      join(dir, "src/math.ts"),
+      "export function computeTotal(a: number, b: number): number {\n  return a + b;\n}\n",
+    );
+    writeFileSync(
+      join(dir, "src/app.ts"),
+      "import { computeTotal } from './math.ts';\nexport function run() {\n  return computeTotal(1, 2);\n}\n",
+    );
+    writeFileSync(
+      join(dir, "src/math.test.ts"),
+      "import assert from 'node:assert/strict';\nimport { computeTotal } from './math.ts';\nassert.equal(computeTotal(1, 2), 3);\n",
+    );
+    git(dir, "add", "-A");
+    git(dir, "commit", "-m", "Add math module and tests");
+    git(dir, "push", "origin", "main");
+
+    // Feature branch: modify computeTotal and delete assertion in math.test.ts
+    git(dir, "switch", "-c", "feat/change-math");
+    writeFileSync(
+      join(dir, "src/math.ts"),
+      "export function computeTotal(a: number, b: number): number {\n  return a + b + 0;\n}\n",
+    );
+    writeFileSync(
+      join(dir, "src/math.test.ts"),
+      "import { computeTotal } from './math.ts';\ncomputeTotal(1, 2);\n",
+    );
+    git(dir, "add", "-A");
+    git(dir, "commit", "-m", "Change computeTotal and drop assertion");
+
+    const statusBefore = git(dir, "status", "--porcelain");
+    const r = runAssay(["prepare", "--repo", dir]);
+    assert.equal(r.status, 0, `prepare failed: ${r.stderr}`);
+    const data = JSON.parse(r.stdout);
+
+    // Leaves zero files in target repo
+    assert.equal(git(dir, "status", "--porcelain"), statusBefore);
+    assert.equal(existsSync(join(dir, ".assay")), false);
+
+    // Verified commands vs stale doc leads
+    assert.ok(
+      data.leads.verifiedCommands.some((c: { command: string }) =>
+        c.command.includes("scripts/check")
+      ),
+      `expected scripts/check in verifiedCommands: ${JSON.stringify(data.leads)}`,
+    );
+    assert.ok(
+      data.leads.staleLeads.some((s: { lead: string }) =>
+        s.lead.includes("scripts/missing-legacy-check")
+      ),
+      `expected scripts/missing-legacy-check in staleLeads: ${JSON.stringify(data.leads)}`,
+    );
+
+    // 1-hop caller slice
+    assert.ok(
+      data.callers.some((entry: {
+        symbol: string;
+        callers: Array<{ file: string; line: number }>;
+      }) =>
+        entry.symbol === "computeTotal" &&
+        entry.callers.some((c) => c.file === "src/app.ts" && c.line === 3)
+      ),
+      `expected 1-hop caller src/app.ts:3 for computeTotal: ${JSON.stringify(data.callers)}`,
+    );
+
+    // Test quality audit flags deleted assertion
+    assert.equal(data.testAudit.ok, false);
+    assert.ok(
+      data.testAudit.findings.some((f: { kind: string; file: string }) =>
+        f.kind === "deleted-assertion" && f.file === "src/math.test.ts"
+      ),
+      `expected deleted-assertion finding: ${JSON.stringify(data.testAudit)}`,
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("slice captures 1-hop callers across Python and Go fixtures", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    writeFileSync(
+      join(dir, "calc.py"),
+      "def calc_fee(amount):\n    return amount * 0.1\n",
+    );
+    writeFileSync(
+      join(dir, "billing.py"),
+      "from calc import calc_fee\n\ndef invoice(x):\n    return calc_fee(x)\n",
+    );
+    writeFileSync(
+      join(dir, "util.go"),
+      "package main\n\nfunc FormatTag(s string) string {\n\treturn s\n}\n",
+    );
+    writeFileSync(
+      join(dir, "main.go"),
+      "package main\n\nfunc main() {\n\t_ = FormatTag(\"v1\")\n}\n",
+    );
+    git(dir, "add", "-A");
+    git(dir, "commit", "-m", "Add py and go files");
+    git(dir, "push", "origin", "main");
+
+    git(dir, "switch", "-c", "feat/py-go");
+    writeFileSync(
+      join(dir, "calc.py"),
+      "def calc_fee(amount):\n    return amount * 0.2\n",
+    );
+    writeFileSync(
+      join(dir, "util.go"),
+      "package main\n\nfunc FormatTag(s string) string {\n\treturn \"[\" + s + \"]\"\n}\n",
+    );
+    git(dir, "add", "-A");
+    git(dir, "commit", "-m", "Update py and go functions");
+
+    const r = runAssay(["slice", "--repo", dir]);
+    assert.equal(r.status, 0, `slice failed: ${r.stderr}`);
+    const data = JSON.parse(r.stdout);
+
+    assert.ok(
+      data.callers.some((e: {
+        symbol: string;
+        callers: Array<{ file: string }>;
+      }) => e.symbol === "calc_fee" && e.callers.some((c) => c.file === "billing.py")),
+      `expected billing.py caller for calc_fee: ${JSON.stringify(data)}`,
+    );
+    assert.ok(
+      data.callers.some((e: {
+        symbol: string;
+        callers: Array<{ file: string }>;
+      }) => e.symbol === "FormatTag" && e.callers.some((c) => c.file === "main.go")),
+      `expected main.go caller for FormatTag: ${JSON.stringify(data)}`,
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("verify-claims rejects missing file:line, nonexistent files, and out-of-range lines", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    writeFileSync(join(dir, "a.ts"), "line1\nline2\nline3\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-m", "Add a.ts");
+
+    const claims = [
+      { file: "a.ts", line: 2, severity: "blocker", message: "valid claim" },
+      { severity: "blocker", message: "missing file and line" },
+      { file: "a.ts", severity: "nit", message: "missing line" },
+      { file: "missing.ts", line: 1, severity: "blocker", message: "no file" },
+      { file: "a.ts", line: 99, severity: "blocker", message: "out of range" },
+    ];
+    const r = runAssay([
+      "verify-claims",
+      "--repo",
+      dir,
+      "--claims-json",
+      JSON.stringify(claims),
+    ]);
+    assert.equal(r.status, 0, `verify-claims failed: ${r.stderr}`);
+    const data = JSON.parse(r.stdout);
+    assert.equal(data.accepted.length, 1);
+    assert.equal(data.accepted[0].file, "a.ts");
+    assert.equal(data.accepted[0].line, 2);
+    assert.equal(data.rejected.length, 4);
+
+    const strictRun = runAssay([
+      "verify-claims",
+      "--repo",
+      dir,
+      "--strict",
+      "--claims-json",
+      JSON.stringify(claims),
+    ]);
+    assert.notEqual(strictRun.status, 0, "--strict must exit non-zero on rejected claims");
+  } finally {
+    cleanup();
+  }
+});
+
+test("empty diff exits cleanly and bare repo falls back to default base with zero gates", () => {
+  const { dir, cleanup } = makeTempRepo({ bare: false });
+  try {
+    const r = runAssay(["prepare", "--repo", dir]);
+    assert.equal(r.status, 0, `prepare failed on bare repo: ${r.stderr}`);
+    const data = JSON.parse(r.stdout);
+    assert.equal(data.scope.empty, true);
+    assert.equal(data.scope.base, "main");
+    assert.deepEqual(data.leads.verifiedCommands, []);
+    assert.equal(data.baseline.mode, "lens");
+  } finally {
+    cleanup();
+  }
+});
+
+test("gates runs verified commands with CI=1 and flags repo-mutating commands", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    const r = runAssay([
+      "gates",
+      "--repo",
+      dir,
+      "--cmd",
+      "test \"$CI\" = 1",
+      "--cmd",
+      "touch mutated.tmp",
+    ]);
+    assert.equal(r.status, 0, `gates runner itself should report JSON: ${r.stderr}`);
+    const data = JSON.parse(r.stdout);
+    assert.equal(data.ok, false);
+    assert.equal(data.results[0].status, 0);
+    assert.deepEqual(data.results[1].mutatedFiles, ["mutated.tmp"]);
+    rmSync(join(dir, "mutated.tmp"), { force: true });
+  } finally {
+    cleanup();
+  }
+});
