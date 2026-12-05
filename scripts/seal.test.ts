@@ -695,3 +695,14 @@ exit 1
     cleanup();
   }
 });
+
+test("seal skill guides bounded 3-attempt CI recovery loop and unfixable gate stop", () => {
+  const content = readFileSync(sealSkill, "utf8");
+  assert.match(content, /seal\.ts checks/);
+  assert.match(content, /3 attempts/i);
+  assert.match(content, /Fix:/);
+  assert.match(content, /clean-clone/);
+  assert.match(content, /pre-land/);
+  assert.match(content, /approvals|labels|CLA|infra|secrets/i);
+  assert.match(content, /clean/i);
+});
