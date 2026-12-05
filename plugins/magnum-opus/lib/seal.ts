@@ -14,11 +14,12 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
@@ -127,30 +128,46 @@ type BranchCommit = {
   body: string;
 };
 
+function assertSafeGitRef(ref: string, label: string): void {
+  if (!ref || ref.startsWith("-")) {
+    throw new Error(`invalid ${label}: ${ref}`);
+  }
+}
+
 function readBranchCommits(
   repo: string,
   base: string,
   head: string,
-  fullSha = false,
 ): BranchCommit[] {
-  const fmt = fullSha ? "%H%x1f%s%x1f%b%x1e" : "%h%x1f%s%x1f%b%x1e";
+  assertSafeGitRef(base, "--base");
+  assertSafeGitRef(head, "--head");
   const raw = mustGit(
     repo,
     "log",
+    "-z",
     "--reverse",
-    `--format=${fmt}`,
+    "--format=%H%n%s%n%b",
+    "--end-of-options",
     `${base}..${head}`,
   );
   return raw
-    .split("\x1e")
-    .map((c) => c.replace(/^\n/, ""))
-    .filter((c) => c.trim() !== "")
+    .split("\0")
+    .filter((c) => c !== "")
     .map((c) => {
-      const [sha = "", subject = "", body = ""] = c.split("\x1f");
+      const nl1 = c.indexOf("\n");
+      if (nl1 === -1) return { sha: c.trim(), subject: "", body: "" };
+      const nl2 = c.indexOf("\n", nl1 + 1);
+      if (nl2 === -1) {
+        return {
+          sha: c.slice(0, nl1).trim(),
+          subject: c.slice(nl1 + 1).trim(),
+          body: "",
+        };
+      }
       return {
-        sha: sha.trim(),
-        subject: subject.trim(),
-        body: body.trimEnd(),
+        sha: c.slice(0, nl1).trim(),
+        subject: c.slice(nl1 + 1, nl2).trim(),
+        body: c.slice(nl2 + 1).trimEnd(),
       };
     });
 }
@@ -165,13 +182,16 @@ function escapeRegExp(s: string): string {
 
 export function hasClosingLine(body: string, ticket: string): boolean {
   const re = new RegExp(
-    `(?:^|\\n)\\s*(?:Closes|Fixes|Resolves):?\\s+${
+    `(?:^|[\\n,;])[ \\t]*(?:Closes|Fixes|Resolves):?[ \\t]+${
       escapeRegExp(ticket)
-    }(?=$|[\\s,;])`,
+    }(?=$|[\\s,.;:])`,
     "im",
   );
   return re.test(body);
 }
+
+const VALID_TICKET_RE =
+  /^(?:#[0-9]+|[A-Z][A-Z0-9]+-[0-9]+|[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[0-9]+)$/;
 
 export function normalizeCloses(closes?: string[]): string[] {
   const seen = new Set<string>();
@@ -179,6 +199,13 @@ export function normalizeCloses(closes?: string[]): string[] {
   for (const raw of closes ?? []) {
     const t = raw.trim();
     if (!t) throw new Error("empty --closes value");
+    if (
+      t.startsWith("-") ||
+      t.replace(/^#/, "").startsWith("-") ||
+      /^https?:\/\//i.test(t)
+    ) {
+      throw new Error(`invalid --closes value: ${t}`);
+    }
     if (!seen.has(t)) {
       seen.add(t);
       out.push(t);
@@ -199,13 +226,25 @@ export function appendClosesToBody(body: string, tickets: string[]): string {
 
 function parseTicketTokens(text: string): string[] {
   const tokens: string[] = [];
-  for (const m of text.matchAll(/^\s*Ticket:\s*(.+)$/gim)) {
+  for (const m of text.matchAll(/^[ \t]*Ticket:[ \t]*(.+)$/gim)) {
     for (const part of (m[1] ?? "").split(/[\s,]+/)) {
-      const t = part.trim();
-      if (t && !isCommitSha(t)) tokens.push(t);
+      const t = part.replace(/^[([{"']+|[)\]}"'.;:]+$/g, "").trim();
+      if (t && !isCommitSha(t) && VALID_TICKET_RE.test(t)) {
+        tokens.push(t);
+      }
     }
   }
   return tokens;
+}
+
+function extractClosingTickets(text: string): string[] {
+  const out: string[] = [];
+  const re =
+    /(?:^|[\n,;])[ \t]*(?:Closes|Fixes|Resolves):?[ \t]+(#[0-9]+|[A-Z][A-Z0-9]+-[0-9]+|[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[0-9]+)(?=$|[\s,.;:])/gim;
+  for (const m of text.matchAll(re)) {
+    if (m[1]) out.push(m[1]);
+  }
+  return out;
 }
 
 function isPivotClosedLater(
@@ -213,11 +252,18 @@ function isPivotClosedLater(
   idx: number,
   sha: string,
 ): boolean {
-  return commits.slice(idx + 1).some((later) =>
-    new RegExp(`^(?:Closes|Resolves):\\s*${escapeRegExp(sha)}\\b`, "im").test(
-      later.body,
-    )
-  );
+  const full = sha.toLowerCase();
+  return commits.slice(idx + 1).some((later) => {
+    for (
+      const m of later.body.matchAll(
+        /^[ \t]*(?:Closes|Resolves):[ \t]*([0-9a-f]{7,40})\b/gim,
+      )
+    ) {
+      const ref = (m[1] ?? "").toLowerCase();
+      if (ref && (full.startsWith(ref) || ref.startsWith(full))) return true;
+    }
+    return false;
+  });
 }
 
 export function discoverBranchTickets(opts: {
@@ -246,7 +292,7 @@ export function discoverBranchTickets(opts: {
     if (isBlockedPivot) {
       for (const t of parseTicketTokens(c.body)) blocked.add(t);
       for (
-        const m of `${c.subject}\n${c.body}`.matchAll(
+        const m of c.subject.matchAll(
           /(?:^|[\s(])(#[0-9]+|[A-Z][A-Z0-9]+-[0-9]+)(?=$|[\s),.;:])/g,
         )
       ) {
@@ -254,6 +300,7 @@ export function discoverBranchTickets(opts: {
       }
       continue;
     }
+    if (isPivot) continue;
 
     for (const t of parseTicketTokens(c.body)) {
       if (!seen.has(t)) {
@@ -275,10 +322,19 @@ export function preLandGuard(opts: {
 }): { ok: boolean; errors: string[] } {
   const repo = resolve(opts.repoDir);
   const head = opts.head ?? "HEAD";
+  assertSafeGitRef(opts.base, "--base");
+  assertSafeGitRef(head, "--head");
   const range = `${opts.base}..${head}`;
   const errors: string[] = [];
 
-  const subjects = mustGit(repo, "log", "--reverse", "--format=%s", range);
+  const subjects = mustGit(
+    repo,
+    "log",
+    "--reverse",
+    "--format=%s",
+    "--end-of-options",
+    range,
+  );
   const unpairedRed: string[] = [];
   for (const s of subjects.split("\n").filter(Boolean)) {
     if (/^Red \d+ of \d+:/.test(s)) {
@@ -291,7 +347,12 @@ export function preLandGuard(opts: {
     errors.push(`pre-land: Red commit in push range: ${s}`);
   }
 
-  const diff = mustGit(repo, "diff", `${opts.base}...${head}`);
+  const diff = mustGit(
+    repo,
+    "diff",
+    "--end-of-options",
+    `${opts.base}...${head}`,
+  );
   const added = diff
     .split("\n")
     .filter((l) => l.startsWith("+") && !l.startsWith("+++ "))
@@ -301,7 +362,7 @@ export function preLandGuard(opts: {
     errors.push(`pre-land: local path in diff: ${p}`);
   }
 
-  const msgs = mustGit(repo, "log", "--format=%B", range);
+  const msgs = mustGit(repo, "log", "--format=%B", "--end-of-options", range);
   for (const p of findLocalPaths(msgs)) {
     errors.push(`pre-land: local path in commit message: ${p}`);
   }
@@ -376,13 +437,15 @@ export function unresolvedPivots(opts: {
 
     if (isPivotClosedLater(commits, i, c.sha)) continue;
 
+    const shortSha = c.sha.slice(0, 7);
     const handedOffInPr = hasHandoffSection &&
-      (bodyLower.includes(c.sha.toLowerCase()) ||
+      (bodyLower.includes(shortSha.toLowerCase()) ||
+        bodyLower.includes(c.sha.toLowerCase()) ||
         bodyLower.includes(topic.toLowerCase()));
     if (handedOffInPr) continue;
 
     items.push({
-      sha: c.sha,
+      sha: shortSha,
       subject: c.subject,
       reason: isMarkedFollowUp
         ? "Pivot has unresolved Blocker/Follow-up/Deferred item"
@@ -410,7 +473,15 @@ export function formatPrBody(opts: {
   if (!existsSync(tplPath)) {
     return `## What changes\n\n${what}\n\n## Why\n\n${why}\n\n## Proof\n\n${proof}\n`;
   }
-  let tpl = readFileSync(tplPath, "utf8");
+  const repoReal = realpathSync(resolve(opts.repoDir));
+  const tplReal = realpathSync(tplPath);
+  const rel = relative(repoReal, tplReal);
+  if (
+    rel.startsWith("..") || rel === "" || resolve(repoReal, rel) !== tplReal
+  ) {
+    throw new Error("pull_request_template.md escapes repository");
+  }
+  let tpl = readFileSync(tplReal, "utf8");
   tpl = tpl.replace(/<!--[\s\S]*?-->\s*/g, "").trim();
   const sections: [RegExp, string][] = [
     [/^## What changes\b.*$/m, `## What changes\n\n${what}`],
@@ -440,13 +511,21 @@ export function squashBranch(opts: {
   closes?: string[];
 }): void {
   const repo = resolve(opts.repoDir);
+  assertSafeGitRef(opts.base, "--base");
+  assertSafeGitRef(opts.branch, "--branch");
   const title = stripAgentSignOff(opts.title);
   const tickets = normalizeCloses([
     ...discoverBranchTickets({ repoDir: repo, base: opts.base, head: "HEAD" }),
     ...(opts.closes ?? []),
   ]);
   const body = appendClosesToBody(stripAgentSignOff(opts.body), tickets);
-  const mergeBase = mustGit(repo, "merge-base", "HEAD", opts.base);
+  const mergeBase = mustGit(
+    repo,
+    "merge-base",
+    "--end-of-options",
+    "HEAD",
+    opts.base,
+  );
   mustGit(repo, "reset", "--soft", mergeBase);
   const commitArgs = ["commit", "-m", title];
   if (body) commitArgs.push("-m", body);
@@ -456,7 +535,7 @@ export function squashBranch(opts: {
     : "--force-with-lease";
   const hasOrigin = runGit(repo, ["remote", "get-url", "origin"]).status === 0;
   if (hasOrigin) {
-    mustGit(repo, "push", lease, "origin", opts.branch);
+    mustGit(repo, "push", lease, "origin", "--", opts.branch);
   }
 }
 
@@ -502,15 +581,19 @@ function pollPrChecksWatch(
   return { status: "failed", message: msg };
 }
 
-function verifyAndCommentTickets(
-  repo: string,
-  tickets: string[],
-  title: string,
-): void {
-  if (tickets.length === 0) return;
-  const headSha = mustGit(repo, "rev-parse", "--short", "HEAD");
-  for (const ticket of tickets) {
-    const issueId = ticket.replace(/^#/, "");
+function githubIssueId(ticket: string): string | null {
+  const m = /^#([0-9]+)$/.exec(ticket);
+  return m ? m[1]! : null;
+}
+
+function verifyTicketsOpen(repo: string, tickets: string[]): boolean {
+  const ghTickets = tickets
+    .map((t) => ({ ticket: t, issueId: githubIssueId(t) }))
+    .filter((x): x is { ticket: string; issueId: string } =>
+      x.issueId !== null
+    );
+  if (ghTickets.length === 0) return false;
+  for (const { ticket, issueId } of ghTickets) {
     const view = spawnSync(
       "gh",
       ["issue", "view", issueId, "--json", "state"],
@@ -519,7 +602,13 @@ function verifyAndCommentTickets(
         encoding: "utf8",
       },
     );
-    if (view.error) return;
+    if (view.error) {
+      const code = (view.error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") return false;
+      throw new Error(
+        `pr: ticket ${ticket} check failed: ${view.error.message}`,
+      );
+    }
     if (view.status !== 0) {
       throw new Error(
         `pr: ticket ${ticket} check failed: ${
@@ -528,19 +617,42 @@ function verifyAndCommentTickets(
       );
     }
     const raw = view.stdout.trim();
-    if (!raw) continue;
+    if (!raw) {
+      throw new Error(`pr: ticket ${ticket} check returned empty output`);
+    }
     let state: string | undefined;
     try {
       state = (JSON.parse(raw) as { state?: string }).state;
     } catch {
-      continue;
+      throw new Error(
+        `pr: ticket ${ticket} check returned invalid JSON: ${raw}`,
+      );
     }
-    if (!state) continue;
+    if (!state) {
+      throw new Error(`pr: ticket ${ticket} check returned no state`);
+    }
     if (state.toUpperCase() !== "OPEN") {
       throw new Error(
         `pr: ticket ${ticket} is not open in tracker (state: ${state})`,
       );
     }
+  }
+  return true;
+}
+
+function commentClosedTickets(
+  repo: string,
+  tickets: string[],
+  title: string,
+): void {
+  const ghTickets = tickets
+    .map((t) => ({ ticket: t, issueId: githubIssueId(t) }))
+    .filter((x): x is { ticket: string; issueId: string } =>
+      x.issueId !== null
+    );
+  if (ghTickets.length === 0) return;
+  const headSha = mustGit(repo, "rev-parse", "--short", "HEAD");
+  for (const { ticket, issueId } of ghTickets) {
     const comment = spawnSync(
       "gh",
       ["issue", "comment", issueId, "--body", `Fixed on ${headSha}: ${title}`],
@@ -567,6 +679,8 @@ export function openPrAndWait(opts: {
   retryDelayMs?: number;
 }): { url: string; checks: string } {
   const repo = resolve(opts.repoDir);
+  assertSafeGitRef(opts.base, "--base");
+  assertSafeGitRef(opts.branch, "--branch");
   const hasOrigin = runGit(repo, ["remote", "get-url", "origin"]).status === 0;
   if (hasOrigin) {
     const localSha = mustGit(repo, "rev-parse", "HEAD");
@@ -582,8 +696,14 @@ export function openPrAndWait(opts: {
     }
   }
   const title = stripAgentSignOff(opts.title);
+  const commits = readBranchCommits(repo, opts.base, "HEAD");
+  const squashedTickets = commits.length === 1
+    ? extractClosingTickets(commits[0]!.body)
+    : [];
   const tickets = normalizeCloses([
     ...discoverBranchTickets({ repoDir: repo, base: opts.base, head: "HEAD" }),
+    ...squashedTickets,
+    ...extractClosingTickets(opts.body),
     ...(opts.closes ?? []),
   ]);
   const body = appendClosesToBody(stripAgentSignOff(opts.body), tickets);
@@ -592,12 +712,12 @@ export function openPrAndWait(opts: {
     base: opts.base,
     head: "HEAD",
     body,
-    closes: opts.closes,
+    closes: tickets,
   });
   if (!guard.ok) {
     throw new Error(guard.errors.join("\n"));
   }
-  verifyAndCommentTickets(repo, tickets, title);
+  const ghVerified = verifyTicketsOpen(repo, tickets);
   const baseBranch = opts.base.replace(/^origin\//, "");
   const create = spawnSync(
     "gh",
@@ -621,6 +741,9 @@ export function openPrAndWait(opts: {
     );
   }
   const url = create.stdout.trim();
+  if (ghVerified) {
+    commentClosedTickets(repo, tickets, title);
+  }
   opts.onCreated?.(url);
 
   const delayMs = opts.retryDelayMs ?? 3000;
@@ -872,7 +995,7 @@ export function formatPatchSeries(opts: {
   const head = opts.head ?? "HEAD";
   const baseSha = mustGit(repo, "rev-parse", opts.base);
   const headSha = mustGit(repo, "rev-parse", head);
-  const commits = readBranchCommits(repo, baseSha, headSha, true);
+  const commits = readBranchCommits(repo, baseSha, headSha);
   const tickets = normalizeCloses([
     ...discoverBranchTickets({ repoDir: repo, base: opts.base, head }),
     ...(opts.closes ?? []),
@@ -1026,8 +1149,26 @@ function main(argv: string[]): number {
         why: f.why ?? "",
         proof: f.proof ?? "",
       });
+    let baseRef = f.base;
+    if (!baseRef) {
+      for (const candidate of ["origin/main", "main"]) {
+        if (
+          runGit(repoDir, ["rev-parse", "--verify", "--quiet", candidate])
+            .status === 0
+        ) {
+          baseRef = candidate;
+          break;
+        }
+      }
+    }
+    const branchTickets = baseRef
+      ? discoverBranchTickets({ repoDir, base: baseRef, head: f.head })
+      : [];
     process.stdout.write(
-      appendClosesToBody(stripAgentSignOff(baseBody), closes),
+      appendClosesToBody(stripAgentSignOff(baseBody), [
+        ...branchTickets,
+        ...closes,
+      ]),
     );
     return 0;
   }
