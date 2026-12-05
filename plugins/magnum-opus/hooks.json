@@ -1,0 +1,16 @@
+{
+  "magnum-opus": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"./lib/run-ts\" --hook \"./hooks/antigravity.ts\" PreToolUse",
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  }
+}

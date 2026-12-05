@@ -69,22 +69,29 @@ const git = (...a: string[]) => {
 // The branch's own first commit past the default branch, read from the
 // remote's HEAD. First parents only, so a merged-in branch's older commits
 // never stand in for it.
-export function onPlanBranch(): boolean {
-  const base = git("symbolic-ref", "--short", "refs/remotes/origin/HEAD");
+export function onPlanBranch(cwd = process.cwd()): boolean {
+  const r = gitIn(cwd);
+  const g = (...a: string[]) => {
+    const res = r(...a);
+    return res.status === 0 ? res.out.trim() : null;
+  };
+  const base = g("symbolic-ref", "--short", "refs/remotes/origin/HEAD");
   if (!base) return false;
-  const first = git("rev-list", "--first-parent", "--reverse", base + "..HEAD")
+  const first = g("rev-list", "--first-parent", "--reverse", base + "..HEAD")
     ?.split("\n")[0];
   if (!first) return false;
-  return git("log", "-1", "--format=%s", first)?.startsWith("Plan: ") ?? false;
+  return g("log", "-1", "--format=%s", first)?.startsWith("Plan: ") ?? false;
+}
+
+export function steer(title: string): string {
+  return `commit-title: "${title}" is not a title this plan branch takes. Use one of:\n` +
+    forms.map((f) => "  " + f).join("\n");
 }
 
 function check(file: string): number {
   const title = titleOf(readFileSync(file, "utf8"));
   if (titleOk(title) || !onPlanBranch()) return 0;
-  console.error(
-    `commit-title: "${title}" is not a title this plan branch takes. Use one of:\n` +
-      forms.map((f) => "  " + f).join("\n"),
-  );
+  console.error(steer(title));
   return 1;
 }
 
@@ -137,30 +144,43 @@ function install(): number {
     return 2;
   }
   const file = join(hooks, "commit-msg");
-  if (existsSync(file) && !readFileSync(file, "utf8").includes(marker)) {
+  const plugin = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const want = hookText(plugin);
+  const existing = existsSync(file) ? readFileSync(file, "utf8") : null;
+  if (existing !== null && !existing.includes(marker)) {
     console.log(
       "commit-title: the title check is off, since this repo already has a commit-msg hook.",
     );
     return 0;
   }
-  const plugin = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-  try {
-    mkdirSync(hooks, { recursive: true });
-    writeFileSync(file, hookText(plugin));
-    chmodSync(file, 0o755);
-  } catch {
-    // A sandboxed shell mounts the hooks folder read-only.
-    console.log(
-      "commit-title: the title check is off, since this shell cannot write git hooks. To put it in, run this in your own terminal, in this repo:\n  " +
-        [
-          join(plugin, "lib", "run-ts"),
-          fileURLToPath(import.meta.url),
-          "install",
-        ].map(q).join(" "),
-    );
-    return 0;
+  if (existing !== want) {
+    try {
+      mkdirSync(hooks, { recursive: true });
+      writeFileSync(file, want);
+      chmodSync(file, 0o755);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === "EROFS" || code === "EACCES" || code === "EPERM") {
+        // A sandboxed shell mounts the hooks folder read-only; PreToolUse
+        // enforces commit titles instead.
+        return 0;
+      }
+      console.log(
+        "commit-title: the title check is off, since this shell cannot write git hooks. To put it in, run this in your own terminal, in this repo:\n  " +
+          [
+            join(plugin, "lib", "run-ts"),
+            fileURLToPath(import.meta.url),
+            "install",
+          ].map(q).join(" "),
+      );
+      return 0;
+    }
   }
-  rmSync(join(gitDir, "magnum-opus-moved"), { force: true });
+  try {
+    rmSync(join(gitDir, "magnum-opus-moved"), { force: true });
+  } catch {
+    // ignore if .git is read-only
+  }
   console.log(
     shellOnly
       ? "commit-title: the title check is in, but this shell turns git hooks off, so it runs only where git runs hooks."
