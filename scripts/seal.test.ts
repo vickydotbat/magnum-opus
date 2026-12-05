@@ -495,3 +495,188 @@ test("format-patch writes bisectable patch series with cover letter, trailers, a
     cleanup();
   }
 });
+
+test("checks returns failing check names, run ID, and bounded failed log tail, exiting non-zero", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    git(dir, "switch", "-c", "feat");
+    writeFileSync(join(dir, "a.txt"), "a\n");
+    git(dir, "add", "a.txt");
+    git(dir, "commit", "-m", "Slice 1 of 1: add a");
+    git(dir, "push", "-u", "origin", "feat");
+    const headSha = git(dir, "rev-parse", "HEAD");
+
+    const binDir = join(dir, "bin");
+    mkdirSync(binDir, { recursive: true });
+    const ghLog = join(dir, "gh.log");
+    const hugeLog = Array.from({ length: 200 }, (_, i) => `line-${i}: ${"x".repeat(40)}`).join("\n");
+    writeFileSync(
+      join(binDir, "gh"),
+      `#!/bin/sh
+echo "GH $*" >> "${ghLog}"
+case "$1 $2" in
+  "pr view")
+    echo '{"headRefOid":"${headSha}"}'
+    exit 0
+    ;;
+  "pr checks")
+    case " $* " in
+      *" --json "*)
+        cat <<'JSON'
+[
+  {"name":"unit-tests","state":"FAILURE","bucket":"fail","link":"https://github.com/o/r/actions/runs/987654/job/111","workflow":"CI"},
+  {"name":"external-lint","state":"FAILURE","bucket":"fail","link":"https://external.example.com/build/42","workflow":""},
+  {"name":"fmt","state":"SUCCESS","bucket":"pass","link":"https://github.com/o/r/actions/runs/987654/job/222","workflow":"CI"}
+]
+JSON
+        exit 0
+        ;;
+      *)
+        echo "unit-tests fail" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+  "run view")
+    cat <<'LOG'
+${hugeLog}
+FAIL: expected 1 to equal 2
+LOG
+    exit 0
+    ;;
+esac
+exit 1
+`,
+    );
+    chmodSync(join(binDir, "gh"), 0o755);
+
+    const r = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "checks",
+        "--repo",
+        dir,
+        "--branch",
+        "feat",
+        "--retry-delay-ms",
+        "5",
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
+      },
+    );
+    assert.notEqual(r.status, 0, "checks must exit non-zero when a check fails");
+    const parsed = JSON.parse(r.stdout);
+    assert.equal(parsed.ok, false);
+    assert.equal(parsed.headSha, headSha);
+    assert.equal(parsed.failing.length, 2);
+
+    const actionsFail = parsed.failing.find((c: { name: string }) => c.name === "unit-tests");
+    assert.ok(actionsFail, "unit-tests should be in failing checks");
+    assert.equal(actionsFail.runId, "987654");
+    assert.match(actionsFail.logTail, /FAIL: expected 1 to equal 2/);
+    assert.ok(
+      actionsFail.logTail.length <= 4200,
+      `logTail should be bounded, got ${actionsFail.logTail.length}`,
+    );
+
+    const externalFail = parsed.failing.find((c: { name: string }) => c.name === "external-lint");
+    assert.ok(externalFail, "external-lint should be in failing checks");
+    assert.equal(externalFail.runId, null);
+    assert.equal(externalFail.link, "https://external.example.com/build/42");
+
+    const log = readFileSync(ghLog, "utf8");
+    assert.doesNotMatch(log, /GH pr create/);
+    assert.doesNotMatch(log, /GH pr merge/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("checks waits for HEAD when old-SHA checks linger and retries on no checks reported", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    git(dir, "switch", "-c", "feat");
+    writeFileSync(join(dir, "a.txt"), "a\n");
+    git(dir, "add", "a.txt");
+    git(dir, "commit", "-m", "Slice 1 of 1: add a");
+    const oldSha = git(dir, "rev-parse", "HEAD");
+    writeFileSync(join(dir, "b.txt"), "b\n");
+    git(dir, "add", "b.txt");
+    git(dir, "commit", "-m", "Fix: push fix");
+    git(dir, "push", "-u", "origin", "feat");
+    const headSha = git(dir, "rev-parse", "HEAD");
+
+    const binDir = join(dir, "bin");
+    mkdirSync(binDir, { recursive: true });
+    const ghLog = join(dir, "gh.log");
+    const viewCountFile = join(dir, "view.count");
+    const checksCountFile = join(dir, "checks.count");
+    writeFileSync(
+      join(binDir, "gh"),
+      `#!/bin/sh
+echo "GH $*" >> "${ghLog}"
+case "$1 $2" in
+  "pr view")
+    n=0
+    [ -f "${viewCountFile}" ] && n=$(cat "${viewCountFile}")
+    n=$((n + 1))
+    echo "$n" > "${viewCountFile}"
+    if [ "$n" -eq 1 ]; then
+      echo '{"headRefOid":"${oldSha}"}'
+    else
+      echo '{"headRefOid":"${headSha}"}'
+    fi
+    exit 0
+    ;;
+  "pr checks")
+    n=0
+    [ -f "${checksCountFile}" ] && n=$(cat "${checksCountFile}")
+    n=$((n + 1))
+    echo "$n" > "${checksCountFile}"
+    if [ "$n" -eq 1 ]; then
+      echo "no checks reported on the 'feat' branch" >&2
+      exit 1
+    fi
+    echo "All checks were successful"
+    exit 0
+    ;;
+esac
+exit 1
+`,
+    );
+    chmodSync(join(binDir, "gh"), 0o755);
+
+    const r = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "checks",
+        "--repo",
+        dir,
+        "--branch",
+        "feat",
+        "--retry-delay-ms",
+        "5",
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
+      },
+    );
+    assert.equal(r.status, 0, `checks should exit 0 once HEAD checks pass: ${r.stderr}`);
+    const parsed = JSON.parse(r.stdout);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.headSha, headSha);
+    assert.match(parsed.summary, /All checks were successful/);
+    assert.deepEqual(parsed.failing, []);
+
+    const log = readFileSync(ghLog, "utf8");
+    assert.doesNotMatch(log, /GH pr create/);
+    assert.doesNotMatch(log, /GH pr merge/);
+  } finally {
+    cleanup();
+  }
+});
