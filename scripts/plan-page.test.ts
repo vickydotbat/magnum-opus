@@ -281,9 +281,21 @@ test("with a display, the page opens and holds the graph", () => {
   assert.doesNotMatch(page, /<fast>/);
 });
 
-test("when the page will not open, the plan goes to the chat", () => {
-  const r = run({ DISPLAY: ":0", MO_OPEN: "false" });
+test("when the opener fails under a display, stdout prints page: <path> to an existing HTML file", () => {
+  const r = run({ WAYLAND_DISPLAY: "wayland-0", MO_OPEN: "false" });
+  assert.equal(r.status, 0, r.stderr);
+  const m = /^page: (.*)$/m.exec(r.stdout);
+  assert.ok(m, r.stdout);
+  const page = readFileSync(m[1] ?? "", "utf8");
+  assert.match(page, /<svg[\s\S]*Slice 1: done[\s\S]*Slice 2</);
+  assert.doesNotMatch(r.stdout, /^# Sync notes/m);
+});
+
+test("with --chat under a display, the plan goes to the chat", () => {
+  const r = run({ WAYLAND_DISPLAY: "wayland-0", MO_OPEN: "false" }, "--chat");
+  assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /^# Sync notes/);
+  assert.doesNotMatch(r.stdout, /^page: /m);
 });
 
 test("a branch with no Plan: commit fails with a reason", () => {
