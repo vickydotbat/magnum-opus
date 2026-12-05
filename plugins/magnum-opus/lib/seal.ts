@@ -5,7 +5,7 @@
 //   lib/run-ts lib/seal.ts pivots [--repo <dir>] --base <base> [--head <head>] [--body <body> | --body-file <file> | --what ... --why ... --proof ...]
 //   lib/run-ts lib/seal.ts format-patch [--repo <dir>] --base <base> [--head <head>] --out <dir> --title <title> [--body <body>] [--trailer <line>]... [--closes <ticket>]...
 //   lib/run-ts lib/seal.ts squash [--repo <dir>] --base <base> --branch <branch> --title <title> [--body <body> | --body-file <file>] [--remote-sha <sha>] [--closes <ticket>]...
-//   lib/run-ts lib/seal.ts pr [--repo <dir>] --base <base> --branch <branch> --title <title> [--body <body> | --body-file <file> | --what <what> --why <why> --proof <proof>] [--closes <ticket>]...
+//   lib/run-ts lib/seal.ts pr [--repo <dir>] --base <base> --branch <branch> --title <title> [--body <body> | --body-file <file> | --what <what> --why <why> --proof <proof>] [--closes <ticket>]... [--cmd <pr-cmd>] [--checks-cmd <cmd>]
 //   lib/run-ts lib/seal.ts checks [--repo <dir>] --branch <branch> [--head <ref>] [--retry-delay-ms <ms>]
 import { spawnSync } from "node:child_process";
 import {
@@ -496,7 +496,9 @@ export function formatPrBody(opts: {
     }
   }
   if (!matched) {
-    return `${tpl}\n\n## What changes\n\n${what}\n\n## Why\n\n${why}\n\n## Proof\n\n${proof}\n`;
+    throw new Error(
+      "pull_request_template.md uses custom sections; pass --body or --body-file instead of --what/--why/--proof",
+    );
   }
   return tpl + "\n";
 }
@@ -675,6 +677,8 @@ export function openPrAndWait(opts: {
   title: string;
   body: string;
   closes?: string[];
+  prCmd?: string;
+  checksCmd?: string;
   onCreated?: (url: string) => void;
   retryDelayMs?: number;
 }): { url: string; checks: string } {
@@ -717,34 +721,80 @@ export function openPrAndWait(opts: {
   if (!guard.ok) {
     throw new Error(guard.errors.join("\n"));
   }
-  const ghVerified = verifyTicketsOpen(repo, tickets);
   const baseBranch = opts.base.replace(/^origin\//, "");
-  const create = spawnSync(
-    "gh",
-    [
-      "pr",
-      "create",
-      "--base",
-      baseBranch,
-      "--head",
-      opts.branch,
-      "--title",
-      title,
-      "--body",
-      body,
-    ],
-    { cwd: repo, encoding: "utf8" },
-  );
-  if (create.status !== 0) {
-    throw new Error(
-      `gh pr create failed: ${create.stderr.trim() || create.stdout.trim()}`,
+  const prEnv = {
+    ...process.env,
+    SEAL_PR_BASE: baseBranch,
+    SEAL_PR_BRANCH: opts.branch,
+    SEAL_PR_TITLE: title,
+    SEAL_PR_BODY: body,
+  };
+  let url = "";
+  if (opts.prCmd) {
+    const create = spawnSync("sh", ["-c", opts.prCmd], {
+      cwd: repo,
+      encoding: "utf8",
+      env: prEnv,
+    });
+    if (create.error || create.status !== 0) {
+      throw new Error(
+        `pr --cmd failed: ${
+          create.error?.message || (create.stderr ?? "").trim() ||
+          (create.stdout ?? "").trim()
+        }`,
+      );
+    }
+    url = (create.stdout ?? "").trim();
+    opts.onCreated?.(url);
+  } else {
+    const ghVerified = verifyTicketsOpen(repo, tickets);
+    const create = spawnSync(
+      "gh",
+      [
+        "pr",
+        "create",
+        "--base",
+        baseBranch,
+        "--head",
+        opts.branch,
+        "--title",
+        title,
+        "--body",
+        body,
+      ],
+      { cwd: repo, encoding: "utf8" },
     );
+    if (create.status !== 0) {
+      throw new Error(
+        `gh pr create failed: ${create.stderr.trim() || create.stdout.trim()}`,
+      );
+    }
+    url = create.stdout.trim();
+    if (ghVerified) {
+      commentClosedTickets(repo, tickets, title);
+    }
+    opts.onCreated?.(url);
   }
-  const url = create.stdout.trim();
-  if (ghVerified) {
-    commentClosedTickets(repo, tickets, title);
+
+  if (opts.checksCmd) {
+    const checks = spawnSync("sh", ["-c", opts.checksCmd], {
+      cwd: repo,
+      encoding: "utf8",
+      env: { ...prEnv, SEAL_PR_URL: url },
+    });
+    if (checks.error || checks.status !== 0) {
+      throw new Error(
+        `pr --checks-cmd failed for ${url}: ${
+          checks.error?.message || (checks.stderr ?? "").trim() ||
+          (checks.stdout ?? "").trim()
+        }`,
+      );
+    }
+    return { url, checks: (checks.stdout ?? "").trim() };
   }
-  opts.onCreated?.(url);
+  if (opts.prCmd) {
+    return { url, checks: "" };
+  }
 
   const delayMs = opts.retryDelayMs ?? 3000;
   const branch = assertSafeArg(opts.branch, "branch");
@@ -1245,6 +1295,8 @@ function main(argv: string[]): number {
       title: f.title,
       body,
       closes,
+      prCmd: f.cmd,
+      checksCmd: f["checks-cmd"],
       onCreated: (url) => console.log(url),
     });
     if (res.checks) console.log(res.checks);

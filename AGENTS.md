@@ -49,7 +49,7 @@ Locality: put each rule in the strongest home that can decide it, and point at i
 3. The skill that acts on it, or the reviewer prompt that checks it.
 4. A line in this file, which names what backs it in a sentence of its own, as "`scripts/eval.test.ts` proves it." No Markdown file holds a `Proven by:` line; the person reviewing the pull request checks it.
 
-Portability: write each hook's decision once, as a script that reads state and runs under any coding agent. Each coding agent gets a thin adapter that passes its event to that script. When a git hook can decide the rule, use it, since it works under every coding agent.
+Portability: write each hook's decision once, as a script that reads state and runs under any coding agent. Each coding agent gets a thin adapter that passes its event to that script. When a git hook can decide the rule, use it, since it works under every coding agent. Never hardcode a forge, tracker, or repo layout as the only path: read the repo's agent-doc pointers or accept `--cmd`, and skip tracker steps when none exist. `scripts/seal.test.ts` proves it.
 
 A hook or a test reads state: the branch, the files, the exit code, a line's form. Neither polices the order of the agent's work, and neither guesses at prose: no word lists, no keyword matching. A rule only a reader can judge stays with the person reviewing the pull request, or in this file. Done when no home above the one you chose can decide the rule.
 

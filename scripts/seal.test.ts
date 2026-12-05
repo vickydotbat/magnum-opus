@@ -1467,6 +1467,93 @@ test("assay regressions: squash->pr, atomic comments, PROJ keys, closing syntax,
       rmSync(outside, { force: true });
     }
 
+    // Custom pull_request_template.md fails fast instead of appending generic sections
+    writeFileSync(tpl, "## Summary\n\n## Acceptance\n");
+    assert.throws(
+      () => formatPrBody({ repoDir: dir, what: "w", why: "y", proof: "p" }),
+      /custom sections/,
+    );
+    writeFileSync(tpl, "## What changes\n\n## Why\n\n## Proof\n");
+
+    // Non-GitHub forge: pr --cmd and --checks-cmd work without calling gh
+    const { dir: altDir, cleanup: altCleanup } = makeTempRepo();
+    try {
+      git(altDir, "switch", "-c", "feat-alt");
+      git(
+        altDir,
+        "commit",
+        "--allow-empty",
+        "-m",
+        "Plan: close GAME-1089",
+        "-m",
+        "Ticket: GAME-1089",
+      );
+      git(altDir, "commit", "--allow-empty", "-m", "Slice 1 of 1: done");
+      git(altDir, "push", "-u", "origin", "feat-alt");
+      const fakeBin = join(altDir, "..", "fake-bin");
+      mkdirSync(fakeBin, { recursive: true });
+      const ghStub = join(fakeBin, "gh");
+      writeFileSync(
+        ghStub,
+        "#!/bin/sh\necho 'gh must not be called' >&2\nexit 99\n",
+      );
+      chmodSync(ghStub, 0o755);
+      const outDir = join(altDir, "..", "pr-env");
+      mkdirSync(outDir, { recursive: true });
+      const prCmd = [
+        `printf '%s' "$SEAL_PR_BASE" > ${join(outDir, "base")}`,
+        `printf '%s' "$SEAL_PR_BRANCH" > ${join(outDir, "branch")}`,
+        `printf '%s' "$SEAL_PR_TITLE" > ${join(outDir, "title")}`,
+        `printf '%s' "$SEAL_PR_BODY" > ${join(outDir, "body")}`,
+        `echo 'https://forge.example/pulls/99'`,
+      ].join(" && ");
+      const checksCmd =
+        `test "$SEAL_PR_URL" = "https://forge.example/pulls/99" && echo "checks ok"`;
+      const r = spawnSync(
+        runTs,
+        [
+          sealScript,
+          "pr",
+          "--repo",
+          altDir,
+          "--base",
+          "origin/main",
+          "--branch",
+          "feat-alt",
+          "--title",
+          "Fix GAME-1089",
+          "--body",
+          "## Summary\n\nFixed it.",
+          "--cmd",
+          prCmd,
+          "--checks-cmd",
+          checksCmd,
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+          },
+        },
+      );
+      assert.equal(r.status, 0, `pr --cmd should exit 0: ${r.stderr}`);
+      assert.match(r.stdout, /https:\/\/forge\.example\/pulls\/99/);
+      assert.match(r.stdout, /checks ok/);
+      assert.equal(readFileSync(join(outDir, "base"), "utf8"), "main");
+      assert.equal(readFileSync(join(outDir, "branch"), "utf8"), "feat-alt");
+      assert.equal(
+        readFileSync(join(outDir, "title"), "utf8"),
+        "Fix GAME-1089",
+      );
+      assert.match(
+        readFileSync(join(outDir, "body"), "utf8"),
+        /Closes GAME-1089/,
+      );
+    } finally {
+      altCleanup();
+    }
+
     // Pivot Follow-up prose mentioning #42 does not drop Plan Ticket: #42; PROJ-123 & squash->pr work; atomic comments
     git(dir, "switch", "-c", "feat");
     git(
