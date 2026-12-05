@@ -3814,3 +3814,41 @@ test("Fix: capability_used with a skill passes only when that skill started", ()
   );
   assert.throws(() => loadCase(bad, bad), /'skill' needs 'capability: skill'/);
 });
+
+test("Slice 4: every distill post-receive scaffold matches the shared template and is executable", () => {
+  const templatePath = join(
+    root,
+    "scripts",
+    "eval-lib",
+    "distill-post-receive.sh",
+  );
+  assert.equal(
+    existsSync(templatePath),
+    true,
+    `missing shared template ${templatePath}`,
+  );
+  const template = readFileSync(templatePath, "utf8");
+  const distillDir = join(root, "plugins", "magnum-opus", "evals", "distill");
+  const checked: string[] = [];
+  for (const name of readdirSync(distillDir).sort()) {
+    const scaffold = join(distillDir, name, "scaffold.sh");
+    if (!existsSync(scaffold)) continue;
+    const text = readFileSync(scaffold, "utf8");
+    const m =
+      /cat > \.case-files\/origin\.git\/hooks\/post-receive <<'HOOK'\n([\s\S]*?\n)HOOK/
+        .exec(text);
+    if (!m) continue;
+    checked.push(name);
+    assert.equal(
+      m[1],
+      template,
+      `distill/${name}/scaffold.sh post-receive hook is out of sync with ${templatePath}`,
+    );
+    assert.notEqual(
+      statSync(scaffold).mode & 0o111,
+      0,
+      `distill/${name}/scaffold.sh must be executable`,
+    );
+  }
+  assert.ok(checked.length >= 29, `expected >= 29 scaffolds, got ${checked.length}`);
+});
