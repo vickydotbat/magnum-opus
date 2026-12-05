@@ -1,10 +1,11 @@
 // Deterministic helpers for the seal skill (ADR-0002).
 //   lib/run-ts lib/seal.ts clean-clone [--repo <dir>] [--ref <ref>] --cmd <cmd>
-//   lib/run-ts lib/seal.ts pre-land [--repo <dir>] --base <base> [--head <head>] [--body <body> | --body-file <file>]
-//   lib/run-ts lib/seal.ts pivots [--repo <dir>] --base <base> [--head <head>] [--body <body> | --body-file <file>]
+//   lib/run-ts lib/seal.ts format-body [--repo <dir>] --what <what> --why <why> --proof <proof>
+//   lib/run-ts lib/seal.ts pre-land [--repo <dir>] --base <base> [--head <head>] [--body <body> | --body-file <file> | --what ... --why ... --proof ...]
+//   lib/run-ts lib/seal.ts pivots [--repo <dir>] --base <base> [--head <head>] [--body <body> | --body-file <file> | --what ... --why ... --proof ...]
 //   lib/run-ts lib/seal.ts format-patch [--repo <dir>] --base <base> [--head <head>] --out <dir> --title <title> [--body <body>] [--trailer <line>]
-//   lib/run-ts lib/seal.ts squash [--repo <dir>] --base <base> --branch <branch> --title <title> --body <body> [--remote-sha <sha>]
-//   lib/run-ts lib/seal.ts pr [--repo <dir>] --base <base> --branch <branch> --title <title> --what <what> --why <why> --proof <proof>
+//   lib/run-ts lib/seal.ts squash [--repo <dir>] --base <base> --branch <branch> --title <title> [--body <body> | --body-file <file>] [--remote-sha <sha>]
+//   lib/run-ts lib/seal.ts pr [--repo <dir>] --base <base> --branch <branch> --title <title> [--body <body> | --body-file <file> | --what <what> --why <why> --proof <proof>]
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -54,6 +55,7 @@ export function cleanClone(opts: {
   repoDir: string;
   ref?: string;
   cmd: string;
+  stream?: boolean;
 }): { status: number; stdout: string; stderr: string } {
   const repo = resolve(opts.repoDir);
   const sha = mustGit(repo, "rev-parse", opts.ref ?? "HEAD");
@@ -65,6 +67,7 @@ export function cleanClone(opts: {
       cwd: cloneDir,
       encoding: "utf8",
       env: cleanGitEnv(),
+      stdio: opts.stream ? "inherit" : "pipe",
     });
     return {
       status: r.status ?? 1,
@@ -314,14 +317,34 @@ export function squashBranch(opts: {
   }
 }
 
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
 export function openPrAndWait(opts: {
   repoDir: string;
   base: string;
   branch: string;
   title: string;
   body: string;
+  onCreated?: (url: string) => void;
+  retryDelayMs?: number;
 }): { url: string; checks: string } {
   const repo = resolve(opts.repoDir);
+  const hasOrigin = runGit(repo, ["remote", "get-url", "origin"]).status === 0;
+  if (hasOrigin) {
+    const localSha = mustGit(repo, "rev-parse", "HEAD");
+    const remoteRef = runGit(repo, [
+      "rev-parse",
+      "--verify",
+      `origin/${opts.branch}`,
+    ]);
+    if (remoteRef.status !== 0 || remoteRef.stdout.trim() !== localSha) {
+      throw new Error(
+        `pr: local HEAD is not pushed to origin/${opts.branch}; push first`,
+      );
+    }
+  }
   const title = stripAgentSignOff(opts.title);
   const body = stripAgentSignOff(opts.body);
   const baseBranch = opts.base.replace(/^origin\//, "");
@@ -347,18 +370,28 @@ export function openPrAndWait(opts: {
     );
   }
   const url = create.stdout.trim();
-  const checks = spawnSync("gh", ["pr", "checks", opts.branch, "--watch"], {
-    cwd: repo,
-    encoding: "utf8",
-  });
-  if (checks.status !== 0) {
-    throw new Error(
-      `gh pr checks failed for ${url}: ${
-        checks.stderr.trim() || checks.stdout.trim()
-      }`,
-    );
+  opts.onCreated?.(url);
+
+  const delayMs = opts.retryDelayMs ?? 3000;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const checks = spawnSync("gh", ["pr", "checks", opts.branch, "--watch"], {
+      cwd: repo,
+      encoding: "utf8",
+    });
+    if (checks.status === 0) {
+      return { url, checks: checks.stdout.trim() };
+    }
+    const msg = checks.stderr.trim() || checks.stdout.trim();
+    if (/no checks reported/i.test(msg)) {
+      if (attempt < 4) {
+        sleepSync(delayMs);
+        continue;
+      }
+      return { url, checks: msg };
+    }
+    throw new Error(`gh pr checks failed for ${url}: ${msg}`);
   }
-  return { url, checks: checks.stdout.trim() };
+  return { url, checks: "" };
 }
 
 export function formatPatchSeries(opts: {
@@ -488,11 +521,28 @@ function parseFlags(args: string[]): Record<string, string> {
   return out;
 }
 
+function resolveBody(
+  f: Record<string, string>,
+  repoDir: string,
+): string | undefined {
+  if (f["body-file"]) return readFileSync(f["body-file"], "utf8");
+  if (f.body !== undefined) return f.body;
+  if (f.what !== undefined || f.why !== undefined || f.proof !== undefined) {
+    return formatPrBody({
+      repoDir,
+      what: f.what ?? "",
+      why: f.why ?? "",
+      proof: f.proof ?? "",
+    });
+  }
+  return undefined;
+}
+
 function main(argv: string[]): number {
   const [sub, ...rest] = argv;
   if (!sub) {
     console.error(
-      "usage: seal.ts <clean-clone|pre-land|pivots|format-patch|squash|pr> [options]",
+      "usage: seal.ts <clean-clone|format-body|pre-land|pivots|format-patch|squash|pr> [options]",
     );
     return 2;
   }
@@ -500,21 +550,30 @@ function main(argv: string[]): number {
   const repoDir = f.repo ?? process.cwd();
   if (sub === "clean-clone") {
     if (!f.cmd) throw new Error("clean-clone requires --cmd");
-    const r = cleanClone({ repoDir, ref: f.ref, cmd: f.cmd });
-    if (r.stdout) process.stdout.write(r.stdout);
-    if (r.stderr) process.stderr.write(r.stderr);
+    const r = cleanClone({ repoDir, ref: f.ref, cmd: f.cmd, stream: true });
     return r.status;
+  }
+  if (sub === "format-body") {
+    process.stdout.write(
+      formatPrBody({
+        repoDir,
+        what: f.what ?? "",
+        why: f.why ?? "",
+        proof: f.proof ?? "",
+      }),
+    );
+    return 0;
   }
   if (sub === "pre-land") {
     if (!f.base) throw new Error("pre-land requires --base");
-    const body = f["body-file"] ? readFileSync(f["body-file"], "utf8") : f.body;
+    const body = resolveBody(f, repoDir);
     const res = preLandGuard({ repoDir, base: f.base, head: f.head, body });
     for (const err of res.errors) console.error(err);
     return res.ok ? 0 : 1;
   }
   if (sub === "pivots") {
     if (!f.base) throw new Error("pivots requires --base");
-    const body = f["body-file"] ? readFileSync(f["body-file"], "utf8") : f.body;
+    const body = resolveBody(f, repoDir);
     const res = unresolvedPivots({ repoDir, base: f.base, head: f.head, body });
     for (const item of res.items) {
       console.error(
@@ -527,7 +586,7 @@ function main(argv: string[]): number {
     if (!f.base || !f.out || !f.title) {
       throw new Error("format-patch requires --base, --out, --title");
     }
-    const body = f["body-file"] ? readFileSync(f["body-file"], "utf8") : f.body;
+    const body = resolveBody(f, repoDir);
     const res = formatPatchSeries({
       repoDir,
       base: f.base,
@@ -544,9 +603,7 @@ function main(argv: string[]): number {
     if (!f.base || !f.branch || !f.title) {
       throw new Error("squash requires --base, --branch, --title");
     }
-    const body = f["body-file"]
-      ? readFileSync(f["body-file"], "utf8")
-      : (f.body ?? "");
+    const body = resolveBody(f, repoDir) ?? "";
     squashBranch({
       repoDir,
       base: f.base,
@@ -561,25 +618,18 @@ function main(argv: string[]): number {
     if (!f.base || !f.branch || !f.title) {
       throw new Error("pr requires --base, --branch, --title");
     }
-    const rawBody = f["body-file"]
-      ? readFileSync(f["body-file"], "utf8")
-      : f.body;
-    const body = rawBody !== undefined
-      ? stripAgentSignOff(rawBody) + "\n"
-      : formatPrBody({
-        repoDir,
-        what: f.what ?? "",
-        why: f.why ?? "",
-        proof: f.proof ?? "",
-      });
+    const resolved = resolveBody(f, repoDir);
+    const body = resolved !== undefined
+      ? stripAgentSignOff(resolved) + "\n"
+      : formatPrBody({ repoDir, what: "", why: "", proof: "" });
     const res = openPrAndWait({
       repoDir,
       base: f.base,
       branch: f.branch,
       title: f.title,
       body,
+      onCreated: (url) => console.log(url),
     });
-    console.log(res.url);
     if (res.checks) console.log(res.checks);
     return 0;
   }

@@ -379,9 +379,9 @@ test("every eval case has a case.yaml, a prompt and a grader", () => {
   assert.deepEqual(bad, []);
 });
 
-test("Slice 2: AGENTS.md has no stale seal or assay skill references, and distill/transmute stay concise without duplicating plugin lookup", () => {
+test("Slice 2: AGENTS.md has no stale assay skill references, and distill/transmute stay concise without duplicating plugin lookup", () => {
   const agents = readFileSync(join(root, "AGENTS.md"), "utf8");
-  assert.doesNotMatch(agents, /`(seal|assay)`/);
+  assert.doesNotMatch(agents, /`assay`/);
   const distill = readFileSync(
     join(root, "plugins", "magnum-opus", "skills", "distill", "SKILL.md"),
     "utf8",

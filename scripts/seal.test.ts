@@ -182,6 +182,7 @@ test("pr-handoff opens PR from template, waits on CI, and never merges or adds S
 
     const binDir = join(dir, ".bin");
     const ghLog = join(dir, ".gh.log");
+    const checksCount = join(dir, ".checks-count");
     mkdirSync(binDir, { recursive: true });
     writeFileSync(
       join(binDir, "gh"),
@@ -189,12 +190,52 @@ test("pr-handoff opens PR from template, waits on CI, and never merges or adds S
 echo "GH $*" >> "${ghLog}"
 case "$1 $2" in
   "pr create") echo "https://example.invalid/org/repo/pull/42" ;;
-  "pr checks") echo "ci/check pass" ;;
+  "pr checks")
+    if [ ! -f "${checksCount}" ]; then
+      touch "${checksCount}"
+      echo "no checks reported on the 'feat' branch" >&2
+      exit 1
+    fi
+    echo "ci/check pass"
+    ;;
 esac
 `,
     );
     chmodSync(join(binDir, "gh"), 0o755);
 
+    // Unpushed local commit must fail fast before gh pr create
+    writeFileSync(join(dir, "b.txt"), "b\n");
+    git(dir, "add", "b.txt");
+    git(dir, "commit", "-m", "Fix: unpushed commit");
+    const unpushed = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "pr",
+        "--repo",
+        dir,
+        "--base",
+        "origin/main",
+        "--branch",
+        "feat",
+        "--title",
+        "Add a",
+        "--what",
+        "Adds a.txt.",
+        "--why",
+        "Serves Goal 1.",
+        "--proof",
+        "./check.sh passed on HEAD.",
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
+      },
+    );
+    assert.notEqual(unpushed.status, 0, "pr must fail when HEAD is unpushed");
+    assert.match(unpushed.stderr, /not pushed/);
+
+    git(dir, "push", "origin", "feat");
     const r = spawnSync(
       runTs,
       [
