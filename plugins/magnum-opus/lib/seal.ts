@@ -2,10 +2,19 @@
 //   lib/run-ts lib/seal.ts clean-clone [--repo <dir>] [--ref <ref>] --cmd <cmd>
 //   lib/run-ts lib/seal.ts pre-land [--repo <dir>] --base <base> [--head <head>] [--body <body> | --body-file <file>]
 //   lib/run-ts lib/seal.ts pivots [--repo <dir>] --base <base> [--head <head>] [--body <body> | --body-file <file>]
+//   lib/run-ts lib/seal.ts format-patch [--repo <dir>] --base <base> [--head <head>] --out <dir> --title <title> [--body <body>] [--trailer <line>]
 //   lib/run-ts lib/seal.ts squash [--repo <dir>] --base <base> --branch <branch> --title <title> --body <body> [--remote-sha <sha>]
 //   lib/run-ts lib/seal.ts pr [--repo <dir>] --base <base> --branch <branch> --title <title> --what <what> --why <why> --proof <proof>
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import process from "node:process";
@@ -339,6 +348,119 @@ export function openPrAndWait(opts: {
   return { url, checks: checks.stdout.trim() };
 }
 
+export function formatPatchSeries(opts: {
+  repoDir: string;
+  base: string;
+  head?: string;
+  outDir: string;
+  title: string;
+  body?: string;
+  trailers?: string[];
+}): { outDir: string; patches: string[] } {
+  const repo = resolve(opts.repoDir);
+  const outDir = resolve(opts.outDir);
+  const baseSha = mustGit(repo, "rev-parse", opts.base);
+  const headSha = mustGit(repo, "rev-parse", opts.head ?? "HEAD");
+  const raw = mustGit(
+    repo,
+    "log",
+    "--reverse",
+    "--format=%H%x1f%s%x1f%b%x1e",
+    `${baseSha}..${headSha}`,
+  );
+  const commits = raw
+    .split("\x1e")
+    .map((c) => c.replace(/^\n/, ""))
+    .filter((c) => c.trim() !== "")
+    .map((c) => {
+      const [sha = "", subject = "", body = ""] = c.split("\x1f");
+      return {
+        sha: sha.trim(),
+        subject: subject.trim(),
+        body: body.trimEnd(),
+      };
+    });
+
+  const authorName = runGit(repo, ["config", "user.name"]).stdout.trim() ||
+    "seal";
+  const authorEmail = runGit(repo, ["config", "user.email"]).stdout.trim() ||
+    "seal@example.invalid";
+  const cloneDir = mkdtempSync(join(tmpdir(), "seal-patch-"));
+  try {
+    mustGit(repo, "clone", "--quiet", repo, cloneDir);
+    mustGit(cloneDir, "config", "user.name", authorName);
+    mustGit(cloneDir, "config", "user.email", authorEmail);
+    mustGit(cloneDir, "config", "commit.gpgsign", "false");
+    mustGit(cloneDir, "checkout", "--quiet", "--detach", baseSha);
+
+    let hasStagedRed = false;
+    for (const c of commits) {
+      const changed = mustGit(
+        repo,
+        "diff-tree",
+        "--no-commit-id",
+        "--name-only",
+        "-r",
+        c.sha,
+      );
+      if (
+        changed === "" &&
+        (/^(Plan|Pivot): /.test(c.subject) || c.subject !== "")
+      ) {
+        continue;
+      }
+      mustGit(cloneDir, "cherry-pick", "--no-commit", c.sha);
+      if (/^Red \d+ of \d+:/.test(c.subject)) {
+        hasStagedRed = true;
+        continue;
+      }
+      hasStagedRed = false;
+      const cleanBody = stripAgentSignOff(c.body);
+      const trailerBlock = (opts.trailers ?? []).filter(Boolean).join("\n");
+      const fullBody = [cleanBody, trailerBlock].filter(Boolean).join("\n\n");
+      const commitArgs = ["commit", "-m", stripAgentSignOff(c.subject)];
+      if (fullBody) commitArgs.push("-m", fullBody);
+      mustGit(cloneDir, ...commitArgs);
+    }
+    if (hasStagedRed) {
+      throw new Error("format-patch: Red commit has no following Slice commit");
+    }
+
+    mkdirSync(outDir, { recursive: true });
+    mustGit(
+      cloneDir,
+      "format-patch",
+      "--quiet",
+      "--cover-letter",
+      "-o",
+      outDir,
+      `${baseSha}..HEAD`,
+    );
+
+    const coverPath = join(outDir, "0000-cover-letter.patch");
+    if (existsSync(coverPath)) {
+      let cover = readFileSync(coverPath, "utf8");
+      cover = cover.replace(
+        "*** SUBJECT HERE ***",
+        stripAgentSignOff(opts.title),
+      );
+      const cleanCoverBody = stripAgentSignOff(opts.body ?? "");
+      const trailerBlock = (opts.trailers ?? []).filter(Boolean).join("\n");
+      const blurb = [cleanCoverBody, trailerBlock].filter(Boolean).join("\n\n");
+      cover = cover.replace("*** BLURB HERE ***", blurb);
+      writeFileSync(coverPath, cover);
+    }
+
+    const patches = readdirSync(outDir)
+      .filter((f) => f.endsWith(".patch"))
+      .sort()
+      .map((f) => join(outDir, f));
+    return { outDir, patches };
+  } finally {
+    rmSync(cloneDir, { recursive: true, force: true });
+  }
+}
+
 function parseFlags(args: string[]): Record<string, string> {
   const out: Record<string, string> = {};
   for (let i = 0; i < args.length; i++) {
@@ -357,7 +479,7 @@ function main(argv: string[]): number {
   const [sub, ...rest] = argv;
   if (!sub) {
     console.error(
-      "usage: seal.ts <clean-clone|pre-land|pivots|squash|pr> [options]",
+      "usage: seal.ts <clean-clone|pre-land|pivots|format-patch|squash|pr> [options]",
     );
     return 2;
   }
@@ -387,6 +509,23 @@ function main(argv: string[]): number {
       );
     }
     return res.ok ? 0 : 1;
+  }
+  if (sub === "format-patch") {
+    if (!f.base || !f.out || !f.title) {
+      throw new Error("format-patch requires --base, --out, --title");
+    }
+    const body = f["body-file"] ? readFileSync(f["body-file"], "utf8") : f.body;
+    const res = formatPatchSeries({
+      repoDir,
+      base: f.base,
+      head: f.head,
+      outDir: f.out,
+      title: f.title,
+      body,
+      trailers: f.trailer ? [f.trailer] : [],
+    });
+    for (const p of res.patches) console.log(p);
+    return 0;
   }
   if (sub === "squash") {
     if (!f.base || !f.branch || !f.title) {
