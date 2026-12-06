@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -371,4 +372,35 @@ test("handles trailing backslash, chained heredocs, --no-edit with -m, ANSI-C es
       claude(plan, `pushd ${other} && git commit -m "normal msg" && popd`),
     ),
   );
+});
+
+test("denies bad title on plan branch in a repo with local core.hooksPath set and leaves .git/hooks untouched", () => {
+  const { plan } = planRepo();
+  ok(plan, "config", "core.hooksPath", "elsewhere");
+
+  const cDeny = assertClaudeDenied(
+    hook("commit-title-pretool.ts", claude(plan, 'git commit -m "bad title"')),
+    "bad title",
+  );
+  const aDeny = assertAgyDenied(
+    hook(
+      "antigravity.ts",
+      agy(plan, 'git commit -m "bad title"'),
+      "PreToolUse",
+    ),
+    "bad title",
+  );
+  assert.equal(cDeny, aDeny);
+  for (
+    const form of [
+      "Plan: ",
+      "Slice <n> of <total>: ",
+      "Red <n> of <total>: ",
+      "Pivot: ",
+      "Fix: ",
+    ]
+  ) {
+    assert.ok(cDeny.includes(form), `missing ${form}`);
+  }
+  assert.equal(existsSync(join(plan, ".git", "hooks", "commit-msg")), false);
 });
