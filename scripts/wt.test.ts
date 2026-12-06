@@ -1244,13 +1244,15 @@ test("E13: wt remove on clean, unlocked linked worktree passes from any session 
   }
 });
 
-test("E14: wt remove refuses -f/-fD, locked, dirty, ignored, assume-unchanged, or skip-worktree targets even with no session ID", () => {
+test("E14: wt remove refuses -f/-fD, locked, dirty, assume-unchanged, or skip-worktree targets, and allows gitignored-only targets", () => {
   const { top } = makeRepo();
   const clean = join(top, ".worktrees", "clean");
   const locked = join(top, ".worktrees", "locked");
   const modified = join(top, ".worktrees", "modified");
   const untracked = join(top, ".worktrees", "untracked");
   const ignored = join(top, ".worktrees", "ignored");
+  const ignoredNested = join(top, ".worktrees", "ignored-nested");
+  const trackedIgnored = join(top, ".worktrees", "tracked-ignored");
   const assume = join(top, ".worktrees", "assume");
   const skip = join(top, ".worktrees", "skip");
 
@@ -1261,6 +1263,8 @@ test("E14: wt remove refuses -f/-fD, locked, dirty, ignored, assume-unchanged, o
       ["modified", modified],
       ["untracked", untracked],
       ["ignored", ignored],
+      ["ignored-nested", ignoredNested],
+      ["tracked-ignored", trackedIgnored],
       ["assume", assume],
       ["skip", skip],
     ] as const
@@ -1274,6 +1278,16 @@ test("E14: wt remove refuses -f/-fD, locked, dirty, ignored, assume-unchanged, o
   ok(ignored, "add", ".gitignore");
   ok(ignored, "commit", "-q", "-m", "ignore rule");
   writeFileSync(join(ignored, "debug.log"), "secret\n");
+  writeFileSync(join(ignoredNested, ".gitignore"), "vendor/\n");
+  ok(ignoredNested, "add", ".gitignore");
+  ok(ignoredNested, "commit", "-q", "-m", "ignore vendor");
+  mkdirSync(join(ignoredNested, "vendor"), { recursive: true });
+  ok(join(ignoredNested, "vendor"), "init", "-q");
+  writeFileSync(join(trackedIgnored, ".gitignore"), "*.log\n");
+  ok(trackedIgnored, "add", ".gitignore");
+  ok(trackedIgnored, "commit", "-q", "-m", "ignore rule");
+  writeFileSync(join(trackedIgnored, "debug.log"), "secret\n");
+  writeFileSync(join(trackedIgnored, "README.md"), "edited\n");
   writeFileSync(join(assume, "README.md"), "assume-dirty\n");
   ok(assume, "update-index", "--assume-unchanged", "README.md");
   writeFileSync(join(skip, "README.md"), "skip-dirty\n");
@@ -1288,7 +1302,7 @@ test("E14: wt remove refuses -f/-fD, locked, dirty, ignored, assume-unchanged, o
       "wt remove locked",
       "wt remove modified",
       "wt remove untracked",
-      "wt remove ignored",
+      "wt remove tracked-ignored",
       "wt remove assume",
       "wt remove skip",
     ]
@@ -1298,13 +1312,38 @@ test("E14: wt remove refuses -f/-fD, locked, dirty, ignored, assume-unchanged, o
     refused(decide(cmd, top, { who: session() }), "worktree remove");
   }
 
+  for (const cmd of ["wt remove ignored", "wt remove ignored-nested"]) {
+    passes(decide(cmd, top));
+    passes(decide(cmd, top, { who: session() }));
+  }
+
   // Also verify via both Claude Code and Antigravity hooks with NO session ID
-  const hookCmd = "wt remove ignored";
+  const passCmd = "wt remove ignored";
+  const claudePass = runHook("main-checkout.ts", {
+    cwd: top,
+    hook_event_name: "PreToolUse",
+    tool_name: "Bash",
+    tool_input: { command: passCmd },
+  });
+  assert.deepEqual(claudePass, {}, JSON.stringify(claudePass));
+
+  const agyPass = runHook(
+    "antigravity.ts",
+    {
+      cwd: top,
+      hookEventName: "PreToolUse",
+      toolCall: { name: "run_command", args: { CommandLine: passCmd } },
+    },
+    "PreToolUse",
+  );
+  assert.notEqual(agyPass?.decision, "deny", JSON.stringify(agyPass));
+
+  const denyCmd = "wt remove tracked-ignored";
   const claudeOut = runHook("main-checkout.ts", {
     cwd: top,
     hook_event_name: "PreToolUse",
     tool_name: "Bash",
-    tool_input: { command: hookCmd },
+    tool_input: { command: denyCmd },
   });
   const ch = claudeOut?.hookSpecificOutput as
     | Record<string, unknown>
@@ -1319,7 +1358,7 @@ test("E14: wt remove refuses -f/-fD, locked, dirty, ignored, assume-unchanged, o
     {
       cwd: top,
       hookEventName: "PreToolUse",
-      toolCall: { name: "run_command", args: { CommandLine: hookCmd } },
+      toolCall: { name: "run_command", args: { CommandLine: denyCmd } },
     },
     "PreToolUse",
   );
