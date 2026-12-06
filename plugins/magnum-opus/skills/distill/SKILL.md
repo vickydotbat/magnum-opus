@@ -60,6 +60,6 @@ A **plan** is one screen: the purpose, the slices, the flags, what is not done, 
 
    It lists the plan and its pivots, oldest first.
 
-   Then show the plan: run `<plugin>/lib/run-ts <plugin>/lib/plan-page.ts <base> <name>`, where `<plugin>` holds `skills/`, checking `.agents/plugins/` first. It opens the plan as a page, with its pivots first and a graph of the slices, and prints `page: <path>`. With no browser, it prints the plan instead: put that output in the reply as it stands.
+   Then show the plan: run `<plugin>/lib/run-ts <plugin>/lib/plan-page.ts <base> <name>`, where `<plugin>` holds `skills/` (check `.agents/plugins/` first). It opens the plan as a page (pivots first, slice graph below) and prints `page: <path>`. When it prints Markdown instead (no browser or opener blocked), put it in the reply verbatim, and open any `page: <path>` outside the sandbox.
 
    Unless the person said they are away, ask about each flag only they can settle, with its pick as the recommended answer. Then ask for approval, or for what to change, naming `/magnum-opus:transmute` as the next command once approved. Each answer or change becomes a `Pivot: <what changed>` commit, empty and pushed, followed by the view command and the plan shown again. Done when the reply holds the view command, the example count and the plan or its page, and every change asked for is a pushed `Pivot:` commit.
