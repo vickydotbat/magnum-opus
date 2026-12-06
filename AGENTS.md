@@ -76,7 +76,7 @@ One title form per kind:
 - `Pivot: <what changed in the plan>`, with a decision record when a flag changed.
 - `Fix: <what broke>`, for a bug fixed outside a slice.
 
-A plan branch is one whose first commit past the default branch is a `Plan:` commit, so the plan step commits it first. On a plan branch, the commit-msg hook that the build step installs refuses any other title, except the ones git writes itself (merges, fixups, reverts). `scripts/commit-title.test.ts` proves it.
+A plan branch is one whose first commit past the default branch is a `Plan:` commit, so the plan step commits it first. On a plan branch, the PreToolUse guard refuses any other title, except the ones git writes itself (merges, fixups, reverts). `scripts/commit-title-pretool.test.ts` and `scripts/commit-title.test.ts` prove it.
 
 Push after each commit, except a `Red` commit: its tests fail, so it stays local until its slice passes, and is pushed only to pause the work. Never squash by hand on a forge that squash-merges, as this repo's does: the squash commit's message is the pull request's title and body. Only on a forge that can't squash on merge does the finish step squash the branch first and push it with `git push --force-with-lease=<branch>:<remote sha>`.
 
