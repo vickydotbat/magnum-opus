@@ -176,7 +176,6 @@ function sweepUntil(cwd: string, fetch: boolean): Swept {
       "status",
       "--porcelain",
       "--untracked-files=all",
-      "--ignored",
     ]);
     if (!status.ok || status.out !== "") continue;
     // status hides a file marked assume-unchanged (a lowercase tag) or

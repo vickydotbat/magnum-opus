@@ -1325,7 +1325,7 @@ test("E14: wt remove refuses -f/-fD, locked, dirty, assume-unchanged, or skip-wo
     tool_name: "Bash",
     tool_input: { command: passCmd },
   });
-  assert.deepEqual(claudePass, {}, JSON.stringify(claudePass));
+  assert.equal(claudePass, null, JSON.stringify(claudePass));
 
   const agyPass = runHook(
     "antigravity.ts",
