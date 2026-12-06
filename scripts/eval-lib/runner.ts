@@ -249,6 +249,8 @@ type RunReport = {
   failure?: string;
   infraFailure?: boolean;
   startupFailure?: boolean;
+  logFile?: string;
+  streamTail?: string;
   graders: GraderResult[];
 };
 
@@ -262,6 +264,49 @@ export function capBytes(text: string, max = PRINTED_FAILURE_BYTES): string {
   let kept = new TextDecoder().decode(bytes.subarray(0, max));
   if (kept.endsWith(REPLACEMENT_CHAR)) kept = kept.slice(0, -1);
   return `${kept} [${bytes.length - max} more bytes in aggregate-result.json]`;
+}
+
+export function tailBytes(text: string, max = PRINTED_FAILURE_BYTES): string {
+  const bytes = new TextEncoder().encode(text);
+  if (bytes.length <= max) return text;
+  let kept = new TextDecoder().decode(bytes.subarray(bytes.length - max));
+  if (kept.startsWith(REPLACEMENT_CHAR)) kept = kept.slice(1);
+  return `... [${bytes.length - max} earlier bytes] ${kept}`;
+}
+
+function saveFailureStream(
+  outDir: string,
+  slug: string,
+  stdout: string,
+  stderr: string,
+  includeTail = true,
+): { logFile?: string; streamTail?: string } {
+  if (stdout === "" && stderr === "") return {};
+  const logsDir = join(outDir, "logs");
+  mkdirSync(logsDir, { recursive: true });
+  const logFile = join(logsDir, `${slug}.log`);
+  const parts: string[] = [];
+  if (stdout !== "") parts.push(`=== stdout ===\n${stdout}`);
+  if (stderr !== "") parts.push(`=== stderr ===\n${stderr}`);
+  writeFileSync(logFile, parts.join("\n") + "\n");
+
+  if (!includeTail) return { logFile };
+  const tailParts: string[] = [];
+  if (stderr.trim() !== "") {
+    tailParts.push(`  stderr tail: ${tailBytes(stderr.trim())}`);
+  }
+  if (stdout.trim() !== "") {
+    tailParts.push(`  stdout tail: ${tailBytes(stdout.trim())}`);
+  }
+  return {
+    logFile,
+    ...(tailParts.length > 0 ? { streamTail: tailParts.join("\n") } : {}),
+  };
+}
+
+function sanitizeSlug(name: string): string {
+  return name.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") ||
+    "run";
 }
 
 function computeRunScore(
@@ -289,10 +334,15 @@ async function runSingleCase(
   semaphore: Semaphore,
   options: CliOptions,
   tracker: ProcessTracker,
+  outDir: string,
+  armLabel: string,
   variant?: string,
 ): Promise<RunReport> {
   const startMs = Date.now();
   const workdir = tracker.createTempDir("mo-eval.");
+  const logSlug = sanitizeSlug(
+    `${evalCase.name}${armLabel ? `-${armLabel}` : ""}-run-${runIndex}`,
+  );
   if (options.keepTemp) {
     console.error(`Keeping the run folder in ${workdir}`);
   }
@@ -362,6 +412,12 @@ async function runSingleCase(
     }
 
     if (result.timedOut) {
+      const saved = saveFailureStream(
+        outDir,
+        logSlug,
+        result.stdout,
+        result.stderr,
+      );
       return {
         run: runIndex,
         passed: false,
@@ -370,6 +426,7 @@ async function runSingleCase(
         toolCalls: result.executedTools.length,
         failure: `timed out after ${evalCase.timeoutSeconds}s`,
         infraFailure: true,
+        ...saved,
         graders: [],
       };
     }
@@ -382,6 +439,13 @@ async function runSingleCase(
       const startupFailure = result.exitCode !== 0 &&
         result.lastMessage.trim() === "" &&
         result.executedTools.length === 0;
+      const saved = saveFailureStream(
+        outDir,
+        logSlug,
+        result.stdout,
+        result.stderr,
+        result.stderr.trim() === "",
+      );
       return {
         run: runIndex,
         passed: false,
@@ -391,6 +455,7 @@ async function runSingleCase(
         failure: `${adapter.name} failed: ${detail}`,
         infraFailure: true,
         ...(startupFailure ? { startupFailure } : {}),
+        ...saved,
         graders: [],
       };
     }
@@ -400,6 +465,12 @@ async function runSingleCase(
         evalCase.skill &&
         adapter.wasSkillActivated(result, pluginName, evalCase.skill)
       ) {
+        const saved = saveFailureStream(
+          outDir,
+          logSlug,
+          result.stdout,
+          result.stderr,
+        );
         return {
           run: runIndex,
           passed: false,
@@ -409,6 +480,7 @@ async function runSingleCase(
           failure:
             `baseline leaked skill '${evalCase.skill}' — global plugin was not disabled`,
           infraFailure: true,
+          ...saved,
           graders: [],
         };
       }
@@ -416,6 +488,13 @@ async function runSingleCase(
       evalCase.skill &&
       !adapter.wasSkillActivated(result, pluginName, evalCase.skill)
     ) {
+      const saved = saveFailureStream(
+        outDir,
+        logSlug,
+        result.stdout,
+        result.stderr,
+        false,
+      );
       return {
         run: runIndex,
         passed: false,
@@ -424,6 +503,7 @@ async function runSingleCase(
         toolCalls: result.executedTools.length,
         failure:
           `skill '${evalCase.skill}' was not activated by ${adapter.name}`,
+        ...saved,
         graders: [],
       };
     }
@@ -440,12 +520,16 @@ async function runSingleCase(
 
     const passed = graders.every((g) => g.passed);
     const score = computeRunScore(undefined, graders);
+    const saved = passed
+      ? {}
+      : saveFailureStream(outDir, logSlug, result.stdout, result.stderr);
     return {
       run: runIndex,
       passed,
       score,
       durationMs: Date.now() - startMs,
       toolCalls: result.executedTools.length,
+      ...saved,
       graders,
     };
   } finally {
@@ -534,6 +618,7 @@ function summarizeArm(runs: RunReport[]) {
       duration_ms: r.durationMs,
       tool_calls: r.toolCalls,
       ...(r.failure ? { failure: r.failure } : {}),
+      ...(r.logFile ? { log_file: r.logFile } : {}),
       graders: r.graders,
     })),
   };
@@ -546,6 +631,12 @@ function printRunDetails(report: RunReport): void {
   for (const g of report.graders) {
     const tag = g.skipped ? "SKIP" : g.passed ? "PASS" : "FAIL";
     console.log(`  ${tag} ${g.name} (${g.type}) - ${g.reason}`);
+  }
+  if (report.logFile) {
+    console.log(`  log: ${report.logFile}`);
+  }
+  if (report.streamTail) {
+    console.log(report.streamTail);
   }
 }
 
@@ -761,6 +852,12 @@ export async function runCli(
     }
   }
 
+  const timestamp = new Date().toISOString();
+  const resultsBase = options.resultsDir
+    ? resolve(options.resultsDir)
+    : join(pluginDir, "evals", "results");
+  const outDir = makeTimestampDir(resultsBase, timestamp);
+
   let aborted: { case: string; reason: string } | undefined;
 
   const runArm = async (
@@ -783,6 +880,8 @@ export async function runCli(
         semaphore,
         options,
         tracker,
+        outDir,
+        label.trim(),
         variant,
       );
       printRunDetails(report);
@@ -995,11 +1094,6 @@ export async function runCli(
     }
   }
 
-  const timestamp = new Date().toISOString();
-  const resultsBase = options.resultsDir
-    ? resolve(options.resultsDir)
-    : join(pluginDir, "evals", "results");
-  const outDir = makeTimestampDir(resultsBase, timestamp);
   const outFile = join(outDir, "aggregate-result.json");
   const totalCases = caseSummaries.length;
   const passedCases = caseSummaries.filter((c) => c.passed).length;

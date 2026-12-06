@@ -3171,7 +3171,8 @@ test("Slice 1a: non-zero exit with empty stderr saves full stdout and prints bou
   const pluginsRoot = createTempPluginsRoot();
   writeSyntheticCase(pluginsRoot, "demo", "grp", "stdout-err", {
     caseYaml: 'schema_version: "2"\nname: stdout-err\n',
-    promptMd: "---\nmax_turns: 5\ntimeout_seconds: 10\ncapabilities: [read]\n---\n\nRun.\n",
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 10\ncapabilities: [read]\n---\n\nRun.\n",
     graders: {
       "ok.md": "---\ntype: regex\ntarget: last_message\npattern: 'ok'\n---\n",
     },
@@ -3204,9 +3205,11 @@ test("Slice 1b: exit-0 grader failure saves verbose stream and prints bounded ta
   const pluginsRoot = createTempPluginsRoot();
   writeSyntheticCase(pluginsRoot, "demo", "grp", "exit0-fail", {
     caseYaml: 'schema_version: "2"\nname: exit0-fail\n',
-    promptMd: "---\nmax_turns: 5\ntimeout_seconds: 10\ncapabilities: [read]\n---\n\nRun.\n",
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 10\ncapabilities: [read]\n---\n\nRun.\n",
     graders: {
-      "ok.md": "---\ntype: regex\ntarget: last_message\npattern: 'expected-ok'\n---\n",
+      "ok.md":
+        "---\ntype: regex\ntarget: last_message\npattern: 'expected-ok'\n---\n",
     },
   });
   const resDir = makeTempDir("mo-res-s1b.");
@@ -3239,7 +3242,8 @@ test("Slice 1c: timed-out run saves stream output and prints bounded tail", () =
   const pluginsRoot = createTempPluginsRoot();
   writeSyntheticCase(pluginsRoot, "demo", "grp", "timeout-out", {
     caseYaml: 'schema_version: "2"\nname: timeout-out\n',
-    promptMd: "---\nmax_turns: 5\ntimeout_seconds: 1\ncapabilities: [read]\n---\n\nRun.\n",
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 1\ncapabilities: [read]\n---\n\nRun.\n",
     graders: {
       "ok.md": "---\ntype: regex\ntarget: last_message\npattern: 'ok'\n---\n",
     },
