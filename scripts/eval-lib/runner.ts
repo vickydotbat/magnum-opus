@@ -519,6 +519,50 @@ async function runSingleCase(
     );
 
     const passed = graders.every((g) => g.passed);
+    const executedCount = result.executedTools.filter((t) => !t.denied).length;
+    const deniedAllowed = adapter.deniedAllowedTools?.(result, evalCase) ??
+      result.executedTools.filter((t) => t.denied).map((t) => t.name);
+    const isNegativeOnly = evalCase.graders.length > 0 &&
+      evalCase.graders.every((g) =>
+        g.type === "regex" && g.match === "not_contains"
+      );
+
+    let blockFailure: string | undefined;
+    let infraFailure = false;
+    if (deniedAllowed.length > 0 && executedCount === 0) {
+      blockFailure =
+        `blocked: ${deniedAllowed.length} tool call(s) denied and 0 executed`;
+      infraFailure = true;
+    } else if (deniedAllowed.length > 0) {
+      blockFailure = `blocked: ${adapter.name} denied allowed tool(s): ${
+        deniedAllowed.join(", ")
+      }`;
+      infraFailure = true;
+    } else if (isNegativeOnly && passed) {
+      blockFailure =
+        "negative case has no action-proof grader (add capability_used, contains, or llm grader)";
+    }
+
+    if (blockFailure) {
+      const saved = saveFailureStream(
+        outDir,
+        logSlug,
+        result.stdout,
+        result.stderr,
+      );
+      return {
+        run: runIndex,
+        passed: false,
+        score: 0,
+        durationMs: Date.now() - startMs,
+        toolCalls: executedCount,
+        failure: blockFailure,
+        ...(infraFailure ? { infraFailure } : {}),
+        ...saved,
+        graders,
+      };
+    }
+
     const score = computeRunScore(undefined, graders);
     const saved = passed
       ? {}

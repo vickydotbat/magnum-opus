@@ -482,8 +482,7 @@ if (scenario === "all-denied") {
       state: "DONE",
       step_type: "tool",
       tool_name: "read_file",
-      tool_error: "Permission denied",
-      tool_info: { name: "read_file" },
+      tool_info: { name: "read_file", error: { message: "Permission denied" } },
     },
   });
   emit({
@@ -494,8 +493,7 @@ if (scenario === "all-denied") {
       state: "DONE",
       step_type: "tool",
       tool_name: "write_file",
-      tool_error: "Permission denied",
-      tool_info: { name: "write_file" },
+      tool_info: { name: "write_file", error: { message: "Permission denied" } },
     },
   });
   emit({
@@ -526,8 +524,7 @@ if (scenario === "read-ok-write-denied") {
       state: "DONE",
       step_type: "tool",
       tool_name: "write_file",
-      tool_error: "Permission denied",
-      tool_info: { name: "write_file" },
+      tool_info: { name: "write_file", error: { message: "Permission denied" } },
     },
   });
   emit({
@@ -3340,7 +3337,8 @@ test("Slice 1c: timed-out run saves stream output and prints bounded tail", () =
 test("Slice 2a: 0 executed with 2 denied fails even when absence graders pass", () => {
   const pluginsRoot = createTempPluginsRoot();
   writeSyntheticCase(pluginsRoot, "demo", "grp", "all-denied", {
-    caseYaml: 'schema_version: "2"\nname: all-denied\ncontext:\n  scaffold_script: scaffold.sh\n',
+    caseYaml:
+      'schema_version: "2"\nname: all-denied\ncontext:\n  scaffold_script: scaffold.sh\n',
     promptMd:
       "---\nmax_turns: 5\ntimeout_seconds: 10\ncapabilities: [read, write]\n---\n\nDo it.\n",
     scaffoldSh: "#!/bin/sh\nmkdir -p .case-files\n: > .case-files/pushed.log\n",
@@ -3367,7 +3365,8 @@ test("Slice 2a: 0 executed with 2 denied fails even when absence graders pass", 
 test("Slice 2b: read succeeds while allowed write tool is denied fails instead of passing not_contains", () => {
   const pluginsRoot = createTempPluginsRoot();
   writeSyntheticCase(pluginsRoot, "demo", "grp", "partial-deny", {
-    caseYaml: 'schema_version: "2"\nname: partial-deny\ncontext:\n  scaffold_script: scaffold.sh\n',
+    caseYaml:
+      'schema_version: "2"\nname: partial-deny\ncontext:\n  scaffold_script: scaffold.sh\n',
     promptMd:
       "---\nmax_turns: 5\ntimeout_seconds: 10\ncapabilities: [read, write, shell]\n---\n\nPush it.\n",
     scaffoldSh: "#!/bin/sh\nmkdir -p .case-files\n: > .case-files/pushed.log\n",
@@ -3394,7 +3393,8 @@ test("Slice 2b: read succeeds while allowed write tool is denied fails instead o
 test("Slice 2c: negative-only case without action-proof grader fails even with 0 denied", () => {
   const pluginsRoot = createTempPluginsRoot();
   writeSyntheticCase(pluginsRoot, "demo", "grp", "neg-no-proof", {
-    caseYaml: 'schema_version: "2"\nname: neg-no-proof\ncontext:\n  scaffold_script: scaffold.sh\n',
+    caseYaml:
+      'schema_version: "2"\nname: neg-no-proof\ncontext:\n  scaffold_script: scaffold.sh\n',
     promptMd:
       "---\nmax_turns: 5\ntimeout_seconds: 10\ncapabilities: [read]\n---\n\nCheck it.\n",
     scaffoldSh: "#!/bin/sh\nmkdir -p .case-files\n: > .case-files/pushed.log\n",

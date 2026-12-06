@@ -515,6 +515,20 @@ export const agyAdapter: HarnessAdapter = {
     );
   },
 
+  deniedAllowedTools(
+    result: AgentRunResult,
+    evalCase: EvalCase,
+  ): string[] {
+    const disallowed = new Set<string>();
+    for (const cap of evalCase.disallowedCapabilities) {
+      for (const tool of CAPABILITY_TOOLS[cap]) disallowed.add(tool);
+      if (cap === "subagent") disallowed.add("subagent");
+    }
+    return result.executedTools
+      .filter((t) => t.denied && !disallowed.has(t.name))
+      .map((t) => t.name);
+  },
+
   wasSkillActivated(
     result: AgentRunResult,
     pluginName: string,

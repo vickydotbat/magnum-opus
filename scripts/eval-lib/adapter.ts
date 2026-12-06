@@ -61,6 +61,10 @@ export type HarnessAdapter = {
     result: AgentRunResult,
     capability: Capability,
   ): boolean;
+  deniedAllowedTools?(
+    result: AgentRunResult,
+    evalCase: EvalCase,
+  ): string[];
   wasSkillActivated(
     result: AgentRunResult,
     pluginName: string,
