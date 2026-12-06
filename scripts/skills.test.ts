@@ -398,4 +398,18 @@ test("Slice 2: AGENTS.md has no stale assay skill references, and distill/transm
     false,
     "transmute should point to distill for <plugin>, not copy lookup",
   );
+  assert.ok(
+    existsSync(
+      join(
+        root,
+        "plugins",
+        "magnum-opus",
+        "evals",
+        "transmute",
+        "properties-red-first",
+        "case.yaml",
+      ),
+    ),
+    "transmute/properties-red-first eval should exist to verify Properties invariants and Edges",
+  );
 });

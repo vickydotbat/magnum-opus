@@ -744,16 +744,46 @@ test("Slice 5: a session removes a clean leftover worktree no live session holds
   assert.ok(!existsSync(old));
 });
 
+test("Slice 5: a leftover holding only gitignored files or nested .git is removed; tracked edit plus gitignored is refused", () => {
+  for (
+    const [name, setUp] of [
+      ["ignored-file", (l: ReturnType<typeof leftover>) => {
+        writeFileSync(join(l.top, ".git", "info", "exclude"), "*.log\n");
+        writeFileSync(join(l.old, "run.log"), "x\n");
+      }],
+      ["ignored-nested-git", (l: ReturnType<typeof leftover>) => {
+        writeFileSync(join(l.top, ".git", "info", "exclude"), "vendor/\n");
+        mkdirSync(join(l.old, "vendor"), { recursive: true });
+        ok(join(l.old, "vendor"), "init", "-q");
+      }],
+    ] as const
+  ) {
+    const l = leftover(`s5-${name}`);
+    setUp(l);
+    const cmd = `git worktree remove ${l.old}`;
+    assert.deepEqual(hookOn(l.wt, cmd, "Bash", `s5-${name}`), {}, name);
+    const r = shell(l.wt, cmd);
+    assert.equal(r.status, 0, `${name}: ${r.out}`);
+    assert.ok(!existsSync(l.old), name);
+  }
+
+  const l = leftover("s5-tracked-and-ignored");
+  writeFileSync(join(l.top, ".git", "info", "exclude"), "*.log\n");
+  writeFileSync(join(l.old, "run.log"), "x\n");
+  writeFileSync(join(l.old, "README.md"), "changed\n");
+  const cmd = `git worktree remove ${l.old}`;
+  const out = hookOn(l.wt, cmd, "Bash", "s5-tracked-and-ignored")
+    .hookSpecificOutput;
+  assert.equal(out?.permissionDecision, "deny");
+  assert.match(out?.permissionDecisionReason ?? "", /worktree remove --force/);
+  assert.ok(existsSync(l.old));
+});
+
 test("Slice 5: a leftover with work in it, locked or forced is refused, naming the person's command", () => {
   const cases: [string, (l: ReturnType<typeof leftover>) => string, RegExp][] =
     [
       ["untracked", (l) => {
         writeFileSync(join(l.old, "new.txt"), "x\n");
-        return `git worktree remove ${l.old}`;
-      }, /worktree remove --force/],
-      ["ignored", (l) => {
-        writeFileSync(join(l.top, ".git", "info", "exclude"), "*.log\n");
-        writeFileSync(join(l.old, "run.log"), "x\n");
         return `git worktree remove ${l.old}`;
       }, /worktree remove --force/],
       ["uncommitted", (l) => {

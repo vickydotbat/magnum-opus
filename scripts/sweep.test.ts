@@ -289,19 +289,39 @@ test("the guard sweeps before it makes a new worktree", () => {
   assert.ok(!listed(r, wt));
 });
 
-test("a merged worktree holding an ignored file, such as .env, stays", () => {
+test("a merged worktree holding only a gitignored file or nested .git is removed", () => {
   const r = repo();
   const wt = worktree(r, "fix");
-  writeFileSync(join(wt, ".gitignore"), ".env\n");
+  writeFileSync(join(wt, ".gitignore"), "build/\nvendor/\n");
   ok(wt, "add", ".gitignore");
   ok(wt, "commit", "-q", "-m", "ignore");
   ok(wt, "push", "-q");
   squashMerge(r, "fix");
-  writeFileSync(join(wt, ".env"), "SECRET=1\n");
+  mkdirSync(join(wt, "build"), { recursive: true });
+  writeFileSync(join(wt, "build", "app.js"), "console.log(1);\n");
+  mkdirSync(join(wt, "vendor"), { recursive: true });
+  ok(join(wt, "vendor"), "init", "-q");
+  age(wt);
+  sessionStart(r.dir);
+  assert.ok(!listed(r, wt));
+  assert.ok(!existsSync(wt));
+});
+
+test("a merged worktree holding a tracked edit plus a gitignored file stays", () => {
+  const r = repo();
+  const wt = worktree(r, "fix-dirty");
+  writeFileSync(join(wt, ".gitignore"), "build/\n");
+  ok(wt, "add", ".gitignore");
+  ok(wt, "commit", "-q", "-m", "ignore");
+  ok(wt, "push", "-q");
+  squashMerge(r, "fix-dirty");
+  mkdirSync(join(wt, "build"), { recursive: true });
+  writeFileSync(join(wt, "build", "app.js"), "console.log(1);\n");
+  writeFileSync(join(wt, "README.md"), "dirty\n");
   age(wt);
   sessionStart(r.dir);
   assert.ok(listed(r, wt));
-  assert.ok(existsSync(join(wt, ".env")));
+  assert.ok(existsSync(join(wt, "README.md")));
 });
 
 test("a fresh worktree that only caught up with the base stays", () => {

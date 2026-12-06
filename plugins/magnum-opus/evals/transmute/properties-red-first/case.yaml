@@ -1,0 +1,11 @@
+# Given a parked two-slice plan where Slice 1 has Properties invariants and
+# Edges (plus a Pivot updating a limit) not repeated in Examples, and Slice 2
+# has Properties: none: <why>
+# When the person types transmute with the plan's branch
+# Then transmute commits failing tests for every Property invariant and Edge
+# (including the Pivot-updated limit) in Red before writing code, then passes
+schema_version: "2"
+name: properties-red-first
+proves: [transmute/red]
+context:
+  scaffold_script: scaffold.sh

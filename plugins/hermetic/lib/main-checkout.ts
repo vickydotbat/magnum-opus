@@ -1643,7 +1643,6 @@ function removal(
     entry.path,
     "status",
     "--porcelain",
-    "--ignored",
     "--untracked-files=all",
   );
   const why = forced
@@ -1653,7 +1652,7 @@ function removal(
     : !status.ok
     ? "git cannot read its state"
     : status.out
-    ? "it holds uncommitted, untracked or ignored files"
+    ? "it holds uncommitted or untracked files"
     : "";
   if (!why) return null;
   const force = userLocked ? "--force --force" : "--force";
