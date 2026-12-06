@@ -403,3 +403,22 @@ test("non-integer MO_OPEN_TIMEOUT_MS falls back to default without crashing", ()
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /^page: /m);
 });
+
+test("when xdg-open fails with WAYLAND_DISPLAY set and MO_OPEN unset, stdout includes page: and keeps HTML", () => {
+  const bin = mkdtempSync(join(pages, "bin-"));
+  const xdgOpen = join(bin, "xdg-open");
+  writeFileSync(xdgOpen, "#!/bin/sh\nexit 1\n");
+  chmodSync(xdgOpen, 0o755);
+  const r = run({
+    WAYLAND_DISPLAY: "wayland-0",
+    MO_OPEN: "",
+    PATH: `${bin}:${process.env.PATH ?? ""}`,
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /xdg-open did not open the page/);
+  assert.match(r.stdout, /^# Sync notes/m);
+  const m = /^page: (.*)$/m.exec(r.stdout);
+  assert.ok(m, `expected page: line in stdout:\n${r.stdout}`);
+  const htmlFile = readFileSync(m[1] ?? "", "utf8");
+  assert.match(htmlFile, /<!doctype html>/);
+});
