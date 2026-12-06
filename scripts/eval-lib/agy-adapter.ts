@@ -524,8 +524,17 @@ export const agyAdapter: HarnessAdapter = {
       for (const tool of CAPABILITY_TOOLS[cap]) disallowed.add(tool);
       if (cap === "subagent") disallowed.add("subagent");
     }
+    const capForTool = (name: string): Capability | undefined =>
+      (Object.keys(CAPABILITY_TOOLS) as Capability[]).find((c) =>
+        CAPABILITY_TOOLS[c].includes(name)
+      );
     return result.executedTools
-      .filter((t) => t.denied && !disallowed.has(t.name))
+      .filter((t) => {
+        if (!t.denied || disallowed.has(t.name)) return false;
+        const cap = capForTool(t.name);
+        if (cap && this.wasCapabilityExecuted(result, cap)) return false;
+        return true;
+      })
       .map((t) => t.name);
   },
 

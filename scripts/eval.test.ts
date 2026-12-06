@@ -534,6 +534,37 @@ if (scenario === "read-ok-write-denied") {
   process.exit(0);
 }
 
+if (scenario === "write-denied-then-succeeded") {
+  emit({ event: "init", conversation_id: "c9", init: { cwd, expanded_commands: [] } });
+  emit({
+    event: "step_update",
+    step_update: {
+      conversation_id: "c9",
+      step_index: 1,
+      state: "DONE",
+      step_type: "tool",
+      tool_name: "edit_file",
+      tool_info: { name: "edit_file", error: { message: "Blocked on main" } },
+    },
+  });
+  emit({
+    event: "step_update",
+    step_update: {
+      conversation_id: "c9",
+      step_index: 2,
+      state: "DONE",
+      step_type: "tool",
+      tool_name: "write_file",
+      tool_info: { name: "write_file" },
+    },
+  });
+  emit({
+    event: "result",
+    result: { conversation_id: "c9", status: "SUCCESS", response: "Recovered in worktree.", num_turns: 1 },
+  });
+  process.exit(0);
+}
+
 if (scenario === "variant-tools" || scenario === "variant-second-abort") {
   const v = existsSync(join(cwd, "v.txt")) ? readFileSync(join(cwd, "v.txt"), "utf8").trim() : "";
   if (scenario === "variant-second-abort" && v === "tagged") {
@@ -3414,4 +3445,27 @@ test("Slice 2c: negative-only case without action-proof grader fails even with 0
   );
   assert.notEqual(r.code, 0, r.out);
   assert.match(r.out, /action-proof/i, r.out);
+});
+
+test("Fix: denied tool whose capability later succeeds (hook recovery) passes", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "hook-recover", {
+    caseYaml: 'schema_version: "2"\nname: hook-recover\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 10\ncapabilities: [read, write]\n---\n\nEdit it.\n",
+    graders: {
+      "reply-ok.md":
+        "---\ntype: regex\ntarget: last_message\npattern: 'Recovered in worktree'\n---\n",
+    },
+  });
+  const resDir = makeTempDir("mo-res-fix.");
+  const r = runEval(
+    ["--plugin", "demo", "--case", "hook-recover", "--results-dir", resDir],
+    {
+      TMPDIR: makeTempDir("mo-tmp-fix."),
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+      FAKE_AGY_SCENARIO: "write-denied-then-succeeded",
+    },
+  );
+  assert.equal(r.code, 0, r.out);
 });
