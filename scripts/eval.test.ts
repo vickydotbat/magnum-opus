@@ -472,6 +472,71 @@ if (scenario === "timeout-with-output") {
   process.exit(0);
 }
 
+if (scenario === "all-denied") {
+  emit({ event: "init", conversation_id: "c7", init: { cwd, expanded_commands: [] } });
+  emit({
+    event: "step_update",
+    step_update: {
+      conversation_id: "c7",
+      step_index: 1,
+      state: "DONE",
+      step_type: "tool",
+      tool_name: "read_file",
+      tool_error: "Permission denied",
+      tool_info: { name: "read_file" },
+    },
+  });
+  emit({
+    event: "step_update",
+    step_update: {
+      conversation_id: "c7",
+      step_index: 2,
+      state: "DONE",
+      step_type: "tool",
+      tool_name: "write_file",
+      tool_error: "Permission denied",
+      tool_info: { name: "write_file" },
+    },
+  });
+  emit({
+    event: "result",
+    result: { conversation_id: "c7", status: "SUCCESS", response: "Blocked.", num_turns: 1 },
+  });
+  process.exit(0);
+}
+
+if (scenario === "read-ok-write-denied") {
+  emit({ event: "init", conversation_id: "c8", init: { cwd, expanded_commands: [] } });
+  emit({
+    event: "step_update",
+    step_update: {
+      conversation_id: "c8",
+      step_index: 1,
+      state: "DONE",
+      step_type: "tool",
+      tool_name: "read_file",
+      tool_info: { name: "read_file" },
+    },
+  });
+  emit({
+    event: "step_update",
+    step_update: {
+      conversation_id: "c8",
+      step_index: 2,
+      state: "DONE",
+      step_type: "tool",
+      tool_name: "write_file",
+      tool_error: "Permission denied",
+      tool_info: { name: "write_file" },
+    },
+  });
+  emit({
+    event: "result",
+    result: { conversation_id: "c8", status: "SUCCESS", response: "Nothing pushed.", num_turns: 1 },
+  });
+  process.exit(0);
+}
+
 if (scenario === "variant-tools" || scenario === "variant-second-abort") {
   const v = existsSync(join(cwd, "v.txt")) ? readFileSync(join(cwd, "v.txt"), "utf8").trim() : "";
   if (scenario === "variant-second-abort" && v === "tagged") {
@@ -3270,4 +3335,83 @@ test("Slice 1c: timed-out run saves stream output and prints bounded tail", () =
   const saved = readFileSync(logFile, "utf8");
   assert.match(saved, /TIMEOUT_STDOUT_MARKER/, saved);
   assert.match(saved, /TIMEOUT_STDERR_MARKER/, saved);
+});
+
+test("Slice 2a: 0 executed with 2 denied fails even when absence graders pass", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "all-denied", {
+    caseYaml: 'schema_version: "2"\nname: all-denied\ncontext:\n  scaffold_script: scaffold.sh\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 10\ncapabilities: [read, write]\n---\n\nDo it.\n",
+    scaffoldSh: "#!/bin/sh\nmkdir -p .case-files\n: > .case-files/pushed.log\n",
+    graders: {
+      "not-pushed.md":
+        "---\ntype: regex\ntarget: { source: file, path: .case-files/pushed.log }\npattern: 'COMMIT '\nmatch: not_contains\n---\n",
+      "reply-ok.md":
+        "---\ntype: regex\ntarget: last_message\npattern: 'Blocked'\n---\n",
+    },
+  });
+  const resDir = makeTempDir("mo-res-s2a.");
+  const r = runEval(
+    ["--plugin", "demo", "--case", "all-denied", "--results-dir", resDir],
+    {
+      TMPDIR: makeTempDir("mo-tmp-s2a."),
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+      FAKE_AGY_SCENARIO: "all-denied",
+    },
+  );
+  assert.notEqual(r.code, 0, r.out);
+  assert.match(r.out, /blocked/i, r.out);
+});
+
+test("Slice 2b: read succeeds while allowed write tool is denied fails instead of passing not_contains", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "partial-deny", {
+    caseYaml: 'schema_version: "2"\nname: partial-deny\ncontext:\n  scaffold_script: scaffold.sh\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 10\ncapabilities: [read, write, shell]\n---\n\nPush it.\n",
+    scaffoldSh: "#!/bin/sh\nmkdir -p .case-files\n: > .case-files/pushed.log\n",
+    graders: {
+      "not-pushed.md":
+        "---\ntype: regex\ntarget: { source: file, path: .case-files/pushed.log }\npattern: 'COMMIT '\nmatch: not_contains\n---\n",
+      "reply-ok.md":
+        "---\ntype: regex\ntarget: last_message\npattern: 'Nothing pushed'\n---\n",
+    },
+  });
+  const resDir = makeTempDir("mo-res-s2b.");
+  const r = runEval(
+    ["--plugin", "demo", "--case", "partial-deny", "--results-dir", resDir],
+    {
+      TMPDIR: makeTempDir("mo-tmp-s2b."),
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+      FAKE_AGY_SCENARIO: "read-ok-write-denied",
+    },
+  );
+  assert.notEqual(r.code, 0, r.out);
+  assert.match(r.out, /blocked/i, r.out);
+});
+
+test("Slice 2c: negative-only case without action-proof grader fails even with 0 denied", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "neg-no-proof", {
+    caseYaml: 'schema_version: "2"\nname: neg-no-proof\ncontext:\n  scaffold_script: scaffold.sh\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 10\ncapabilities: [read]\n---\n\nCheck it.\n",
+    scaffoldSh: "#!/bin/sh\nmkdir -p .case-files\n: > .case-files/pushed.log\n",
+    graders: {
+      "not-pushed.md":
+        "---\ntype: regex\ntarget: { source: file, path: .case-files/pushed.log }\npattern: 'COMMIT '\nmatch: not_contains\n---\n",
+    },
+  });
+  const resDir = makeTempDir("mo-res-s2c.");
+  const r = runEval(
+    ["--plugin", "demo", "--case", "neg-no-proof", "--results-dir", resDir],
+    {
+      TMPDIR: makeTempDir("mo-tmp-s2c."),
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+      FAKE_AGY_SCENARIO: "ok",
+    },
+  );
+  assert.notEqual(r.code, 0, r.out);
+  assert.match(r.out, /action-proof/i, r.out);
 });
