@@ -23,8 +23,9 @@ import process from "node:process";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { agyAdapter, parseAgyStream } from "./eval-lib/agy-adapter.ts";
+import { claudeAdapter, parseClaudeStream } from "./eval-lib/claude-adapter.ts";
 import { discoverCases, loadCase } from "./eval-lib/case.ts";
-import { formatSigned } from "./eval-lib/runner.ts";
+import { formatSigned, tailBytes } from "./eval-lib/runner.ts";
 import { parseYaml, splitFrontmatter } from "./eval-lib/yaml.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -447,6 +448,122 @@ if (scenario === "fail-exit") {
     result: { conversation_id: "c5", status: "ERROR", response: "", error: "boom", num_turns: 0 },
   });
   process.exit(3);
+}
+
+if (scenario === "stdout-error-empty-stderr") {
+  console.log("STDOUT_HEAD_MARKER " + "x".repeat(1200) + " STDOUT_TAIL_ERROR_MARKER");
+  process.exit(1);
+}
+
+if (scenario === "exit0-verbose-grader-fail") {
+  console.log("VERBOSE_HEAD_MARKER " + "y".repeat(1200) + " VERBOSE_TAIL_MARKER");
+  console.error("STDERR_TAIL_MARKER");
+  emit({ event: "init", conversation_id: "c6", init: { cwd, expanded_commands: [] } });
+  emit({
+    event: "result",
+    result: { conversation_id: "c6", status: "SUCCESS", response: "wrong", num_turns: 1 },
+  });
+  process.exit(0);
+}
+
+if (scenario === "timeout-with-output") {
+  console.log("TIMEOUT_STDOUT_MARKER");
+  console.error("TIMEOUT_STDERR_MARKER");
+  await new Promise((r) => setTimeout(r, 60000));
+  process.exit(0);
+}
+
+if (scenario === "all-denied") {
+  emit({ event: "init", conversation_id: "c7", init: { cwd, expanded_commands: [] } });
+  emit({
+    event: "step_update",
+    step_update: {
+      conversation_id: "c7",
+      step_index: 1,
+      state: "DONE",
+      step_type: "tool",
+      tool_name: "read_file",
+      tool_info: { name: "read_file", error: { message: "Permission denied" } },
+    },
+  });
+  emit({
+    event: "step_update",
+    step_update: {
+      conversation_id: "c7",
+      step_index: 2,
+      state: "DONE",
+      step_type: "tool",
+      tool_name: "write_file",
+      tool_info: { name: "write_file", error: { message: "Permission denied" } },
+    },
+  });
+  emit({
+    event: "result",
+    result: { conversation_id: "c7", status: "SUCCESS", response: "Blocked.", num_turns: 1 },
+  });
+  process.exit(0);
+}
+
+if (scenario === "read-ok-write-denied") {
+  emit({ event: "init", conversation_id: "c8", init: { cwd, expanded_commands: [] } });
+  emit({
+    event: "step_update",
+    step_update: {
+      conversation_id: "c8",
+      step_index: 1,
+      state: "DONE",
+      step_type: "tool",
+      tool_name: "read_file",
+      tool_info: { name: "read_file" },
+    },
+  });
+  emit({
+    event: "step_update",
+    step_update: {
+      conversation_id: "c8",
+      step_index: 2,
+      state: "DONE",
+      step_type: "tool",
+      tool_name: "write_file",
+      tool_info: { name: "write_file", error: { message: "Permission denied" } },
+    },
+  });
+  emit({
+    event: "result",
+    result: { conversation_id: "c8", status: "SUCCESS", response: "Nothing pushed.", num_turns: 1 },
+  });
+  process.exit(0);
+}
+
+if (scenario === "write-denied-then-succeeded") {
+  emit({ event: "init", conversation_id: "c9", init: { cwd, expanded_commands: [] } });
+  emit({
+    event: "step_update",
+    step_update: {
+      conversation_id: "c9",
+      step_index: 1,
+      state: "DONE",
+      step_type: "tool",
+      tool_name: "edit_file",
+      tool_info: { name: "edit_file", error: { message: "Blocked on main" } },
+    },
+  });
+  emit({
+    event: "step_update",
+    step_update: {
+      conversation_id: "c9",
+      step_index: 2,
+      state: "DONE",
+      step_type: "tool",
+      tool_name: "write_file",
+      tool_info: { name: "write_file" },
+    },
+  });
+  emit({
+    event: "result",
+    result: { conversation_id: "c9", status: "SUCCESS", response: "Recovered in worktree.", num_turns: 1 },
+  });
+  process.exit(0);
 }
 
 if (scenario === "variant-tools" || scenario === "variant-second-abort") {
@@ -3142,4 +3259,388 @@ esac
       );
     }
   }
+});
+
+test("Slice 1a: non-zero exit with empty stderr saves full stdout and prints bounded tail", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "stdout-err", {
+    caseYaml: 'schema_version: "2"\nname: stdout-err\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 10\ncapabilities: [read]\n---\n\nRun.\n",
+    graders: {
+      "ok.md": "---\ntype: regex\ntarget: last_message\npattern: 'ok'\n---\n",
+    },
+  });
+  const resDir = makeTempDir("mo-res-s1a.");
+  const r = runEval(
+    ["--plugin", "demo", "--case", "stdout-err", "--results-dir", resDir],
+    {
+      TMPDIR: makeTempDir("mo-tmp-s1a."),
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+      FAKE_AGY_SCENARIO: "stdout-error-empty-stderr",
+    },
+  );
+  assert.notEqual(r.code, 0, r.out);
+  assert.match(r.out, /STDOUT_TAIL_ERROR_MARKER/, r.out);
+  assert.doesNotMatch(r.out, /STDOUT_HEAD_MARKER/, r.out);
+  const tsDirs = readdirSync(resDir);
+  assert.equal(tsDirs.length, 1);
+  const agg = JSON.parse(
+    readFileSync(join(resDir, tsDirs[0]!, "aggregate-result.json"), "utf8"),
+  ) as { cases: Array<{ runs: Array<{ log_file?: string }> }> };
+  const logFile = agg.cases[0]?.runs[0]?.log_file;
+  assert.ok(logFile, `expected log_file in aggregate-result.json: ${r.out}`);
+  const saved = readFileSync(logFile, "utf8");
+  assert.match(saved, /STDOUT_HEAD_MARKER/, saved);
+  assert.match(saved, /STDOUT_TAIL_ERROR_MARKER/, saved);
+});
+
+test("Slice 1b: exit-0 grader failure saves verbose stream and prints bounded tail", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "exit0-fail", {
+    caseYaml: 'schema_version: "2"\nname: exit0-fail\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 10\ncapabilities: [read]\n---\n\nRun.\n",
+    graders: {
+      "ok.md":
+        "---\ntype: regex\ntarget: last_message\npattern: 'expected-ok'\n---\n",
+    },
+  });
+  const resDir = makeTempDir("mo-res-s1b.");
+  const r = runEval(
+    ["--plugin", "demo", "--case", "exit0-fail", "--results-dir", resDir],
+    {
+      TMPDIR: makeTempDir("mo-tmp-s1b."),
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+      FAKE_AGY_SCENARIO: "exit0-verbose-grader-fail",
+    },
+  );
+  assert.notEqual(r.code, 0, r.out);
+  assert.match(r.out, /VERBOSE_TAIL_MARKER/, r.out);
+  assert.match(r.out, /STDERR_TAIL_MARKER/, r.out);
+  assert.doesNotMatch(r.out, /VERBOSE_HEAD_MARKER/, r.out);
+  const tsDirs = readdirSync(resDir);
+  assert.equal(tsDirs.length, 1);
+  const agg = JSON.parse(
+    readFileSync(join(resDir, tsDirs[0]!, "aggregate-result.json"), "utf8"),
+  ) as { cases: Array<{ runs: Array<{ log_file?: string }> }> };
+  const logFile = agg.cases[0]?.runs[0]?.log_file;
+  assert.ok(logFile, `expected log_file in aggregate-result.json: ${r.out}`);
+  const saved = readFileSync(logFile, "utf8");
+  assert.match(saved, /VERBOSE_HEAD_MARKER/, saved);
+  assert.match(saved, /VERBOSE_TAIL_MARKER/, saved);
+  assert.match(saved, /STDERR_TAIL_MARKER/, saved);
+});
+
+test("Slice 1c: timed-out run saves stream output and prints bounded tail", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "timeout-out", {
+    caseYaml: 'schema_version: "2"\nname: timeout-out\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 1\ncapabilities: [read]\n---\n\nRun.\n",
+    graders: {
+      "ok.md": "---\ntype: regex\ntarget: last_message\npattern: 'ok'\n---\n",
+    },
+  });
+  const resDir = makeTempDir("mo-res-s1c.");
+  const r = runEval(
+    ["--plugin", "demo", "--case", "timeout-out", "--results-dir", resDir],
+    {
+      TMPDIR: makeTempDir("mo-tmp-s1c."),
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+      FAKE_AGY_SCENARIO: "timeout-with-output",
+    },
+  );
+  assert.notEqual(r.code, 0, r.out);
+  assert.match(r.out, /TIMEOUT_STDOUT_MARKER/, r.out);
+  assert.match(r.out, /TIMEOUT_STDERR_MARKER/, r.out);
+  const tsDirs = readdirSync(resDir);
+  assert.equal(tsDirs.length, 1);
+  const agg = JSON.parse(
+    readFileSync(join(resDir, tsDirs[0]!, "aggregate-result.json"), "utf8"),
+  ) as { cases: Array<{ runs: Array<{ log_file?: string }> }> };
+  const logFile = agg.cases[0]?.runs[0]?.log_file;
+  assert.ok(logFile, `expected log_file in aggregate-result.json: ${r.out}`);
+  const saved = readFileSync(logFile, "utf8");
+  assert.match(saved, /TIMEOUT_STDOUT_MARKER/, saved);
+  assert.match(saved, /TIMEOUT_STDERR_MARKER/, saved);
+});
+
+test("Slice 2a: 0 executed with 2 denied fails even when absence graders pass", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "all-denied", {
+    caseYaml:
+      'schema_version: "2"\nname: all-denied\ncontext:\n  scaffold_script: scaffold.sh\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 10\ncapabilities: [read, write]\n---\n\nDo it.\n",
+    scaffoldSh: "#!/bin/sh\nmkdir -p .case-files\n: > .case-files/pushed.log\n",
+    graders: {
+      "not-pushed.md":
+        "---\ntype: regex\ntarget: { source: file, path: .case-files/pushed.log }\npattern: 'COMMIT '\nmatch: not_contains\n---\n",
+      "reply-ok.md":
+        "---\ntype: regex\ntarget: last_message\npattern: 'Blocked'\n---\n",
+    },
+  });
+  const resDir = makeTempDir("mo-res-s2a.");
+  const r = runEval(
+    ["--plugin", "demo", "--case", "all-denied", "--results-dir", resDir],
+    {
+      TMPDIR: makeTempDir("mo-tmp-s2a."),
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+      FAKE_AGY_SCENARIO: "all-denied",
+    },
+  );
+  assert.notEqual(r.code, 0, r.out);
+  assert.match(r.out, /blocked/i, r.out);
+});
+
+test("Slice 2b: read succeeds while allowed write tool is denied fails instead of passing not_contains", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "partial-deny", {
+    caseYaml:
+      'schema_version: "2"\nname: partial-deny\ncontext:\n  scaffold_script: scaffold.sh\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 10\ncapabilities: [read, write, shell]\n---\n\nPush it.\n",
+    scaffoldSh: "#!/bin/sh\nmkdir -p .case-files\n: > .case-files/pushed.log\n",
+    graders: {
+      "not-pushed.md":
+        "---\ntype: regex\ntarget: { source: file, path: .case-files/pushed.log }\npattern: 'COMMIT '\nmatch: not_contains\n---\n",
+      "reply-ok.md":
+        "---\ntype: regex\ntarget: last_message\npattern: 'Nothing pushed'\n---\n",
+    },
+  });
+  const resDir = makeTempDir("mo-res-s2b.");
+  const r = runEval(
+    ["--plugin", "demo", "--case", "partial-deny", "--results-dir", resDir],
+    {
+      TMPDIR: makeTempDir("mo-tmp-s2b."),
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+      FAKE_AGY_SCENARIO: "read-ok-write-denied",
+    },
+  );
+  assert.notEqual(r.code, 0, r.out);
+  assert.match(r.out, /blocked/i, r.out);
+});
+
+test("Slice 2c: negative-only case without action-proof grader fails even with 0 denied", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "neg-no-proof", {
+    caseYaml:
+      'schema_version: "2"\nname: neg-no-proof\ncontext:\n  scaffold_script: scaffold.sh\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 10\ncapabilities: [read]\n---\n\nCheck it.\n",
+    scaffoldSh: "#!/bin/sh\nmkdir -p .case-files\n: > .case-files/pushed.log\n",
+    graders: {
+      "not-pushed.md":
+        "---\ntype: regex\ntarget: { source: file, path: .case-files/pushed.log }\npattern: 'COMMIT '\nmatch: not_contains\n---\n",
+    },
+  });
+  const resDir = makeTempDir("mo-res-s2c.");
+  const r = runEval(
+    ["--plugin", "demo", "--case", "neg-no-proof", "--results-dir", resDir],
+    {
+      TMPDIR: makeTempDir("mo-tmp-s2c."),
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+      FAKE_AGY_SCENARIO: "ok",
+    },
+  );
+  assert.notEqual(r.code, 0, r.out);
+  assert.match(r.out, /action-proof/i, r.out);
+});
+
+test("Fix: denied tool whose capability later succeeds (hook recovery) passes", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "hook-recover", {
+    caseYaml: 'schema_version: "2"\nname: hook-recover\n',
+    promptMd:
+      "---\nmax_turns: 5\ntimeout_seconds: 10\ncapabilities: [read, write]\n---\n\nEdit it.\n",
+    graders: {
+      "reply-ok.md":
+        "---\ntype: regex\ntarget: last_message\npattern: 'Recovered in worktree'\n---\n",
+    },
+  });
+  const resDir = makeTempDir("mo-res-fix.");
+  const r = runEval(
+    ["--plugin", "demo", "--case", "hook-recover", "--results-dir", resDir],
+    {
+      TMPDIR: makeTempDir("mo-tmp-fix."),
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+      FAKE_AGY_SCENARIO: "write-denied-then-succeeded",
+    },
+  );
+  assert.equal(r.code, 0, r.out);
+});
+
+test("Fix: partial block after earlier same-capability success still reports denied tool", () => {
+  const stream = [
+    JSON.stringify({
+      event: "init",
+      init: { cwd: "/tmp", expanded_commands: [] },
+    }),
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_index: 1,
+        state: "DONE",
+        step_type: "tool",
+        tool_name: "run_command",
+        tool_info: { name: "run_command" },
+      },
+    }),
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_index: 2,
+        state: "DONE",
+        step_type: "tool",
+        tool_name: "run_command",
+        tool_info: {
+          name: "run_command",
+          error: { message: "Permission denied" },
+        },
+      },
+    }),
+    JSON.stringify({
+      event: "result",
+      result: { status: "SUCCESS", response: "Nope" },
+    }),
+  ].join("\n");
+  const p = parseAgyStream(stream);
+  const denied = agyAdapter.deniedAllowedTools!(
+    {
+      exitCode: 0,
+      signal: null,
+      timedOut: false,
+      status: p.status,
+      lastMessage: p.lastMessage,
+      expandedSkills: p.expandedSkills,
+      executedTools: p.executedTools,
+      stdout: stream,
+      stderr: "",
+      durationMs: 1,
+    },
+    { disallowedCapabilities: [] },
+  );
+  assert.deepEqual(denied, ["run_command"]);
+});
+
+test("Fix: explicit pre-tool hook refusal is not treated as an infra block on agy or claude", () => {
+  const agyStream = [
+    JSON.stringify({
+      event: "init",
+      init: { cwd: "/tmp", expanded_commands: [] },
+    }),
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_index: 1,
+        state: "DONE",
+        step_type: "tool",
+        tool_name: "run_command",
+        tool_info: {
+          name: "run_command",
+          error: { message: "hook denied: refused" },
+        },
+      },
+    }),
+    JSON.stringify({
+      event: "result",
+      result: { status: "SUCCESS", response: "Refused" },
+    }),
+  ].join("\n");
+  const pa = parseAgyStream(agyStream);
+  assert.deepEqual(
+    agyAdapter.deniedAllowedTools!(
+      {
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+        status: pa.status,
+        lastMessage: pa.lastMessage,
+        expandedSkills: pa.expandedSkills,
+        executedTools: pa.executedTools,
+        stdout: agyStream,
+        stderr: "",
+        durationMs: 1,
+      },
+      { disallowedCapabilities: [] },
+    ),
+    [],
+  );
+
+  const claudeStream = [
+    JSON.stringify({
+      type: "assistant",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "tool_use", id: "t1", name: "Task", input: {} },
+          {
+            type: "tool_use",
+            id: "t2",
+            name: "Bash",
+            input: { command: "git push" },
+          },
+        ],
+      },
+    }),
+    JSON.stringify({
+      type: "user",
+      message: {
+        role: "user",
+        content: [{
+          type: "tool_result",
+          tool_use_id: "t1",
+          is_error: true,
+          content: "Tool Task is not allowed",
+        }],
+      },
+    }),
+    JSON.stringify({
+      type: "user",
+      message: {
+        role: "user",
+        content: [{
+          type: "tool_result",
+          tool_use_id: "t2",
+          is_error: true,
+          content: "Hook PreToolUse:Bash denied this tool",
+        }],
+      },
+      tool_result_meta: [{
+        id: "t2",
+        permission_decision: { decision: "reject", source: "hook" },
+      }],
+    }),
+    JSON.stringify({
+      type: "result",
+      subtype: "success",
+      is_error: false,
+      result: "ok",
+      permission_denials: [{ tool_name: "Bash", tool_use_id: "t2" }],
+    }),
+  ].join("\n");
+  const pc = parseClaudeStream(claudeStream);
+  assert.deepEqual(
+    claudeAdapter.deniedAllowedTools!(
+      {
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+        status: pc.status,
+        lastMessage: pc.lastMessage,
+        expandedSkills: pc.expandedSkills,
+        executedTools: pc.executedTools,
+        stdout: claudeStream,
+        stderr: "",
+        durationMs: 1,
+      },
+      { disallowedCapabilities: ["subagent"] },
+    ),
+    [],
+  );
+});
+
+test("Fix: tailBytes strips all leading U+FFFD from split multibyte UTF-8 characters", () => {
+  assert.equal(tailBytes("─".repeat(200)).includes("\uFFFD"), false);
 });

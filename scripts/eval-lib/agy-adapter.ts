@@ -13,14 +13,15 @@ import {
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import type {
-  AgentRunResult,
-  ExecutedTool,
-  HarnessAdapter,
-  HarnessJudgeOptions,
-  HarnessRunOptions,
-  JudgeVote,
-  PluginMode,
+import {
+  type AgentRunResult,
+  type ExecutedTool,
+  findDeniedAllowedTools,
+  type HarnessAdapter,
+  type HarnessJudgeOptions,
+  type HarnessRunOptions,
+  type JudgeVote,
+  type PluginMode,
 } from "./adapter.ts";
 import type { Capability, EvalCase } from "./case.ts";
 import { parseJudgeVerdict } from "./judge.ts";
@@ -513,6 +514,13 @@ export const agyAdapter: HarnessAdapter = {
     return result.executedTools.some(
       (t) => tools.includes(t.name) && t.succeeded && !t.denied,
     );
+  },
+
+  deniedAllowedTools(
+    result: AgentRunResult,
+    evalCase: Pick<EvalCase, "disallowedCapabilities">,
+  ): string[] {
+    return findDeniedAllowedTools(result, evalCase, CAPABILITY_TOOLS);
   },
 
   wasSkillActivated(

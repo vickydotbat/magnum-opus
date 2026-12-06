@@ -2,7 +2,13 @@
 // Checks lib/plan-page.ts against a real git branch, with a stand-in opener.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
@@ -356,4 +362,44 @@ test("a Properties block, with its edges indented, folds into one section", () =
   assert.equal(props.length, 1);
   assert.match(props[0] ?? "", /under 1 MB\. Edges: an append/);
   assert.match(markdown(p), /\*\*Properties, per slice\*\*\n- 1: for any/);
+});
+
+test("when opener exits 1 with a display, stdout includes page: alongside Markdown and keeps HTML", () => {
+  const r = run({ DISPLAY: ":0", MO_OPEN: "false" });
+  assert.equal(r.status, 0, r.stderr);
+  const m = /^page: (.*)$/m.exec(r.stdout);
+  assert.ok(m, `expected page: line in stdout:\n${r.stdout}`);
+  const htmlFile = readFileSync(m[1] ?? "", "utf8");
+  assert.match(htmlFile, /<!doctype html>/);
+  assert.match(r.stdout, /^# Sync notes/m);
+});
+
+test("when opener times out with a display, stdout includes page: alongside Markdown and keeps HTML", () => {
+  const slowOpener = join(pages, "slow-opener.sh");
+  writeFileSync(slowOpener, "#!/bin/sh\nsleep 5\n");
+  chmodSync(slowOpener, 0o755);
+  const r = run({
+    WAYLAND_DISPLAY: "wayland-0",
+    MO_OPEN: slowOpener,
+    MO_OPEN_TIMEOUT_MS: "50",
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const m = /^page: (.*)$/m.exec(r.stdout);
+  assert.ok(m, `expected page: line in stdout:\n${r.stdout}`);
+  const htmlFile = readFileSync(m[1] ?? "", "utf8");
+  assert.match(htmlFile, /<!doctype html>/);
+  assert.match(r.stdout, /^# Sync notes/m);
+});
+
+test("--chat skips opener even with a display and prints Markdown only", () => {
+  const r = run({ DISPLAY: ":0", MO_OPEN: "false" }, "--chat");
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stdout, /^page: /m);
+  assert.match(r.stdout, /^# Sync notes/m);
+});
+
+test("non-integer MO_OPEN_TIMEOUT_MS falls back to default without crashing", () => {
+  const r = run({ DISPLAY: ":0", MO_OPEN: "true", MO_OPEN_TIMEOUT_MS: "50.5" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^page: /m);
 });

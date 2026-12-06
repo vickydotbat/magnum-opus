@@ -4,13 +4,14 @@
 import { realpathSync } from "node:fs";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
-import type {
-  AgentRunResult,
-  ExecutedTool,
-  HarnessAdapter,
-  HarnessJudgeOptions,
-  HarnessRunOptions,
-  JudgeVote,
+import {
+  type AgentRunResult,
+  type ExecutedTool,
+  findDeniedAllowedTools,
+  type HarnessAdapter,
+  type HarnessJudgeOptions,
+  type HarnessRunOptions,
+  type JudgeVote,
 } from "./adapter.ts";
 import type { Capability, EvalCase } from "./case.ts";
 import { CAPABILITIES } from "./case.ts";
@@ -177,7 +178,8 @@ export function parseClaudeStream(
   const executedTools: ExecutedTool[] = [];
   for (const [id, call] of calls) {
     const res = results.get(id);
-    const denied = res?.isError === true &&
+    const denied = !hookRefused.has(id) &&
+      res?.isError === true &&
       /permission|denied|not allowed/i.test(res.detail ?? "");
     const succeeded = res !== undefined && !res.isError;
     if (call.skill && succeeded) expandedSkills.push(call.skill);
@@ -455,6 +457,13 @@ export const claudeAdapter: HarnessAdapter = {
     return result.executedTools.some(
       (t) => tools.includes(t.name) && t.succeeded && !t.denied,
     );
+  },
+
+  deniedAllowedTools(
+    result: AgentRunResult,
+    evalCase: Pick<EvalCase, "disallowedCapabilities">,
+  ): string[] {
+    return findDeniedAllowedTools(result, evalCase, CAPABILITY_TOOLS);
   },
 
   wasSkillActivated(

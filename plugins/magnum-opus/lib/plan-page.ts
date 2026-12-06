@@ -228,16 +228,24 @@ function main(argv: string[]): number {
     const file = join(mkdtempSync(join(tmpdir(), "plan-")), "plan.html");
     writeFileSync(file, html(plan), { flag: "wx" });
     const [cmd = "xdg-open", ...rest] = opener();
+    const rawTimeout = Number(process.env.MO_OPEN_TIMEOUT_MS);
+    const timeout =
+      Number.isInteger(rawTimeout) && rawTimeout > 0 && rawTimeout <= 0x7fffffff
+        ? rawTimeout
+        : 5000;
     // An opener that stays in the foreground must not hang the handover.
     const r = spawnSync(cmd, [...rest, file], {
       stdio: "ignore",
-      timeout: 5000,
+      timeout,
     });
     if (r.status === 0) {
       console.log("page: " + file);
       return 0;
     }
     console.error("plan-page: " + cmd + " did not open the page");
+    console.log(markdown(plan));
+    console.log("page: " + file);
+    return 0;
   }
   console.log(markdown(plan));
   return 0;

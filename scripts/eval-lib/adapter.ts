@@ -61,9 +61,53 @@ export type HarnessAdapter = {
     result: AgentRunResult,
     capability: Capability,
   ): boolean;
+  deniedAllowedTools?(
+    result: AgentRunResult,
+    evalCase: Pick<EvalCase, "disallowedCapabilities">,
+  ): string[];
   wasSkillActivated(
     result: AgentRunResult,
     pluginName: string,
     skill: string,
   ): boolean;
 };
+
+const HOOK_REFUSAL_PREFIX =
+  /^(?:tool call denied by pre-tool hook:|hook denied:)/i;
+
+/**
+ * Returns allowed tool names that were denied without a later same-capability
+ * recovery or an explicit plugin pre-tool hook refusal.
+ */
+export function findDeniedAllowedTools(
+  result: AgentRunResult,
+  evalCase: Pick<EvalCase, "disallowedCapabilities">,
+  capTools: Record<Capability, readonly string[]>,
+): string[] {
+  const disallowed = new Set<string>();
+  for (const cap of evalCase.disallowedCapabilities) {
+    for (const tool of capTools[cap]) disallowed.add(tool);
+    if (cap === "subagent") disallowed.add("subagent");
+  }
+  const capForTool = (name: string): Capability | undefined =>
+    (Object.keys(capTools) as Capability[]).find((c) =>
+      capTools[c].includes(name)
+    );
+  const denied: string[] = [];
+  for (let i = 0; i < result.executedTools.length; i++) {
+    const t = result.executedTools[i];
+    if (!t || !t.denied || disallowed.has(t.name)) continue;
+    if (t.detail && HOOK_REFUSAL_PREFIX.test(t.detail)) continue;
+    const cap = capForTool(t.name);
+    if (cap) {
+      const tools = capTools[cap];
+      const laterRecovered = result.executedTools.slice(i + 1).some(
+        (later) =>
+          tools.includes(later.name) && later.succeeded && !later.denied,
+      );
+      if (laterRecovered) continue;
+    }
+    denied.push(t.name);
+  }
+  return denied;
+}
