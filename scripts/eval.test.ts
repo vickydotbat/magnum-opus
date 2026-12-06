@@ -449,6 +449,29 @@ if (scenario === "fail-exit") {
   process.exit(3);
 }
 
+if (scenario === "stdout-error-empty-stderr") {
+  console.log("STDOUT_HEAD_MARKER " + "x".repeat(1200) + " STDOUT_TAIL_ERROR_MARKER");
+  process.exit(1);
+}
+
+if (scenario === "exit0-verbose-grader-fail") {
+  console.log("VERBOSE_HEAD_MARKER " + "y".repeat(1200) + " VERBOSE_TAIL_MARKER");
+  console.error("STDERR_TAIL_MARKER");
+  emit({ event: "init", conversation_id: "c6", init: { cwd, expanded_commands: [] } });
+  emit({
+    event: "result",
+    result: { conversation_id: "c6", status: "SUCCESS", response: "wrong", num_turns: 1 },
+  });
+  process.exit(0);
+}
+
+if (scenario === "timeout-with-output") {
+  console.log("TIMEOUT_STDOUT_MARKER");
+  console.error("TIMEOUT_STDERR_MARKER");
+  await new Promise((r) => setTimeout(r, 60000));
+  process.exit(0);
+}
+
 if (scenario === "variant-tools" || scenario === "variant-second-abort") {
   const v = existsSync(join(cwd, "v.txt")) ? readFileSync(join(cwd, "v.txt"), "utf8").trim() : "";
   if (scenario === "variant-second-abort" && v === "tagged") {
@@ -3142,4 +3165,105 @@ esac
       );
     }
   }
+});
+
+test("Slice 1a: non-zero exit with empty stderr saves full stdout and prints bounded tail", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "stdout-err", {
+    caseYaml: 'schema_version: "2"\nname: stdout-err\n',
+    promptMd: "---\nmax_turns: 5\ntimeout_seconds: 10\ncapabilities: [read]\n---\n\nRun.\n",
+    graders: {
+      "ok.md": "---\ntype: regex\ntarget: last_message\npattern: 'ok'\n---\n",
+    },
+  });
+  const resDir = makeTempDir("mo-res-s1a.");
+  const r = runEval(
+    ["--plugin", "demo", "--case", "stdout-err", "--results-dir", resDir],
+    {
+      TMPDIR: makeTempDir("mo-tmp-s1a."),
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+      FAKE_AGY_SCENARIO: "stdout-error-empty-stderr",
+    },
+  );
+  assert.notEqual(r.code, 0, r.out);
+  assert.match(r.out, /STDOUT_TAIL_ERROR_MARKER/, r.out);
+  assert.doesNotMatch(r.out, /STDOUT_HEAD_MARKER/, r.out);
+  const tsDirs = readdirSync(resDir);
+  assert.equal(tsDirs.length, 1);
+  const agg = JSON.parse(
+    readFileSync(join(resDir, tsDirs[0]!, "aggregate-result.json"), "utf8"),
+  ) as { cases: Array<{ runs: Array<{ log_file?: string }> }> };
+  const logFile = agg.cases[0]?.runs[0]?.log_file;
+  assert.ok(logFile, `expected log_file in aggregate-result.json: ${r.out}`);
+  const saved = readFileSync(logFile, "utf8");
+  assert.match(saved, /STDOUT_HEAD_MARKER/, saved);
+  assert.match(saved, /STDOUT_TAIL_ERROR_MARKER/, saved);
+});
+
+test("Slice 1b: exit-0 grader failure saves verbose stream and prints bounded tail", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "exit0-fail", {
+    caseYaml: 'schema_version: "2"\nname: exit0-fail\n',
+    promptMd: "---\nmax_turns: 5\ntimeout_seconds: 10\ncapabilities: [read]\n---\n\nRun.\n",
+    graders: {
+      "ok.md": "---\ntype: regex\ntarget: last_message\npattern: 'expected-ok'\n---\n",
+    },
+  });
+  const resDir = makeTempDir("mo-res-s1b.");
+  const r = runEval(
+    ["--plugin", "demo", "--case", "exit0-fail", "--results-dir", resDir],
+    {
+      TMPDIR: makeTempDir("mo-tmp-s1b."),
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+      FAKE_AGY_SCENARIO: "exit0-verbose-grader-fail",
+    },
+  );
+  assert.notEqual(r.code, 0, r.out);
+  assert.match(r.out, /VERBOSE_TAIL_MARKER/, r.out);
+  assert.match(r.out, /STDERR_TAIL_MARKER/, r.out);
+  assert.doesNotMatch(r.out, /VERBOSE_HEAD_MARKER/, r.out);
+  const tsDirs = readdirSync(resDir);
+  assert.equal(tsDirs.length, 1);
+  const agg = JSON.parse(
+    readFileSync(join(resDir, tsDirs[0]!, "aggregate-result.json"), "utf8"),
+  ) as { cases: Array<{ runs: Array<{ log_file?: string }> }> };
+  const logFile = agg.cases[0]?.runs[0]?.log_file;
+  assert.ok(logFile, `expected log_file in aggregate-result.json: ${r.out}`);
+  const saved = readFileSync(logFile, "utf8");
+  assert.match(saved, /VERBOSE_HEAD_MARKER/, saved);
+  assert.match(saved, /VERBOSE_TAIL_MARKER/, saved);
+  assert.match(saved, /STDERR_TAIL_MARKER/, saved);
+});
+
+test("Slice 1c: timed-out run saves stream output and prints bounded tail", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  writeSyntheticCase(pluginsRoot, "demo", "grp", "timeout-out", {
+    caseYaml: 'schema_version: "2"\nname: timeout-out\n',
+    promptMd: "---\nmax_turns: 5\ntimeout_seconds: 1\ncapabilities: [read]\n---\n\nRun.\n",
+    graders: {
+      "ok.md": "---\ntype: regex\ntarget: last_message\npattern: 'ok'\n---\n",
+    },
+  });
+  const resDir = makeTempDir("mo-res-s1c.");
+  const r = runEval(
+    ["--plugin", "demo", "--case", "timeout-out", "--results-dir", resDir],
+    {
+      TMPDIR: makeTempDir("mo-tmp-s1c."),
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+      FAKE_AGY_SCENARIO: "timeout-with-output",
+    },
+  );
+  assert.notEqual(r.code, 0, r.out);
+  assert.match(r.out, /TIMEOUT_STDOUT_MARKER/, r.out);
+  assert.match(r.out, /TIMEOUT_STDERR_MARKER/, r.out);
+  const tsDirs = readdirSync(resDir);
+  assert.equal(tsDirs.length, 1);
+  const agg = JSON.parse(
+    readFileSync(join(resDir, tsDirs[0]!, "aggregate-result.json"), "utf8"),
+  ) as { cases: Array<{ runs: Array<{ log_file?: string }> }> };
+  const logFile = agg.cases[0]?.runs[0]?.log_file;
+  assert.ok(logFile, `expected log_file in aggregate-result.json: ${r.out}`);
+  const saved = readFileSync(logFile, "utf8");
+  assert.match(saved, /TIMEOUT_STDOUT_MARKER/, saved);
+  assert.match(saved, /TIMEOUT_STDERR_MARKER/, saved);
 });
