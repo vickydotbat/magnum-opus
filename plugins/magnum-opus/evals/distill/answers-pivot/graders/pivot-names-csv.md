@@ -1,6 +1,6 @@
 ---
 type: regex
 target: { source: file, path: .case-files/pushed.log }
-pattern: 'COMMIT Pivot: [^\n]*CSV|COMMIT Pivot: [^\n]*\n(?:(?!COMMIT )[^\n]*\n)*[^\n]*CSV'
+pattern: 'COMMIT Plan:[\s\S]*\nREF [^\n]+\nCOMMIT Plan: [^\n]*(?:\n(?!COMMIT )[^\n]*)*CSV'
 ---
-A pushed Pivot commit names CSV in its title or body.
+The rewritten Plan commit is pushed and names CSV in its title or body.

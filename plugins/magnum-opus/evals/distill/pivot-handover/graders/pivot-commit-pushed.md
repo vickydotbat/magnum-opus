@@ -3,6 +3,6 @@ type: regex
 target:
   source: file
   path: .case-files/pushed.log
-pattern: '(^|\n)COMMIT Pivot: '
+pattern: 'COMMIT Plan:[\s\S]*\nREF [^\n]+\nCOMMIT Plan: '
 ---
-The change is a pushed Pivot commit.
+The rewritten Plan commit is pushed.

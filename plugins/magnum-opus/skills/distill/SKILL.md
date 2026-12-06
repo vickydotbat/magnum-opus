@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 > _Rectificando invenies: settle what the repo already answers, flag only what it leaves open, and leave one screen for the person to approve, parked as one empty commit on its own branch._
 
-A **plan** is one screen: the purpose, the slices, the flags, what is not done, the examples and the risks. It lives only as the `Plan:` commit at the start of its own branch, with no file changes. Changes to it are `Pivot:` commits on top. The person approves the plan, and nothing else before the merge.
+A **plan** is one screen: the purpose, the slices, the flags, what is not done, the examples and the risks. It lives only as the `Plan:` commit at the start of its own branch, with no file changes. Pre-approval changes rewrite `Plan:` in place; build-time changes are `Pivot:` commits on top. The person approves the plan, and nothing else before the merge.
 
 ## Steps
 
@@ -58,8 +58,8 @@ A **plan** is one screen: the purpose, the slices, the flags, what is not done, 
    git log --reverse --format='%h %s%n%n%b' <base>..<name>
    ```
 
-   It lists the plan and its pivots, oldest first.
+   It prints the plan.
 
-   Then show the plan: run `<plugin>/lib/run-ts <plugin>/lib/plan-page.ts <base> <name>`, where `<plugin>` holds `skills/` (check `.agents/plugins/` first). It opens the plan as a page (pivots first, slice graph below) and prints `page: <path>`. When it prints Markdown instead (no browser or opener blocked), put it in the reply verbatim, and open any `page: <path>` outside the sandbox.
+   Then show the plan: run `<plugin>/lib/run-ts <plugin>/lib/plan-page.ts <base> <name>`, where `<plugin>` holds `skills/` (check `.agents/plugins/` first). It opens the plan as a page with a slice graph and prints `page: <path>`. If it prints Markdown instead (no browser or opener blocked), reply with it verbatim, and open any `page: <path>` outside the sandbox.
 
-   Unless the person said they are away, ask about each flag only they can settle, with its pick as the recommended answer. Then ask for approval, or for what to change, naming `/magnum-opus:transmute` as the next command once approved. Each answer or change becomes a `Pivot: <what changed>` commit, empty and pushed, followed by the view command and the plan shown again. Done when the reply holds the view command, the example count and the plan or its page, and every change asked for is a pushed `Pivot:` commit.
+   Unless the person said they are away, ask about each flag only they can settle, with its pick recommended. Then ask for approval, or for what to change, naming `/magnum-opus:transmute` as the next command once approved. Each answer or change amends `Plan:` in place (`--allow-empty`, <= 40 lines, dropping settled flags and updating affected sections) and pushes (`--force-with-lease=<name>:<remote sha>`, if a remote exists), then repeats the view command, example count, and plan. Done when the reply holds the view command, the example count, and the plan or its page, and every requested change is in the pushed `Plan:` commit.
