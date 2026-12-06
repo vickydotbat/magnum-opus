@@ -229,9 +229,10 @@ function main(argv: string[]): number {
     writeFileSync(file, html(plan), { flag: "wx" });
     const [cmd = "xdg-open", ...rest] = opener();
     const rawTimeout = Number(process.env.MO_OPEN_TIMEOUT_MS);
-    const timeout = Number.isFinite(rawTimeout) && rawTimeout > 0
-      ? rawTimeout
-      : 5000;
+    const timeout =
+      Number.isInteger(rawTimeout) && rawTimeout > 0 && rawTimeout <= 0x7fffffff
+        ? rawTimeout
+        : 5000;
     // An opener that stays in the foreground must not hang the handover.
     const r = spawnSync(cmd, [...rest, file], {
       stdio: "ignore",

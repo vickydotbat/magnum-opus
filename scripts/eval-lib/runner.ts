@@ -269,8 +269,8 @@ export function capBytes(text: string, max = PRINTED_FAILURE_BYTES): string {
 export function tailBytes(text: string, max = PRINTED_FAILURE_BYTES): string {
   const bytes = new TextEncoder().encode(text);
   if (bytes.length <= max) return text;
-  let kept = new TextDecoder().decode(bytes.subarray(bytes.length - max));
-  if (kept.startsWith(REPLACEMENT_CHAR)) kept = kept.slice(1);
+  const kept = new TextDecoder().decode(bytes.subarray(bytes.length - max))
+    .replace(/^\uFFFD+/, "");
   return `... [${bytes.length - max} earlier bytes] ${kept}`;
 }
 
@@ -341,7 +341,9 @@ async function runSingleCase(
   const startMs = Date.now();
   const workdir = tracker.createTempDir("mo-eval.");
   const logSlug = sanitizeSlug(
-    `${evalCase.name}${armLabel ? `-${armLabel}` : ""}-run-${runIndex}`,
+    `${evalCase.group}-${evalCase.name}${
+      armLabel ? `-${armLabel}` : ""
+    }-run-${runIndex}`,
   );
   if (options.keepTemp) {
     console.error(`Keeping the run folder in ${workdir}`);

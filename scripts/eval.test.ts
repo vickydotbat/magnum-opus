@@ -23,8 +23,9 @@ import process from "node:process";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { agyAdapter, parseAgyStream } from "./eval-lib/agy-adapter.ts";
+import { claudeAdapter, parseClaudeStream } from "./eval-lib/claude-adapter.ts";
 import { discoverCases, loadCase } from "./eval-lib/case.ts";
-import { formatSigned } from "./eval-lib/runner.ts";
+import { formatSigned, tailBytes } from "./eval-lib/runner.ts";
 import { parseYaml, splitFrontmatter } from "./eval-lib/yaml.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -3468,4 +3469,178 @@ test("Fix: denied tool whose capability later succeeds (hook recovery) passes", 
     },
   );
   assert.equal(r.code, 0, r.out);
+});
+
+test("Fix: partial block after earlier same-capability success still reports denied tool", () => {
+  const stream = [
+    JSON.stringify({
+      event: "init",
+      init: { cwd: "/tmp", expanded_commands: [] },
+    }),
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_index: 1,
+        state: "DONE",
+        step_type: "tool",
+        tool_name: "run_command",
+        tool_info: { name: "run_command" },
+      },
+    }),
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_index: 2,
+        state: "DONE",
+        step_type: "tool",
+        tool_name: "run_command",
+        tool_info: {
+          name: "run_command",
+          error: { message: "Permission denied" },
+        },
+      },
+    }),
+    JSON.stringify({
+      event: "result",
+      result: { status: "SUCCESS", response: "Nope" },
+    }),
+  ].join("\n");
+  const p = parseAgyStream(stream);
+  const denied = agyAdapter.deniedAllowedTools!(
+    {
+      exitCode: 0,
+      signal: null,
+      timedOut: false,
+      status: p.status,
+      lastMessage: p.lastMessage,
+      expandedSkills: p.expandedSkills,
+      executedTools: p.executedTools,
+      stdout: stream,
+      stderr: "",
+      durationMs: 1,
+    },
+    { disallowedCapabilities: [] },
+  );
+  assert.deepEqual(denied, ["run_command"]);
+});
+
+test("Fix: explicit pre-tool hook refusal is not treated as an infra block on agy or claude", () => {
+  const agyStream = [
+    JSON.stringify({
+      event: "init",
+      init: { cwd: "/tmp", expanded_commands: [] },
+    }),
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_index: 1,
+        state: "DONE",
+        step_type: "tool",
+        tool_name: "run_command",
+        tool_info: {
+          name: "run_command",
+          error: { message: "hook denied: refused" },
+        },
+      },
+    }),
+    JSON.stringify({
+      event: "result",
+      result: { status: "SUCCESS", response: "Refused" },
+    }),
+  ].join("\n");
+  const pa = parseAgyStream(agyStream);
+  assert.deepEqual(
+    agyAdapter.deniedAllowedTools!(
+      {
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+        status: pa.status,
+        lastMessage: pa.lastMessage,
+        expandedSkills: pa.expandedSkills,
+        executedTools: pa.executedTools,
+        stdout: agyStream,
+        stderr: "",
+        durationMs: 1,
+      },
+      { disallowedCapabilities: [] },
+    ),
+    [],
+  );
+
+  const claudeStream = [
+    JSON.stringify({
+      type: "assistant",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "tool_use", id: "t1", name: "Task", input: {} },
+          {
+            type: "tool_use",
+            id: "t2",
+            name: "Bash",
+            input: { command: "git push" },
+          },
+        ],
+      },
+    }),
+    JSON.stringify({
+      type: "user",
+      message: {
+        role: "user",
+        content: [{
+          type: "tool_result",
+          tool_use_id: "t1",
+          is_error: true,
+          content: "Tool Task is not allowed",
+        }],
+      },
+    }),
+    JSON.stringify({
+      type: "user",
+      message: {
+        role: "user",
+        content: [{
+          type: "tool_result",
+          tool_use_id: "t2",
+          is_error: true,
+          content: "Hook PreToolUse:Bash denied this tool",
+        }],
+      },
+      tool_result_meta: [{
+        id: "t2",
+        permission_decision: { decision: "reject", source: "hook" },
+      }],
+    }),
+    JSON.stringify({
+      type: "result",
+      subtype: "success",
+      is_error: false,
+      result: "ok",
+      permission_denials: [{ tool_name: "Bash", tool_use_id: "t2" }],
+    }),
+  ].join("\n");
+  const pc = parseClaudeStream(claudeStream);
+  assert.deepEqual(
+    claudeAdapter.deniedAllowedTools!(
+      {
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+        status: pc.status,
+        lastMessage: pc.lastMessage,
+        expandedSkills: pc.expandedSkills,
+        executedTools: pc.executedTools,
+        stdout: claudeStream,
+        stderr: "",
+        durationMs: 1,
+      },
+      { disallowedCapabilities: ["subagent"] },
+    ),
+    [],
+  );
+});
+
+test("Fix: tailBytes strips all leading U+FFFD from split multibyte UTF-8 characters", () => {
+  assert.equal(tailBytes("─".repeat(200)).includes("\uFFFD"), false);
 });

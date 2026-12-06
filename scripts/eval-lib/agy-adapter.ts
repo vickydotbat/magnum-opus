@@ -13,14 +13,15 @@ import {
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import type {
-  AgentRunResult,
-  ExecutedTool,
-  HarnessAdapter,
-  HarnessJudgeOptions,
-  HarnessRunOptions,
-  JudgeVote,
-  PluginMode,
+import {
+  type AgentRunResult,
+  type ExecutedTool,
+  findDeniedAllowedTools,
+  type HarnessAdapter,
+  type HarnessJudgeOptions,
+  type HarnessRunOptions,
+  type JudgeVote,
+  type PluginMode,
 } from "./adapter.ts";
 import type { Capability, EvalCase } from "./case.ts";
 import { parseJudgeVerdict } from "./judge.ts";
@@ -517,25 +518,9 @@ export const agyAdapter: HarnessAdapter = {
 
   deniedAllowedTools(
     result: AgentRunResult,
-    evalCase: EvalCase,
+    evalCase: Pick<EvalCase, "disallowedCapabilities">,
   ): string[] {
-    const disallowed = new Set<string>();
-    for (const cap of evalCase.disallowedCapabilities) {
-      for (const tool of CAPABILITY_TOOLS[cap]) disallowed.add(tool);
-      if (cap === "subagent") disallowed.add("subagent");
-    }
-    const capForTool = (name: string): Capability | undefined =>
-      (Object.keys(CAPABILITY_TOOLS) as Capability[]).find((c) =>
-        CAPABILITY_TOOLS[c].includes(name)
-      );
-    return result.executedTools
-      .filter((t) => {
-        if (!t.denied || disallowed.has(t.name)) return false;
-        const cap = capForTool(t.name);
-        if (cap && this.wasCapabilityExecuted(result, cap)) return false;
-        return true;
-      })
-      .map((t) => t.name);
+    return findDeniedAllowedTools(result, evalCase, CAPABILITY_TOOLS);
   },
 
   wasSkillActivated(

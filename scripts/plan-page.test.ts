@@ -397,3 +397,9 @@ test("--chat skips opener even with a display and prints Markdown only", () => {
   assert.doesNotMatch(r.stdout, /^page: /m);
   assert.match(r.stdout, /^# Sync notes/m);
 });
+
+test("non-integer MO_OPEN_TIMEOUT_MS falls back to default without crashing", () => {
+  const r = run({ DISPLAY: ":0", MO_OPEN: "true", MO_OPEN_TIMEOUT_MS: "50.5" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^page: /m);
+});
