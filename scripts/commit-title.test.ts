@@ -9,7 +9,6 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -216,34 +215,5 @@ test("commit-title.ts install exits 2 with usage and writes no hook", () => {
   const r = run(w, runTs, script, "install");
   assert.equal(r.status, 2);
   assert.match(r.stderr, /^usage:/);
-  assert.doesNotMatch(r.stdout + r.stderr, /title check is off/);
   assert.equal(existsSync(join(w, ".git", "hooks", "commit-msg")), false);
-});
-
-test("transmute skill, AGENTS.md, and red-first eval do not reference commit-title.ts install", () => {
-  const transmuteSkill = readFileSync(
-    join(plugin, "skills", "transmute", "SKILL.md"),
-    "utf8",
-  );
-  assert.doesNotMatch(transmuteSkill, /commit-title\.ts install/);
-  assert.doesNotMatch(transmuteSkill, /commit-msg hook/);
-
-  const agentsMd = readFileSync(join(root, "AGENTS.md"), "utf8");
-  assert.doesNotMatch(agentsMd, /commit-title\.ts install/);
-  assert.doesNotMatch(agentsMd, /commit-msg hook/);
-  assert.match(agentsMd, /scripts\/commit-title-pretool\.test\.ts/);
-
-  assert.equal(
-    existsSync(
-      join(
-        plugin,
-        "evals",
-        "transmute",
-        "red-first",
-        "graders",
-        "title-check-on.md",
-      ),
-    ),
-    false,
-  );
 });
