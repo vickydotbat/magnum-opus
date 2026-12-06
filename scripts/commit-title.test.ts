@@ -1,12 +1,11 @@
 // proves: transmute/find-the-plan
 // proves: transmute/commit-the-slice
-// Checks hooks/commit-title.ts in real repos: the commit-msg hook it installs
-// refuses a title outside the four forms on a plan branch, passes every other
-// branch, and never touches a hook or a config the repo already has.
+// Checks hooks/commit-title.ts rule helpers and `check` CLI in real repos:
+// refuses a title outside the five forms on a plan branch, passes every other
+// branch, and never touches .git/hooks.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -19,15 +18,20 @@ import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import {
+  forms,
+  onPlanBranch,
+  steer,
+  titleOf,
+  titleOk,
+} from "../plugins/magnum-opus/hooks/commit-title.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const plugin = join(root, "plugins", "magnum-opus");
 const runTs = join(plugin, "lib", "run-ts");
 const script = join(plugin, "hooks", "commit-title.ts");
 const dirs: string[] = [];
-const roDirs: string[] = [];
 after(() => {
-  for (const d of roDirs) chmodSync(d, 0o755);
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
 });
 
@@ -50,9 +54,11 @@ const git = (cwd: string, ...a: string[]) => {
   assert.equal(r.status, 0, r.stderr);
   return r.stdout.trim();
 };
-const commit = (cwd: string, title: string) =>
-  run(cwd, "git", "commit", "-q", "--allow-empty", "-m", title);
-const install = (cwd: string) => run(cwd, runTs, script, "install");
+const checkMsg = (cwd: string, message: string) => {
+  const f = join(cwd, "..", "msg");
+  writeFileSync(f, message);
+  return run(cwd, runTs, script, "check", f);
+};
 
 // A repo with a default branch on its origin, as the build step finds it.
 function repo(): string {
@@ -72,16 +78,13 @@ function planRepo(): string {
   const w = repo();
   git(w, "switch", "-q", "-c", "a-plan");
   git(w, "commit", "-q", "--allow-empty", "-m", "Plan: something a user sees");
-  assert.equal(install(w).status, 0);
   return w;
 }
-const hookFile = (w: string) =>
-  join(w, git(w, "rev-parse", "--git-path", "hooks"), "commit-msg");
 
-test("on a plan branch, fixed stuff is refused with the five forms", () => {
+test("on a plan branch, fixed stuff exits 1 with the five forms and leaves .git/hooks untouched", () => {
   const w = planRepo();
-  const r = commit(w, "fixed stuff");
-  assert.notEqual(r.status, 0);
+  const r = checkMsg(w, "fixed stuff\n");
+  assert.equal(r.status, 1);
   for (
     const form of [
       "Plan: ",
@@ -93,64 +96,39 @@ test("on a plan branch, fixed stuff is refused with the five forms", () => {
   ) {
     assert.match(r.stderr, new RegExp(form.replace(/[<>]/g, ".")));
   }
-  assert.equal(
-    git(w, "log", "-1", "--format=%s"),
-    "Plan: something a user sees",
-  );
+  assert.equal(existsSync(join(w, ".git", "hooks", "commit-msg")), false);
 });
 
-test("on a plan branch, each of the four forms commits", () => {
+test("on a plan branch, all five valid forms exit 0 and pass titleOk", () => {
   const w = planRepo();
+  assert.equal(onPlanBranch(w), true);
+  assert.equal(forms.length, 5);
   for (
     const t of [
+      "Plan: another purpose",
       "Fix: empty input crashes the parser",
       "Slice 1 of 2: a user sees a thing",
+      "Red 1 of 3: add failing test",
+      "Red 2 of 2: x",
       "Pivot: the second slice goes",
       "Slice 2 of 2: a user sees another",
     ]
   ) {
-    const r = commit(w, t);
+    assert.equal(titleOk(t), true, t);
+    const r = checkMsg(w, `${t}\n`);
     assert.equal(r.status, 0, t + ": " + r.stderr);
   }
 });
 
-test("on a plan branch, a Red commit numbered within its total commits", () => {
+test("invalid forms and out-of-range Slice/Red numbers fail titleOk and exit 1", () => {
   const w = planRepo();
-  for (const t of ["Red 1 of 3: add failing test", "Red 2 of 2: x"]) {
-    const r = commit(w, t);
-    assert.equal(r.status, 0, t + ": " + r.stderr);
-  }
-});
-
-test("a Red commit numbered past its total, at zero, or with no summary, is refused", () => {
-  const w = planRepo();
-  const r = commit(w, "Red 4 of 3: x");
-  assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /Red .n. of .total.: /);
   for (
     const t of [
+      "Red 4 of 3: x",
       "Red 0 of 2: x",
       "Red 3 of 2: x",
       "Red 1 of 2:",
       "Red 1 of 2:  ",
-    ]
-  ) {
-    assert.notEqual(commit(w, t).status, 0, t);
-  }
-});
-
-test("on a branch with no Plan commit, a Red title of any number commits", () => {
-  const w = repo();
-  assert.equal(install(w).status, 0);
-  git(w, "switch", "-q", "-c", "not-a-plan");
-  assert.equal(commit(w, "Red 4 of 3: x").status, 0);
-  assert.equal(commit(w, "Red 1 of 3: add failing test").status, 0);
-});
-
-test("a slice numbered past its total, or a form with no words, is refused", () => {
-  const w = planRepo();
-  for (
-    const t of [
       "Slice 3 of 2: too far",
       "Slice 0 of 2: none",
       "Pivot:",
@@ -158,8 +136,12 @@ test("a slice numbered past its total, or a form with no words, is refused", () 
       "plan: lower case",
     ]
   ) {
-    assert.notEqual(commit(w, t).status, 0, t);
+    assert.equal(titleOk(t), false, t);
+    const r = checkMsg(w, `${t}\n`);
+    assert.equal(r.status, 1, t);
+    assert.match(r.stderr, /Plan: /);
   }
+  assert.match(steer("bad"), /commit-title: "bad"/);
 });
 
 test("git's own titles pass: merges, fixups, squashes, amends, reverts and reapplies", () => {
@@ -175,132 +157,28 @@ test("git's own titles pass: merges, fixups, squashes, amends, reverts and reapp
       "Squashed commit of the following:",
     ]
   ) {
-    assert.equal(commit(w, t).status, 0, t);
+    assert.equal(titleOk(t), true, t);
+    assert.equal(checkMsg(w, `${t}\n`).status, 0, t);
   }
 });
 
 test("comment lines and blank lines before the title are skipped", () => {
   const w = planRepo();
-  const msg = join(w, "..", "msg");
-  writeFileSync(msg, "# a comment\n\nfixed stuff\n");
-  assert.notEqual(
-    run(w, "git", "commit", "-q", "--allow-empty", "-F", msg).status,
-    0,
-  );
-  writeFileSync(msg, "# a comment\n\nFix: the thing\n");
-  assert.equal(
-    run(w, "git", "commit", "-q", "--allow-empty", "-F", msg).status,
-    0,
-  );
+  assert.equal(titleOf("# a comment\n\nfixed stuff\n"), "fixed stuff");
+  assert.equal(checkMsg(w, "# a comment\n\nfixed stuff\n").status, 1);
+  assert.equal(checkMsg(w, "# a comment\n\nFix: the thing\n").status, 0);
 });
 
-test("on a branch with no Plan commit, fixed stuff commits", () => {
+test("on a branch with no Plan commit, any title passes and onPlanBranch is false", () => {
   const w = repo();
-  assert.equal(install(w).status, 0);
   git(w, "switch", "-q", "-c", "not-a-plan");
-  assert.equal(commit(w, "fixed stuff").status, 0);
+  assert.equal(onPlanBranch(w), false);
+  assert.equal(checkMsg(w, "fixed stuff\n").status, 0);
+  assert.equal(checkMsg(w, "Red 4 of 3: x\n").status, 0);
   git(w, "commit", "-q", "--allow-empty", "-m", "more");
-  assert.equal(commit(w, "Plan: late, so not a plan branch").status, 0);
-  assert.equal(commit(w, "fixed stuff again").status, 0);
-});
-
-test("a commit-msg hook the repo already has stays byte for byte, and the check says it is off", () => {
-  const w = repo();
-  const f = hookFile(w);
-  const own = "#!/bin/sh\n# the repo's own\nexit 0\n";
-  writeFileSync(f, own, { mode: 0o755 });
-  const r = install(w);
-  assert.equal(r.status, 0);
-  assert.match(r.stdout + r.stderr, /off/);
-  assert.equal(readFileSync(f, "utf8"), own);
-});
-
-test("with core.hooksPath set, nothing is written and the config stays as it was", () => {
-  const w = repo();
-  git(w, "config", "core.hooksPath", "elsewhere");
-  const before = readFileSync(join(w, ".git", "config"), "utf8");
-  const r = install(w);
-  assert.equal(r.status, 0);
-  assert.match(r.stdout + r.stderr, /off/);
-  assert.equal(existsSync(join(w, "elsewhere", "commit-msg")), false);
-  assert.equal(existsSync(join(w, ".git", "hooks", "commit-msg")), false);
-  assert.equal(readFileSync(join(w, ".git", "config"), "utf8"), before);
-});
-
-test("installing again rewrites only its own hook, to the same bytes", () => {
-  const w = planRepo();
-  const first = readFileSync(hookFile(w), "utf8");
-  assert.equal(install(w).status, 0);
-  assert.equal(readFileSync(hookFile(w), "utf8"), first);
-});
-
-test("when the plugin moves, the hook passes every commit and says so once", () => {
-  const w = planRepo();
-  const f = hookFile(w);
-  const moved = readFileSync(f, "utf8").split(plugin).join(
-    join(w, "..", "gone"),
-  );
-  writeFileSync(f, moved, { mode: 0o755 });
-  const a = commit(w, "fixed stuff");
-  assert.equal(a.status, 0);
-  assert.match(a.stderr, /again/);
-  const b = commit(w, "fixed stuff");
-  assert.equal(b.status, 0);
-  assert.equal(b.stderr.trim(), "");
-});
-
-test("a hooksPath only the shell sets, as a sandbox does, still gets the hook, and says hooks are off here", () => {
-  const w = repo();
-  const r = spawnSync(runTs, [script, "install"], {
-    cwd: w,
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      GIT_CONFIG_COUNT: "1",
-      GIT_CONFIG_KEY_0: "core.hooksPath",
-      GIT_CONFIG_VALUE_0: "/dev/null",
-    },
-  });
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /turns git hooks off/);
-  assert.match(
-    readFileSync(hookFile(w), "utf8"),
-    /magnum-opus commit-title hook/,
-  );
-});
-
-test("a hooks folder this shell cannot write leaves the check off, with the command to put it in", () => {
-  const w = repo();
-  // A file where the folder goes stops every writer, root included, as a
-  // read-only mount does; a chmod would not stop root.
-  const hooks = join(w, ".git", "hooks");
-  rmSync(hooks, { recursive: true, force: true });
-  writeFileSync(hooks, "");
-  const r = install(w);
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /off/);
-  assert.match(
-    r.stdout,
-    /commit-title\.ts' 'install'|commit-title\.ts' install/,
-  );
-  assert.equal(readFileSync(hooks, "utf8"), "");
-});
-
-test("a hooksPath the shell sets does not hide one the repo sets: nothing is written", () => {
-  const w = repo();
-  git(w, "config", "core.hooksPath", "elsewhere");
-  const r = spawnSync(runTs, [script, "install"], {
-    cwd: w,
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      GIT_CONFIG_COUNT: "1",
-      GIT_CONFIG_KEY_0: "core.hooksPath",
-      GIT_CONFIG_VALUE_0: "/dev/null",
-    },
-  });
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /off/);
+  git(w, "commit", "-q", "--allow-empty", "-m", "Plan: late, so not a plan");
+  assert.equal(onPlanBranch(w), false);
+  assert.equal(checkMsg(w, "fixed stuff again\n").status, 0);
   assert.equal(existsSync(join(w, ".git", "hooks", "commit-msg")), false);
 });
 
@@ -329,62 +207,43 @@ test("a merged-in branch with older commits does not hide the Plan commit", () =
   assert.equal(old.status, 0, old.stderr);
   git(w, "switch", "-q", "a-plan");
   git(w, "merge", "-q", "--no-edit", "--no-ff", "side");
-  assert.notEqual(commit(w, "fixed stuff").status, 0);
+  assert.equal(onPlanBranch(w), true);
+  assert.equal(checkMsg(w, "fixed stuff\n").status, 1);
 });
 
-test("with no default branch to compare against, install says the check is off and how to turn it on", () => {
+test("commit-title.ts install exits 2 with usage and writes no hook", () => {
   const w = repo();
-  git(w, "remote", "set-head", "origin", "-d");
-  const r = install(w);
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /off/);
-  assert.match(r.stdout, /git remote set-head origin --auto/);
+  const r = run(w, runTs, script, "install");
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /^usage:/);
+  assert.doesNotMatch(r.stdout + r.stderr, /title check is off/);
+  assert.equal(existsSync(join(w, ".git", "hooks", "commit-msg")), false);
 });
 
-test("Slice 3: unused todo and memory files are deleted and commit-title works standalone", () => {
-  assert.equal(existsSync(join(plugin, "lib", "todo.ts")), false);
-  assert.equal(existsSync(join(plugin, "lib", "memory.ts")), false);
-  assert.equal(existsSync(join(root, "scripts", "memory.test.ts")), false);
-  const w = repo();
-  const r = install(w);
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /on for plan branches/);
-});
+test("transmute skill, AGENTS.md, and red-first eval do not reference commit-title.ts install", () => {
+  const transmuteSkill = readFileSync(
+    join(plugin, "skills", "transmute", "SKILL.md"),
+    "utf8",
+  );
+  assert.doesNotMatch(transmuteSkill, /commit-title\.ts install/);
+  assert.doesNotMatch(transmuteSkill, /commit-msg hook/);
 
-test("Example 2: read-only .git/hooks with absent or stale commit-msg exits 0 silently without manual-terminal instruction", () => {
-  const absent = repo();
-  const absentHooks = join(absent, ".git", "hooks");
-  chmodSync(absentHooks, 0o555);
-  roDirs.push(absentHooks);
-  const r1 = install(absent);
-  assert.equal(r1.status, 0, r1.stderr);
-  assert.equal(r1.stdout.trim(), "");
-  assert.equal(r1.stderr.trim(), "");
+  const agentsMd = readFileSync(join(root, "AGENTS.md"), "utf8");
+  assert.doesNotMatch(agentsMd, /commit-title\.ts install/);
+  assert.doesNotMatch(agentsMd, /commit-msg hook/);
+  assert.match(agentsMd, /scripts\/commit-title-pretool\.test\.ts/);
 
-  const stale = repo();
-  const staleHooks = join(stale, ".git", "hooks");
-  const staleFile = join(staleHooks, "commit-msg");
-  const staleText = "#!/bin/sh\n# magnum-opus commit-title hook\n# stale\n";
-  writeFileSync(staleFile, staleText, { mode: 0o755 });
-  chmodSync(staleFile, 0o444);
-  chmodSync(staleHooks, 0o555);
-  roDirs.push(staleHooks);
-  const r2 = install(stale);
-  assert.equal(r2.status, 0, r2.stderr);
-  assert.equal(r2.stdout.trim(), "");
-  assert.equal(r2.stderr.trim(), "");
-  assert.equal(readFileSync(staleFile, "utf8"), staleText);
-});
-
-test("read-only .git/hooks with matching commit-msg never writes and says the check is on", () => {
-  const w = repo();
-  assert.equal(install(w).status, 0);
-  const hooks = join(w, ".git", "hooks");
-  const file = join(hooks, "commit-msg");
-  chmodSync(file, 0o444);
-  chmodSync(hooks, 0o555);
-  roDirs.push(hooks);
-  const r = install(w);
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /on for plan branches/);
+  assert.equal(
+    existsSync(
+      join(
+        plugin,
+        "evals",
+        "transmute",
+        "red-first",
+        "graders",
+        "title-check-on.md",
+      ),
+    ),
+    false,
+  );
 });
