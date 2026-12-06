@@ -398,4 +398,9 @@ test("Slice 2: AGENTS.md has no stale assay skill references, and distill/transm
     false,
     "transmute should point to distill for <plugin>, not copy lookup",
   );
+  assert.match(
+    transmute,
+    /Properties.*Edges|Edges.*Properties/s,
+    "transmute should instruct Red to build Properties invariants and Edges",
+  );
 });
