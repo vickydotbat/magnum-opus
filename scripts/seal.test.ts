@@ -20,6 +20,7 @@ import {
   formatPrBody,
   hasClosingLine,
   preLandGuard,
+  squashBranch,
 } from "../plugins/magnum-opus/lib/seal.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -1757,6 +1758,380 @@ esac
     assert.match(bodyText, /^Closes #42$/m);
     assert.match(bodyText, /^Closes PROJ-123$/m);
     assert.match(readFileSync(ghLog, "utf8"), /GH issue comment 42/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("Slice 2: pre-land requires Closes for completed and Refs for blocked-pivot tickets (#1, A-1, PROJ-12, group/sub/repo#1)", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    git(dir, "switch", "-c", "feat-tickets");
+    git(
+      dir,
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Plan: work on tickets",
+      "-m",
+      "Ticket: #1, A-1, PROJ-12, group/sub/repo#1",
+    );
+    git(
+      dir,
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Pivot: Blocked on upstream",
+      "-m",
+      "Blocker: waiting\nTicket: #2, A-2, PROJ-99, group/sub/repo#2",
+    );
+    writeFileSync(join(dir, "work.txt"), "ok\n");
+    git(dir, "add", "work.txt");
+    git(dir, "commit", "-m", "Slice 1 of 1: done");
+
+    const missing = preLandGuard({
+      repoDir: dir,
+      base: "origin/main",
+      body: "## What changes\n\nDone.\n",
+    });
+    assert.equal(missing.ok, false);
+    for (const t of ["#1", "A-1", "PROJ-12", "group/sub/repo#1"]) {
+      assert.ok(
+        missing.errors.some((e) => e.includes(`Closes ${t}`)),
+        `expected Closes error for ${t}, got: ${missing.errors.join("\n")}`,
+      );
+    }
+
+    const ok = preLandGuard({
+      repoDir: dir,
+      base: "origin/main",
+      body: [
+        "## What changes",
+        "",
+        "Done.",
+        "",
+        "Closes #1",
+        "Closes A-1",
+        "Closes PROJ-12",
+        "Closes group/sub/repo#1",
+        "Refs #2",
+        "Refs A-2",
+        "Refs PROJ-99",
+        "Refs group/sub/repo#2",
+        "",
+      ].join("\n"),
+    });
+    assert.equal(ok.ok, true, ok.errors.join("\n"));
+  } finally {
+    cleanup();
+  }
+});
+
+test("Slice 2: seal.ts pr on Gitea repo verifies #1 is open and creates PR via tea with Closes #1 and </dev/null", () => {
+  const { dir, bare, cleanup } = makeTempRepo();
+  try {
+    git(
+      dir,
+      "remote",
+      "set-url",
+      "origin",
+      "https://gitea.example.invalid/acme/app.git",
+    );
+    git(dir, "remote", "set-url", "--push", "origin", bare);
+    git(dir, "switch", "-c", "feat-gitea");
+    git(
+      dir,
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Plan: fix #1",
+      "-m",
+      "Ticket: #1",
+    );
+    writeFileSync(join(dir, "fix.txt"), "ok\n");
+    git(dir, "add", "fix.txt");
+    git(dir, "commit", "-m", "Slice 1 of 1: fixed");
+    git(dir, "push", "-u", "origin", "feat-gitea");
+
+    const binDir = join(dir, "..", "tea-bin");
+    mkdirSync(binDir, { recursive: true });
+    const teaLog = join(dir, "..", "tea.log");
+    const prBodyFile = join(dir, "..", "tea-body.txt");
+    writeFileSync(
+      join(binDir, "gh"),
+      "#!/bin/sh\necho 'gh must not be called on Gitea repo' >&2\nexit 99\n",
+    );
+    chmodSync(join(binDir, "gh"), 0o755);
+    writeFileSync(
+      join(binDir, "tea"),
+      `#!/bin/sh
+if [ -t 0 ]; then
+  echo 'tea received TTY stdin instead of /dev/null' >&2
+  exit 98
+fi
+echo "TEA $*" >> '${teaLog}'
+if [ "$1" = "issues" ] && [ "$2" = "1" ]; then
+  echo '{"index":1,"state":"open"}'
+  exit 0
+fi
+if [ "$1" = "pulls" ] && [ "$2" = "create" ]; then
+  shift 2
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --description|-d) printf '%s' "$2" > '${prBodyFile}'; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  echo 'https://gitea.example.invalid/acme/app/pulls/1'
+  exit 0
+fi
+if [ "$1" = "comment" ]; then
+  exit 0
+fi
+exit 1
+`,
+    );
+    chmodSync(join(binDir, "tea"), 0o755);
+
+    const r = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "pr",
+        "--repo",
+        dir,
+        "--base",
+        "origin/main",
+        "--branch",
+        "feat-gitea",
+        "--title",
+        "Fix #1",
+        "--what",
+        "Fixed `fix.txt`.",
+        "--why",
+        "Bug.",
+        "--proof",
+        "Ok.",
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
+      },
+    );
+    assert.equal(
+      r.status,
+      0,
+      `seal pr on Gitea failed: ${r.stderr}\n${r.stdout}`,
+    );
+    assert.match(
+      r.stdout,
+      /https:\/\/gitea\.example\.invalid\/acme\/app\/pulls\/1/,
+    );
+    assert.match(readFileSync(prBodyFile, "utf8"), /^Closes #1$/m);
+    assert.match(readFileSync(teaLog, "utf8"), /TEA issues 1/);
+    assert.match(readFileSync(teaLog, "utf8"), /TEA pulls create/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("Slice 2: multi-forge templates (.gitlab, .gitea), glab PR, and Gitea+Plane AGENTS.md routing", () => {
+  const { dir, bare, cleanup } = makeTempRepo();
+  try {
+    rmSync(join(dir, ".github"), { recursive: true, force: true });
+    mkdirSync(join(dir, ".gitlab", "merge_request_templates"), {
+      recursive: true,
+    });
+    writeFileSync(
+      join(dir, ".gitlab", "merge_request_templates", "Default.md"),
+      "## What changes\n\n## Why\n\n## Proof\n",
+    );
+    const glBody = formatPrBody({
+      repoDir: dir,
+      what: "w",
+      why: "y",
+      proof: "p",
+    });
+    assert.match(glBody, /## What changes\n\nw/);
+
+    rmSync(join(dir, ".gitlab"), { recursive: true, force: true });
+    mkdirSync(join(dir, ".gitea"), { recursive: true });
+    writeFileSync(
+      join(dir, ".gitea", "pull_request_template.md"),
+      "## What changes\n\n## Why\n\n## Proof\n",
+    );
+    const gtBody = formatPrBody({
+      repoDir: dir,
+      what: "w2",
+      why: "y2",
+      proof: "p2",
+    });
+    assert.match(gtBody, /## What changes\n\nw2/);
+
+    // Gitea + Plane repo: tea creates PR, but never checks or comments on Plane ticket PROJ-12 or #1
+    git(
+      dir,
+      "remote",
+      "set-url",
+      "origin",
+      "https://gitea.example.invalid/acme/app.git",
+    );
+    git(dir, "remote", "set-url", "--push", "origin", bare);
+    writeFileSync(
+      join(dir, "AGENTS.md"),
+      "# Repo\n\nTracker: Plane (close-on-merge only).\n",
+    );
+    git(dir, "add", "AGENTS.md");
+    git(dir, "commit", "-m", "Add AGENTS.md");
+    git(dir, "push", "origin", "main");
+
+    git(dir, "switch", "-c", "feat-plane");
+    git(
+      dir,
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Plan: fix PROJ-12",
+      "-m",
+      "Ticket: PROJ-12",
+    );
+    writeFileSync(join(dir, "p.txt"), "ok\n");
+    git(dir, "add", "p.txt");
+    git(dir, "commit", "-m", "Slice 1 of 1: done");
+    git(dir, "push", "-u", "origin", "feat-plane");
+
+    const binDir = join(dir, "..", "plane-bin");
+    mkdirSync(binDir, { recursive: true });
+    const teaLog = join(dir, "..", "plane-tea.log");
+    writeFileSync(
+      join(binDir, "tea"),
+      `#!/bin/sh
+echo "TEA $*" >> '${teaLog}'
+if [ "$1" = "pulls" ] && [ "$2" = "create" ]; then
+  echo 'https://gitea.example.invalid/acme/app/pulls/2'
+  exit 0
+fi
+echo "unexpected tea call: $*" >&2
+exit 97
+`,
+    );
+    chmodSync(join(binDir, "tea"), 0o755);
+    const rPlane = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "pr",
+        "--repo",
+        dir,
+        "--base",
+        "origin/main",
+        "--branch",
+        "feat-plane",
+        "--title",
+        "Fix PROJ-12",
+        "--body",
+        "## Summary\n\nDone.\n\nCloses PROJ-12\n",
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
+      },
+    );
+    assert.equal(rPlane.status, 0, `Gitea+Plane pr failed: ${rPlane.stderr}`);
+    assert.doesNotMatch(readFileSync(teaLog, "utf8"), /TEA issues/);
+    assert.doesNotMatch(readFileSync(teaLog, "utf8"), /TEA comment/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("Fix: glab PR verifies open tickets and comments on MR creation, and squashBranch preserves Refs for blocked-pivot tickets", () => {
+  const { dir, bare, cleanup } = makeTempRepo();
+  try {
+    git(dir, "remote", "set-url", "origin", "https://gitlab.com/acme/app.git");
+    git(dir, "remote", "set-url", "--push", "origin", bare);
+    git(dir, "switch", "-c", "feat-glab");
+    git(
+      dir,
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Plan: fix #1 and #2",
+      "-m",
+      "Ticket: #1, #2",
+    );
+    git(
+      dir,
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Pivot: Blocked on #2",
+      "-m",
+      "Blocker: upstream\nTicket: #2",
+    );
+    writeFileSync(join(dir, "g.txt"), "ok\n");
+    git(dir, "add", "g.txt");
+    git(dir, "commit", "-m", "Slice 1 of 1: done");
+
+    squashBranch({
+      repoDir: dir,
+      base: "origin/main",
+      branch: "feat-glab",
+      title: "Fix #1",
+      body: "Done.",
+    });
+    const squashedMsg = git(dir, "log", "-1", "--format=%B");
+    assert.match(squashedMsg, /^Closes #1$/m);
+    assert.match(squashedMsg, /^Refs #2$/m);
+
+    const binDir = join(dir, "..", "glab-bin");
+    mkdirSync(binDir, { recursive: true });
+    const glabLog = join(dir, "..", "glab.log");
+    writeFileSync(
+      join(binDir, "glab"),
+      `#!/bin/sh
+echo "GLAB $*" >> '${glabLog}'
+if [ "$1" = "issue" ] && [ "$2" = "view" ]; then
+  echo '{"state":"opened"}'
+  exit 0
+fi
+if [ "$1" = "mr" ] && [ "$2" = "create" ]; then
+  echo 'https://gitlab.com/acme/app/-/merge_requests/1'
+  exit 0
+fi
+if [ "$1" = "issue" ] && [ "$2" = "note" ]; then
+  exit 0
+fi
+exit 0
+`,
+    );
+    chmodSync(join(binDir, "glab"), 0o755);
+    const rGlab = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "pr",
+        "--repo",
+        dir,
+        "--base",
+        "origin/main",
+        "--branch",
+        "feat-glab",
+        "--title",
+        "Fix #1",
+        "--body",
+        "## Summary\n\nDone.\n\nCloses #1\n",
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
+      },
+    );
+    assert.equal(rGlab.status, 0, `glab pr failed: ${rGlab.stderr}`);
+    const log = readFileSync(glabLog, "utf8");
+    assert.match(log, /GLAB issue view 1/);
+    assert.match(log, /GLAB mr create/);
+    assert.match(log, /GLAB issue note 1 --message/);
   } finally {
     cleanup();
   }

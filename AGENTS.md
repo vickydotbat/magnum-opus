@@ -55,6 +55,8 @@ A hook or a test reads state: the branch, the files, the exit code, a line's for
 
 YAGNI: a regression check guards behaviour a later change could break, read from state. A wording or choice already reversed gets no test that quotes it.
 
+Guardrails from corrections: every review finding or human correction becomes a permanent guardrail (hook, test, or CI check) before landing, never a one-off prose reminder. `scripts/front-to-back.test.ts` and `scripts/seal.test.ts` prove the repo's gates.
+
 ## Names
 
 - Typed names: a skill a person types takes an alchemy term an agent already knows (`distill`, `transmute`).
@@ -90,7 +92,7 @@ Run `scripts/check` before every push. `scripts/check` formats, lints and type-c
 
 Run eval cases only through `scripts/eval`, a portable TypeScript runner targeting schema v2 cases with isolated temp repos and writable workspaces. `scripts/eval.test.ts` proves it.
 
-A push that changes a plugin's hooks or lib waits until `scripts/eval --front-to-back` passes on its commit. That run loads every plugin from the commit itself and runs the cases tagged `front-to-back`. `scripts/check` installs the pre-push hook that waits, and `scripts/front-to-back.test.ts` proves it.
+Every pull request requires `scripts/eval --front-to-back` to pass on its `HEAD` commit, and any new feature or skill change includes a `front-to-back` eval case. That run loads every plugin from the commit itself and runs the cases tagged `front-to-back`. `scripts/check` installs the pre-push hook that waits on every push, and `scripts/front-to-back.test.ts` proves it.
 
 ## Scripts and hooks
 

@@ -169,8 +169,8 @@ export function smokeHooks(pluginsDir: string): string[] {
   return failures;
 }
 
-// Reads git's pre-push lines and refuses when a pushed commit changes a
-// plugin's hooks or lib and no run has passed on its plugins tree.
+// Reads git's pre-push lines and refuses when a push has unpushed commits and
+// no front-to-back run has passed on its plugins tree.
 export function prePush(
   repo: string,
   remote: string,
@@ -181,23 +181,21 @@ export function prePush(
     if (!local || ZERO.test(local)) continue; // a delete
     const known = remoteSha && !ZERO.test(remoteSha) &&
       git(repo, ["cat-file", "-e", `${remoteSha}^{commit}`]).ok;
-    const changed = git(repo, [
+    const commits = git(repo, [
       "log",
-      "--format=",
-      "--name-only",
+      "--format=%H",
       local,
       ...(known ? [`^${remoteSha}`] : []),
       "--not",
       `--remotes=${remote}`,
-    ]).out.split("\n");
-    const hit = changed.find((f) => TRIGGER.test(f));
-    if (!hit) continue;
+    ]).out.trim();
+    if (!commits) continue;
     const tree = git(repo, ["rev-parse", "--verify", `${local}:plugins`]).out;
-    if (tree && hasRecord(repo, tree)) continue;
+    if (!tree || hasRecord(repo, tree)) continue;
     return {
       ok: false,
       message:
-        `front-to-back: refused. This push changes ${hit}, part of a plugin's hooks or lib, and no front-to-back run has passed on its plugins. ` +
+        `front-to-back: refused. Every pull request requires a passing front-to-back run on its plugins tree. ` +
         `Run scripts/eval --front-to-back with ${
           local.slice(0, 12)
         } checked out, which runs each skill in a mock project on that commit's own plugins, then push again.`,

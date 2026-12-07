@@ -413,3 +413,26 @@ test("Slice 2: AGENTS.md has no stale assay skill references, and distill/transm
     "transmute/properties-red-first eval should exist to verify Properties invariants and Edges",
   );
 });
+
+test("Slice 3: distill, transmute, assay, and seal wire tracker lifecycle and stay under word ceilings", () => {
+  const skill = (name: string) =>
+    readFileSync(
+      join(root, "plugins", "magnum-opus", "skills", name, "SKILL.md"),
+      "utf8",
+    );
+  const words = (s: string) => s.trim().split(/\s+/).length;
+  const distill = skill("distill");
+  const transmute = skill("transmute");
+  const assay = skill("assay");
+  const seal = skill("seal");
+
+  assert.ok(words(distill) < 920, `distill words: ${words(distill)}`);
+  assert.ok(words(transmute) < 846, `transmute words: ${words(transmute)}`);
+  assert.match(distill, /tracker\.ts/);
+  assert.match(distill, /Ticket:/);
+  assert.match(transmute, /tracker\.ts/);
+  assert.match(assay, /tracker\.ts/);
+  assert.match(assay, /lens/);
+  assert.match(seal, /tracker\.ts/);
+  assert.match(seal, /close-on-merge|Closes/i);
+});

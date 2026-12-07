@@ -283,14 +283,15 @@ test("Slice 1: a run that loads a plugin from outside the branch fails", () => {
   assert.notEqual(refused.code, 0, "a failed run let the push through");
 });
 
-test("Slice 1: each place a plugin's hooks live makes a push wait for the run, and a skill change does not", () => {
+test("Slice 1: every push with unpushed commits waits for the front-to-back run, including skill and non-plugin changes", () => {
   const top = fixture();
   const cases: [string, boolean][] = [
     ["plugins/hermetic/hooks/hooks.json", true],
     ["plugins/hermetic/lib/run-ts", true],
     ["plugins/hermetic/hooks.json", true],
     ["plugins/magnum-opus/hooks/commit-title.ts", true],
-    ["plugins/magnum-opus/skills/distill/SKILL.md", false],
+    ["plugins/magnum-opus/skills/distill/SKILL.md", true],
+    ["scripts/front-to-back.ts", true],
   ];
   for (const [i, [file, waits]] of cases.entries()) {
     change(top, `b${i}`, file, "\n");
