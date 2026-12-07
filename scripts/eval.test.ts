@@ -3541,6 +3541,48 @@ test("Fix: partial block after earlier same-capability success still reports den
   assert.deepEqual(denied, ["run_command"]);
 });
 
+test("Fix: a failed schedule timer is not treated as an infra block on agy", () => {
+  const stream = [
+    JSON.stringify({
+      event: "init",
+      init: { cwd: "/tmp", expanded_commands: [] },
+    }),
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_index: 1,
+        state: "ERROR",
+        step_type: "tool",
+        tool_name: "schedule",
+        tool_info: { name: "schedule", error: { message: "timer failed" } },
+      },
+    }),
+    JSON.stringify({
+      event: "result",
+      result: { status: "SUCCESS", response: "ok" },
+    }),
+  ].join("\n");
+  const p = parseAgyStream(stream);
+  assert.deepEqual(
+    agyAdapter.deniedAllowedTools!(
+      {
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+        status: p.status,
+        lastMessage: p.lastMessage,
+        expandedSkills: p.expandedSkills,
+        executedTools: p.executedTools,
+        stdout: stream,
+        stderr: "",
+        durationMs: 1,
+      },
+      { disallowedCapabilities: [] },
+    ),
+    [],
+  );
+});
+
 test("Fix: explicit pre-tool hook refusal is not treated as an infra block on agy or claude", () => {
   const agyStream = [
     JSON.stringify({

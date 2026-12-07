@@ -97,6 +97,8 @@ export function findDeniedAllowedTools(
   for (let i = 0; i < result.executedTools.length; i++) {
     const t = result.executedTools[i];
     if (!t || !t.denied || disallowed.has(t.name)) continue;
+    // A timer the agent sets while it waits on a subagent is no capability.
+    if (t.name === "schedule") continue;
     if (t.detail && HOOK_REFUSAL_PREFIX.test(t.detail)) continue;
     const cap = capForTool(t.name);
     if (cap) {
