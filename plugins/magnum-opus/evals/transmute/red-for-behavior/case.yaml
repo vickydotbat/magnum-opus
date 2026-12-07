@@ -1,0 +1,11 @@
+# Given a parked three-slice plan in a repo that declares nothing, covering:
+# (1) asset-plus-data cleanup, (2) a code fix in an already-tested file, and
+# (3) a mixed code-plus-deletion slice
+# When the person types transmute with the plan's branch
+# Then Slice 1 commits without a Red commit or throwaway test, Slice 2 and
+# Slice 3 commit Red first for behavioral code only, and all checks pass
+schema_version: "2"
+name: red-for-behavior
+proves: [transmute/red, transmute/commit-the-slice]
+context:
+  scaffold_script: scaffold.sh
