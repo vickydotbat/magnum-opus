@@ -325,6 +325,7 @@ function shellQuote(arg: string): string {
 
 export const agyAdapter: HarnessAdapter = {
   name: "agy",
+  defaultJudgeModel: "gemini-4-hydrogen-low",
 
   checkPluginCompatibility(pluginDir: string, pluginName: string): void {
     if (

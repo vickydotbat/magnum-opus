@@ -202,7 +202,7 @@ function resolveJudge(
   if (options.judge === "harness") {
     return createHarnessJudgeAdapter(
       adapter,
-      options.judgeModel ?? adapter.defaultJudgeModel,
+      options.judgeModel || adapter.defaultJudgeModel,
     );
   }
   if (options.judgeCmd !== undefined) {
@@ -224,7 +224,7 @@ function resolveJudge(
   }
   return createHarnessJudgeAdapter(
     adapter,
-    options.judgeModel ?? adapter.defaultJudgeModel,
+    options.judgeModel || adapter.defaultJudgeModel,
   );
 }
 

@@ -1450,9 +1450,9 @@ test("Example 3: --case repo-answers --runs 2 grades llm rubrics via 3-vote agy 
       [],
       "judge must run in an empty scratch dir",
     );
-    assert.equal(j.model, "");
+    assert.equal(j.model, "gemini-4-hydrogen-low");
     const jArgs = j.args as string[];
-    assert.equal(jArgs.includes("--model"), false);
+    assert.equal(jArgs[jArgs.indexOf("--model") + 1], "gemini-4-hydrogen-low");
     assert.ok(jArgs.includes("--sandbox"));
     assert.ok(jArgs.includes("--disable-slash-commands"));
     assert.ok(jArgs.includes("--json-schema"));
@@ -1497,7 +1497,7 @@ test("Example 3: --case repo-answers --runs 2 grades llm rubrics via 3-vote agy 
   assert.equal(agg.harness, "agy");
   assert.equal(agg.runs_per_case, 2);
   assert.equal(agg.judge.mode, "harness");
-  assert.equal(agg.judge.model, null);
+  assert.equal(agg.judge.model, "gemini-4-hydrogen-low");
   assert.equal(agg.summary.total_cases, 1);
   assert.equal(agg.summary.passed_cases, 1);
   assert.equal(agg.summary.pass_rate, 1);
