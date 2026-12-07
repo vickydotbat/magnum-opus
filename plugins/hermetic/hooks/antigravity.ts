@@ -22,6 +22,7 @@ const WRITES: Record<string, string[]> = {
   multi_replace_file_content: ["TargetFile"],
   write_file: ["Path", "AbsolutePath"],
   edit_file: ["Path", "AbsolutePath"],
+  sed_file: ["Path", "AbsolutePath", "TargetFile"],
 };
 
 type Event = {
@@ -69,7 +70,7 @@ function answer(event: Event): unknown {
     });
     if (d.kind === "refuse") return { decision: "deny", reason: d.message };
     if (push.kind === "notice") {
-      return { decision: "allow" };
+      return push.message ? { decision: "ask", reason: push.message } : PASS;
     }
     return PASS;
   }
