@@ -23,23 +23,12 @@ import { join, relative, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import {
+  cleanGitEnv,
   detectPrForge,
   detectTracker,
-  extractIssueNumber,
+  extractIssueRef,
   isForgeIssueRef,
 } from "./tracker.ts";
-
-function cleanGitEnv(
-  env: Record<string, string | undefined> = process.env,
-): Record<string, string | undefined> {
-  const out = { ...env };
-  delete out.GIT_DIR;
-  delete out.GIT_WORK_TREE;
-  delete out.GIT_INDEX_FILE;
-  delete out.GIT_OBJECT_DIRECTORY;
-  delete out.GIT_ALTERNATE_OBJECT_DIRECTORIES;
-  return out;
-}
 
 function runGit(cwd: string, args: string[]) {
   return spawnSync("git", args, {
@@ -585,11 +574,21 @@ export function squashBranch(opts: {
   assertSafeGitRef(opts.base, "--base");
   assertSafeGitRef(opts.branch, "--branch");
   const title = stripAgentSignOff(opts.title);
+  const ticketSets = discoverBranchTicketSets({
+    repoDir: repo,
+    base: opts.base,
+    head: "HEAD",
+  });
   const tickets = normalizeCloses([
-    ...discoverBranchTickets({ repoDir: repo, base: opts.base, head: "HEAD" }),
+    ...ticketSets.completed,
     ...(opts.closes ?? []),
   ]);
-  const body = appendClosesToBody(stripAgentSignOff(opts.body), tickets);
+  const completedSet = new Set(tickets);
+  const blocked = ticketSets.blocked.filter((t) => !completedSet.has(t));
+  const body = appendRefsToBody(
+    appendClosesToBody(stripAgentSignOff(opts.body), tickets),
+    blocked,
+  );
   const mergeBase = mustGit(
     repo,
     "merge-base",
@@ -656,6 +655,7 @@ type VerifiedForgeTicket = {
   ticket: string;
   kind: "gh" | "glab" | "tea";
   issueId: string;
+  repoSlug?: string;
 };
 
 const FORGE_TIMEOUT_MS = 15_000;
@@ -678,14 +678,26 @@ function verifyTicketsOpen(
     } else {
       cmd = tracker.kind;
     }
-    const issueId = extractIssueNumber(ticket);
-    if (!issueId) continue;
+    const ref = extractIssueRef(ticket);
+    if (!ref) continue;
+    const { issueId, repoSlug } = ref;
+    const repoArgs = repoSlug
+      ? (cmd === "tea" ? ["--repo", repoSlug] : ["-R", repoSlug])
+      : [];
 
     const args = cmd === "gh"
-      ? ["issue", "view", issueId, "--json", "state"]
+      ? ["issue", "view", issueId, ...repoArgs, "--json", "state"]
       : cmd === "glab"
-      ? ["issue", "view", issueId, "--output", "json"]
-      : ["issues", issueId, "--output", "json", "--fields", "index,state"];
+      ? ["issue", "view", issueId, ...repoArgs, "--output", "json"]
+      : [
+        "issues",
+        issueId,
+        ...repoArgs,
+        "--output",
+        "json",
+        "--fields",
+        "index,state",
+      ];
 
     const view = spawnSync(cmd, args, {
       cwd: repo,
@@ -731,7 +743,7 @@ function verifyTicketsOpen(
         `pr: ticket ${ticket} is not open in tracker (state: ${state})`,
       );
     }
-    verified.push({ ticket, kind: cmd, issueId });
+    verified.push({ ticket, kind: cmd, issueId, repoSlug });
   }
   return verified;
 }
@@ -743,13 +755,16 @@ function commentClosedTickets(
 ): void {
   if (verified.length === 0) return;
   const headSha = mustGit(repo, "rev-parse", "--short", "HEAD");
-  for (const { ticket, kind, issueId } of verified) {
+  for (const { ticket, kind, issueId, repoSlug } of verified) {
     const msg = `Fixed on ${headSha}: ${title}`;
+    const repoArgs = repoSlug
+      ? (kind === "tea" ? ["--repo", repoSlug] : ["-R", repoSlug])
+      : [];
     const args = kind === "gh"
-      ? ["issue", "comment", issueId, "--body", msg]
+      ? ["issue", "comment", issueId, ...repoArgs, "--body", msg]
       : kind === "glab"
-      ? ["issue", "note", issueId, "--message", msg]
-      : ["comment", issueId, msg];
+      ? ["issue", "note", issueId, ...repoArgs, "--message", msg]
+      : ["comment", issueId, ...repoArgs, "--description", msg];
     const comment = spawnSync(kind, args, {
       cwd: repo,
       encoding: "utf8",
@@ -1350,14 +1365,19 @@ function main(argv: string[]): number {
         }
       }
     }
-    const branchTickets = baseRef
-      ? discoverBranchTickets({ repoDir, base: baseRef, head: f.head })
-      : [];
+    const ticketSets = baseRef
+      ? discoverBranchTicketSets({ repoDir, base: baseRef, head: f.head })
+      : { completed: [], blocked: [] };
+    const completedSet = new Set([...ticketSets.completed, ...closes]);
+    const blocked = ticketSets.blocked.filter((t) => !completedSet.has(t));
     process.stdout.write(
-      appendClosesToBody(stripAgentSignOff(baseBody), [
-        ...branchTickets,
-        ...closes,
-      ]),
+      appendRefsToBody(
+        appendClosesToBody(stripAgentSignOff(baseBody), [
+          ...ticketSets.completed,
+          ...closes,
+        ]),
+        blocked,
+      ),
     );
     return 0;
   }

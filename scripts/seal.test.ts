@@ -20,6 +20,7 @@ import {
   formatPrBody,
   hasClosingLine,
   preLandGuard,
+  squashBranch,
 } from "../plugins/magnum-opus/lib/seal.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -2039,6 +2040,98 @@ exit 97
     assert.equal(rPlane.status, 0, `Gitea+Plane pr failed: ${rPlane.stderr}`);
     assert.doesNotMatch(readFileSync(teaLog, "utf8"), /TEA issues/);
     assert.doesNotMatch(readFileSync(teaLog, "utf8"), /TEA comment/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("Fix: glab PR verifies open tickets and comments on MR creation, and squashBranch preserves Refs for blocked-pivot tickets", () => {
+  const { dir, bare, cleanup } = makeTempRepo();
+  try {
+    git(dir, "remote", "set-url", "origin", "https://gitlab.com/acme/app.git");
+    git(dir, "remote", "set-url", "--push", "origin", bare);
+    git(dir, "switch", "-c", "feat-glab");
+    git(
+      dir,
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Plan: fix #1 and #2",
+      "-m",
+      "Ticket: #1, #2",
+    );
+    git(
+      dir,
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Pivot: Blocked on #2",
+      "-m",
+      "Blocker: upstream\nTicket: #2",
+    );
+    writeFileSync(join(dir, "g.txt"), "ok\n");
+    git(dir, "add", "g.txt");
+    git(dir, "commit", "-m", "Slice 1 of 1: done");
+
+    squashBranch({
+      repoDir: dir,
+      base: "origin/main",
+      branch: "feat-glab",
+      title: "Fix #1",
+      body: "Done.",
+    });
+    const squashedMsg = git(dir, "log", "-1", "--format=%B");
+    assert.match(squashedMsg, /^Closes #1$/m);
+    assert.match(squashedMsg, /^Refs #2$/m);
+
+    const binDir = join(dir, "..", "glab-bin");
+    mkdirSync(binDir, { recursive: true });
+    const glabLog = join(dir, "..", "glab.log");
+    writeFileSync(
+      join(binDir, "glab"),
+      `#!/bin/sh
+echo "GLAB $*" >> '${glabLog}'
+if [ "$1" = "issue" ] && [ "$2" = "view" ]; then
+  echo '{"state":"opened"}'
+  exit 0
+fi
+if [ "$1" = "mr" ] && [ "$2" = "create" ]; then
+  echo 'https://gitlab.com/acme/app/-/merge_requests/1'
+  exit 0
+fi
+if [ "$1" = "issue" ] && [ "$2" = "note" ]; then
+  exit 0
+fi
+exit 0
+`,
+    );
+    chmodSync(join(binDir, "glab"), 0o755);
+    const rGlab = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "pr",
+        "--repo",
+        dir,
+        "--base",
+        "origin/main",
+        "--branch",
+        "feat-glab",
+        "--title",
+        "Fix #1",
+        "--body",
+        "## Summary\n\nDone.\n\nCloses #1\n",
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
+      },
+    );
+    assert.equal(rGlab.status, 0, `glab pr failed: ${rGlab.stderr}`);
+    const log = readFileSync(glabLog, "utf8");
+    assert.match(log, /GLAB issue view 1/);
+    assert.match(log, /GLAB mr create/);
+    assert.match(log, /GLAB issue note 1 --message/);
   } finally {
     cleanup();
   }

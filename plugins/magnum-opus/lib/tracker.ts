@@ -3,8 +3,14 @@
 //   lib/run-ts lib/tracker.ts sync [--repo <dir>] [--base <base>] [--head <head>] [--ticket <t>]... [--state <todo|in-progress|in-review|done>] [--claim] [--comment <text>] [--close] [--strict]
 //   lib/run-ts lib/tracker.ts verify-open [--repo <dir>] [--ticket <t>]...
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import {
+  existsSync,
+  lstatSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
+import { join, resolve, sep } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
@@ -53,15 +59,34 @@ export function shouldTransitionState(
   return BUCKET_ORDER[targetBucket] > BUCKET_ORDER[stateBucket(currentState)];
 }
 
-function cleanGitEnv(
+const GIT_ENV_OVERRIDES = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_COMMON_DIR",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_CONFIG",
+  "GIT_CONFIG_PARAMETERS",
+  "GIT_CONFIG_COUNT",
+  "GIT_EXEC_PATH",
+  "GIT_EXTERNAL_DIFF",
+  "GIT_PREFIX",
+  "GIT_CEILING_DIRECTORIES",
+  "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+];
+
+export function cleanGitEnv(
   env: Record<string, string | undefined> = process.env,
 ): Record<string, string | undefined> {
+  // Deno's node:child_process merges options.env onto Deno.env unless deleted from process.env.
+  for (const key of GIT_ENV_OVERRIDES) {
+    if (key in process.env) delete process.env[key];
+  }
   const out = { ...env };
-  delete out.GIT_DIR;
-  delete out.GIT_WORK_TREE;
-  delete out.GIT_INDEX_FILE;
-  delete out.GIT_OBJECT_DIRECTORY;
-  delete out.GIT_ALTERNATE_OBJECT_DIRECTORIES;
+  for (const key of GIT_ENV_OVERRIDES) {
+    delete out[key];
+  }
   return out;
 }
 
@@ -90,14 +115,25 @@ const FORGE_ISSUE_RE =
 const ANY_TICKET_RE =
   /^(?:#[0-9]+|[A-Z][A-Z0-9]*-[0-9]+|(?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+#[0-9]+)$/;
 
+export type IssueRef = {
+  repoSlug?: string;
+  issueId: string;
+};
+
 export function isForgeIssueRef(ticket: string): boolean {
   return FORGE_ISSUE_RE.test(ticket.trim());
 }
 
-export function extractIssueNumber(ticket: string): string | null {
+export function extractIssueRef(ticket: string): IssueRef | null {
   const m = FORGE_ISSUE_RE.exec(ticket.trim());
   if (!m) return null;
-  return m[1] ?? m[3] ?? null;
+  if (m[1]) return { issueId: m[1] };
+  if (m[2] && m[3]) return { repoSlug: m[2], issueId: m[3] };
+  return null;
+}
+
+export function extractIssueNumber(ticket: string): string | null {
+  return extractIssueRef(ticket)?.issueId ?? null;
 }
 
 function parseRemoteHost(remoteUrl: string): string | null {
@@ -133,16 +169,29 @@ function listTeaLogins(cwd: string): TeaLogin[] {
   }
 }
 
+function stripPort(host: string): string {
+  return host.split(":")[0] ?? host;
+}
+
 function findMatchingTeaLogin(
   cwd: string,
   remoteUrl: string,
 ): TeaLogin | null {
   const remoteHost = parseRemoteHost(remoteUrl);
   if (!remoteHost) return null;
-  for (const login of listTeaLogins(cwd)) {
+  const remoteHostname = stripPort(remoteHost);
+  const logins = listTeaLogins(cwd);
+  for (const login of logins) {
     if (!login.url) continue;
     const loginHost = parseRemoteHost(login.url);
     if (loginHost && loginHost === remoteHost) {
+      return login;
+    }
+  }
+  for (const login of logins) {
+    if (!login.url) continue;
+    const loginHost = parseRemoteHost(login.url);
+    if (loginHost && stripPort(loginHost) === remoteHostname) {
       return login;
     }
   }
@@ -188,26 +237,62 @@ export function detectPrForge(
   return { kind: "none", reason: `unrecognized forge host (${host})` };
 }
 
+function readRepoAgentsMd(repo: string): string | null {
+  const agentsPath = join(repo, "AGENTS.md");
+  if (!existsSync(agentsPath)) return null;
+  try {
+    const realRepo = realpathSync(repo);
+    const lstat = lstatSync(agentsPath);
+    if (lstat.isSymbolicLink()) {
+      const realAgents = realpathSync(agentsPath);
+      if (
+        realAgents !== realRepo &&
+        !realAgents.startsWith(
+          realRepo.endsWith(sep) ? realRepo : realRepo + sep,
+        )
+      ) {
+        return null;
+      }
+    }
+    const realAgents = realpathSync(agentsPath);
+    if (
+      realAgents !== realRepo &&
+      !realAgents.startsWith(realRepo.endsWith(sep) ? realRepo : realRepo + sep)
+    ) {
+      return null;
+    }
+    if (!statSync(realAgents).isFile()) return null;
+    return readFileSync(realAgents, "utf8");
+  } catch {
+    return null;
+  }
+}
+
 export function detectTracker(opts: {
   repoDir: string;
   ticket?: string;
 }): { kind: ForgeKind; reason: string; teaLogin?: TeaLogin } {
   const repo = resolve(opts.repoDir);
-  const agentsPath = join(repo, "AGENTS.md");
-  if (existsSync(agentsPath)) {
-    const agents = readFileSync(agentsPath, "utf8");
-    if (
-      /\b(plane|jira|linear|youtrack|shortcut|asana|clickup|redmine)\b/i.test(
-        agents,
+  const agents = readRepoAgentsMd(repo);
+  if (agents !== null) {
+    for (
+      const m of agents.matchAll(
+        /^[ \t]*(?:[-*][ \t]*)?tracker[ \t]*:[ \t]*(.+)$/gim,
       )
     ) {
-      return {
-        kind: "external",
-        reason: "AGENTS.md declares standalone tracker",
-      };
-    }
-    if (/\b(?:no tracker|tracker:\s*none)\b/i.test(agents)) {
-      return { kind: "none", reason: "AGENTS.md declares no tracker" };
+      const val = (m[1] ?? "").trim();
+      if (/^none\b/i.test(val)) {
+        return { kind: "none", reason: "AGENTS.md declares no tracker" };
+      }
+      if (
+        /^(?:plane|jira|linear|youtrack|shortcut|asana|clickup|redmine|external)\b/i
+          .test(val)
+      ) {
+        return {
+          kind: "external",
+          reason: "AGENTS.md declares standalone tracker",
+        };
+      }
     }
   }
 
@@ -221,33 +306,126 @@ export function detectTracker(opts: {
   return detectPrForge(repo);
 }
 
+type BranchCommit = { sha: string; subject: string; body: string };
+
+function readBranchCommits(
+  repo: string,
+  base: string,
+  head: string,
+): BranchCommit[] {
+  const recSep = "\x1e";
+  const fieldSep = "\x1f";
+  const r = runGit(repo, [
+    "log",
+    "--reverse",
+    `--format=${recSep}%H${fieldSep}%s${fieldSep}%b`,
+    "--end-of-options",
+    `${base}..${head}`,
+  ]);
+  if (r.status !== 0) return [];
+  const commits: BranchCommit[] = [];
+  for (const rec of (r.stdout ?? "").split(recSep)) {
+    if (!rec.trim()) continue;
+    const [sha = "", subject = "", ...bodyParts] = rec.split(fieldSep);
+    commits.push({
+      sha: sha.trim(),
+      subject: subject.trim(),
+      body: bodyParts.join(fieldSep),
+    });
+  }
+  return commits;
+}
+
+function parseTicketTokens(text: string): string[] {
+  const tokens: string[] = [];
+  for (const m of text.matchAll(/^[ \t]*Ticket:[ \t]*(.+)$/gim)) {
+    for (const part of (m[1] ?? "").split(/[\s,]+/)) {
+      const t = part.replace(/^[([{"']+|[)\]}"'.;:]+$/g, "").trim();
+      if (t && !/^[0-9a-f]{7,40}$/i.test(t) && ANY_TICKET_RE.test(t)) {
+        tokens.push(t);
+      }
+    }
+  }
+  return tokens;
+}
+
+function isPivotClosedLater(
+  commits: BranchCommit[],
+  idx: number,
+  sha: string,
+): boolean {
+  const full = sha.toLowerCase();
+  return commits.slice(idx + 1).some((later) => {
+    for (
+      const m of later.body.matchAll(
+        /^[ \t]*(?:Closes|Resolves):[ \t]*([0-9a-f]{7,40})\b/gim,
+      )
+    ) {
+      const ref = (m[1] ?? "").toLowerCase();
+      if (ref && (full.startsWith(ref) || ref.startsWith(full))) return true;
+    }
+    return false;
+  });
+}
+
+export function discoverBranchTicketSets(opts: {
+  repoDir: string;
+  base: string;
+  head?: string;
+}): { completed: string[]; blocked: string[] } {
+  const commits = readBranchCommits(
+    resolve(opts.repoDir),
+    opts.base,
+    opts.head ?? "HEAD",
+  );
+  const discovered: string[] = [];
+  const seen = new Set<string>();
+  const blocked = new Set<string>();
+
+  for (let i = 0; i < commits.length; i++) {
+    const c = commits[i]!;
+    const isPivot = c.subject.startsWith("Pivot: ");
+    const isBlockedPivot = isPivot &&
+      (/^Pivot:\s*Blocked on\b/i.test(c.subject) ||
+        /^(?:Blocker|Follow-up|Deferred):/im.test(c.body)) &&
+      !/^(?:Resolved|Closed):/im.test(c.body) &&
+      !isPivotClosedLater(commits, i, c.sha);
+
+    if (isBlockedPivot) {
+      for (const t of parseTicketTokens(c.body)) blocked.add(t);
+      for (
+        const m of c.subject.matchAll(
+          /(?:^|[\s(])(#[0-9]+|[A-Z][A-Z0-9]*-[0-9]+|(?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+#[0-9]+)(?=$|[\s),.;:])/g,
+        )
+      ) {
+        if (m[1]) blocked.add(m[1]);
+      }
+      continue;
+    }
+    if (isPivot) continue;
+
+    for (const t of parseTicketTokens(c.body)) {
+      if (!seen.has(t)) {
+        seen.add(t);
+        discovered.push(t);
+      }
+    }
+  }
+
+  const completed = discovered.filter((t) => !blocked.has(t));
+  const completedSet = new Set(completed);
+  return {
+    completed,
+    blocked: [...blocked].filter((t) => !completedSet.has(t)),
+  };
+}
+
 export function discoverTicketsFromCommits(opts: {
   repoDir: string;
   base: string;
   head?: string;
 }): string[] {
-  const repo = resolve(opts.repoDir);
-  const head = opts.head ?? "HEAD";
-  const r = runGit(repo, [
-    "log",
-    "--reverse",
-    "--format=%b",
-    "--end-of-options",
-    `${opts.base}..${head}`,
-  ]);
-  if (r.status !== 0) return [];
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const m of (r.stdout ?? "").matchAll(/^[ \t]*Ticket:[ \t]*(.+)$/gim)) {
-    for (const part of (m[1] ?? "").split(/[\s,]+/)) {
-      const t = part.replace(/^[([{"']+|[)\]}"'.;:]+$/g, "").trim();
-      if (t && ANY_TICKET_RE.test(t) && !seen.has(t)) {
-        seen.add(t);
-        out.push(t);
-      }
-    }
-  }
-  return out;
+  return discoverBranchTicketSets(opts).completed;
 }
 
 type IssueInfo = {
@@ -310,16 +488,62 @@ function getGlabTokenUser(cwd: string): string {
   }
 }
 
+function forgeRepoArgs(
+  kind: "gh" | "glab" | "tea",
+  repoSlug?: string,
+): string[] {
+  if (!repoSlug) return [];
+  return kind === "tea" ? ["--repo", repoSlug] : ["-R", repoSlug];
+}
+
+function parseIssueJson(
+  stdout: string,
+  label: string,
+): { ok: true; info: IssueInfo } | { ok: false; error: string } {
+  const rawText = stdout.trim();
+  if (!rawText) {
+    return { ok: false, error: `${label} returned empty output` };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return { ok: false, error: `${label} returned invalid JSON` };
+  }
+  const obj = (Array.isArray(parsed) ? parsed[0] : parsed) as
+    | {
+      state?: unknown;
+      assignees?: unknown;
+    }
+    | null
+    | undefined;
+  if (
+    !obj || typeof obj !== "object" || typeof obj.state !== "string" ||
+    !obj.state.trim()
+  ) {
+    return { ok: false, error: `${label} returned no state` };
+  }
+  return {
+    ok: true,
+    info: {
+      state: obj.state,
+      assignees: parseAssignees(obj.assignees),
+    },
+  };
+}
+
 function viewIssue(
   cwd: string,
   kind: "gh" | "glab" | "tea",
-  issueId: string,
+  ref: IssueRef,
 ): { ok: true; info: IssueInfo } | { ok: false; error: string } {
+  const repoArgs = forgeRepoArgs(kind, ref.repoSlug);
   if (kind === "gh") {
     const r = runCli(cwd, "gh", [
       "issue",
       "view",
-      issueId,
+      ref.issueId,
+      ...repoArgs,
       "--json",
       "state,assignees",
     ]);
@@ -330,26 +554,14 @@ function viewIssue(
           "gh issue view failed",
       };
     }
-    const parsed = JSON.parse(r.stdout.trim()) as {
-      state?: string;
-      assignees?: unknown;
-    };
-    if (!parsed.state) {
-      return { ok: false, error: "gh issue view returned no state" };
-    }
-    return {
-      ok: true,
-      info: {
-        state: parsed.state,
-        assignees: parseAssignees(parsed.assignees),
-      },
-    };
+    return parseIssueJson(r.stdout ?? "", "gh issue view");
   }
   if (kind === "glab") {
     const r = runCli(cwd, "glab", [
       "issue",
       "view",
-      issueId,
+      ref.issueId,
+      ...repoArgs,
       "--output",
       "json",
     ]);
@@ -360,24 +572,12 @@ function viewIssue(
           "glab issue view failed",
       };
     }
-    const parsed = JSON.parse(r.stdout.trim()) as {
-      state?: string;
-      assignees?: unknown;
-    };
-    if (!parsed.state) {
-      return { ok: false, error: "glab issue view returned no state" };
-    }
-    return {
-      ok: true,
-      info: {
-        state: parsed.state,
-        assignees: parseAssignees(parsed.assignees),
-      },
-    };
+    return parseIssueJson(r.stdout ?? "", "glab issue view");
   }
   const r = runCli(cwd, "tea", [
     "issues",
-    issueId,
+    ref.issueId,
+    ...repoArgs,
     "--output",
     "json",
     "--fields",
@@ -390,34 +590,22 @@ function viewIssue(
         "tea issues failed",
     };
   }
-  const raw = JSON.parse(r.stdout.trim()) as unknown;
-  const obj = (Array.isArray(raw) ? raw[0] : raw) as {
-    state?: string;
-    assignees?: unknown;
-  } | undefined;
-  if (!obj?.state) {
-    return { ok: false, error: "tea issues returned no state" };
-  }
-  return {
-    ok: true,
-    info: {
-      state: obj.state,
-      assignees: parseAssignees(obj.assignees),
-    },
-  };
+  return parseIssueJson(r.stdout ?? "", "tea issues");
 }
 
 function claimIssue(
   cwd: string,
   kind: "gh" | "glab" | "tea",
-  issueId: string,
+  ref: IssueRef,
   teaLogin?: TeaLogin,
 ): string | null {
+  const repoArgs = forgeRepoArgs(kind, ref.repoSlug);
   if (kind === "gh") {
     const r = runCli(cwd, "gh", [
       "issue",
       "edit",
-      issueId,
+      ref.issueId,
+      ...repoArgs,
       "--add-assignee",
       "@me",
     ]);
@@ -433,7 +621,8 @@ function claimIssue(
     const r = runCli(cwd, "glab", [
       "issue",
       "update",
-      issueId,
+      ref.issueId,
+      ...repoArgs,
       "--assignee",
       user,
     ]);
@@ -448,7 +637,8 @@ function claimIssue(
   const r = runCli(cwd, "tea", [
     "issues",
     "edit",
-    issueId,
+    ref.issueId,
+    ...repoArgs,
     "--add-assignees",
     user,
   ]);
@@ -462,11 +652,12 @@ function claimIssue(
 function closeIssue(
   cwd: string,
   kind: "gh" | "glab" | "tea",
-  issueId: string,
+  ref: IssueRef,
 ): string | null {
+  const repoArgs = forgeRepoArgs(kind, ref.repoSlug);
   const args = kind === "tea"
-    ? ["issues", "close", issueId]
-    : ["issue", "close", issueId];
+    ? ["issues", "close", ref.issueId, ...repoArgs]
+    : ["issue", "close", ref.issueId, ...repoArgs];
   const r = runCli(cwd, kind, args);
   if (r.error || r.status !== 0) {
     return r.error?.message || r.stderr.trim() || r.stdout.trim() ||
@@ -478,14 +669,15 @@ function closeIssue(
 function commentIssue(
   cwd: string,
   kind: "gh" | "glab" | "tea",
-  issueId: string,
+  ref: IssueRef,
   text: string,
 ): string | null {
+  const repoArgs = forgeRepoArgs(kind, ref.repoSlug);
   const args = kind === "gh"
-    ? ["issue", "comment", issueId, "--body", text]
+    ? ["issue", "comment", ref.issueId, ...repoArgs, "--body", text]
     : kind === "glab"
-    ? ["issue", "note", issueId, "--message", text]
-    : ["comment", issueId, text];
+    ? ["issue", "note", ref.issueId, ...repoArgs, "--message", text]
+    : ["comment", ref.issueId, ...repoArgs, "--description", text];
   const r = runCli(cwd, kind, args);
   if (r.error || r.status !== 0) {
     return r.error?.message || r.stderr.trim() || r.stdout.trim() ||
@@ -533,10 +725,10 @@ export function syncTracker(opts: {
     if (detected.kind === "none" || detected.kind === "external") {
       continue;
     }
-    const issueId = extractIssueNumber(ticket);
-    if (!issueId) continue;
+    const ref = extractIssueRef(ticket);
+    if (!ref) continue;
 
-    const viewed = viewIssue(repo, detected.kind, issueId);
+    const viewed = viewIssue(repo, detected.kind, ref);
     if (!viewed.ok) {
       const msg = `warning: tracker ${ticket} view failed: ${viewed.error}`;
       warnings.push(msg);
@@ -550,7 +742,7 @@ export function syncTracker(opts: {
     const isClosed = stateBucket(info.state) === "done";
 
     if (opts.claim && !isClosed && info.assignees.length === 0) {
-      const err = claimIssue(repo, detected.kind, issueId, detected.teaLogin);
+      const err = claimIssue(repo, detected.kind, ref, detected.teaLogin);
       if (err) {
         warnings.push(`warning: tracker ${ticket} claim failed: ${err}`);
         if (opts.strict) {
@@ -566,7 +758,7 @@ export function syncTracker(opts: {
       opts.state === "done" &&
       shouldTransitionState(info.state, "done")
     ) {
-      const err = closeIssue(repo, detected.kind, issueId);
+      const err = closeIssue(repo, detected.kind, ref);
       if (err) {
         warnings.push(`warning: tracker ${ticket} close failed: ${err}`);
         if (opts.strict) {
@@ -578,7 +770,7 @@ export function syncTracker(opts: {
     }
 
     if (opts.comment) {
-      const err = commentIssue(repo, detected.kind, issueId, opts.comment);
+      const err = commentIssue(repo, detected.kind, ref, opts.comment);
       if (err) {
         warnings.push(`warning: tracker ${ticket} comment failed: ${err}`);
         if (opts.strict) {
@@ -593,27 +785,57 @@ export function syncTracker(opts: {
   return { ok: true, kind: lastKind, warnings, updated };
 }
 
+const VALID_STATES = new Set<StateBucket>([
+  "todo",
+  "in-progress",
+  "in-review",
+  "done",
+]);
+
+function parseArgs(rest: string[]): {
+  values: Map<string, string[]>;
+  flags: Set<string>;
+} {
+  const valueFlags = new Set([
+    "--repo",
+    "--ticket",
+    "--state",
+    "--base",
+    "--head",
+    "--comment",
+  ]);
+  const boolFlags = new Set(["--claim", "--close", "--strict"]);
+  const values = new Map<string, string[]>();
+  const flags = new Set<string>();
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i]!;
+    if (valueFlags.has(arg)) {
+      const val = rest[i + 1];
+      if (val === undefined) throw new Error(`missing value for ${arg}`);
+      const list = values.get(arg) ?? [];
+      list.push(val);
+      values.set(arg, list);
+      i++;
+    } else if (boolFlags.has(arg)) {
+      flags.add(arg);
+    } else {
+      throw new Error(`unknown argument: ${arg}`);
+    }
+  }
+  return { values, flags };
+}
+
 function main(argv: string[]): number {
   const [cmd, ...rest] = argv;
-  const take = (flag: string): string | undefined => {
-    const idx = rest.indexOf(flag);
-    if (idx === -1) return undefined;
-    const val = rest[idx + 1];
-    if (val === undefined) throw new Error(`missing value for ${flag}`);
-    return val;
-  };
-  const takeAll = (flag: string): string[] => {
-    const out: string[] = [];
-    for (let i = 0; i < rest.length; i++) {
-      if (rest[i] === flag) {
-        const val = rest[i + 1];
-        if (val === undefined) throw new Error(`missing value for ${flag}`);
-        out.push(val);
-      }
-    }
-    return out;
-  };
-  const hasFlag = (flag: string): boolean => rest.includes(flag);
+  if (cmd !== "detect" && cmd !== "sync") {
+    console.error(
+      "usage: lib/run-ts lib/tracker.ts <detect|sync> [--repo <dir>] ...",
+    );
+    return 2;
+  }
+  const { values, flags } = parseArgs(rest);
+  const take = (flag: string): string | undefined => values.get(flag)?.[0];
+  const takeAll = (flag: string): string[] => values.get(flag) ?? [];
   const repoDir = take("--repo") ?? process.cwd();
 
   if (cmd === "detect") {
@@ -622,30 +844,30 @@ function main(argv: string[]): number {
     return 0;
   }
 
-  if (cmd === "sync") {
-    const stateArg = take("--state") as StateBucket | undefined;
-    const res = syncTracker({
-      repoDir,
-      base: take("--base"),
-      head: take("--head"),
-      tickets: takeAll("--ticket"),
-      state: stateArg,
-      claim: hasFlag("--claim"),
-      comment: take("--comment"),
-      close: hasFlag("--close"),
-      strict: hasFlag("--strict"),
-    });
-    for (const w of res.warnings) {
-      console.error(w);
-    }
-    console.log(JSON.stringify(res));
-    return res.ok ? 0 : 1;
+  const rawState = take("--state");
+  if (rawState !== undefined && !VALID_STATES.has(rawState as StateBucket)) {
+    console.error(
+      `invalid --state "${rawState}" (expected todo|in-progress|in-review|done)`,
+    );
+    return 2;
   }
-
-  console.error(
-    "usage: lib/run-ts lib/tracker.ts <detect|sync> [--repo <dir>] ...",
-  );
-  return 2;
+  const stateArg = rawState as StateBucket | undefined;
+  const res = syncTracker({
+    repoDir,
+    base: take("--base"),
+    head: take("--head"),
+    tickets: takeAll("--ticket"),
+    state: stateArg,
+    claim: flags.has("--claim"),
+    comment: take("--comment"),
+    close: flags.has("--close"),
+    strict: flags.has("--strict"),
+  });
+  for (const w of res.warnings) {
+    console.error(w);
+  }
+  console.log(JSON.stringify(res));
+  return res.ok ? 0 : 1;
 }
 
 if (

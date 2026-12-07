@@ -110,6 +110,10 @@ function execAsync(
     child.stderr.on("data", (d: Buffer) => {
       stderr += d.toString("utf8");
     });
+    child.on(
+      "error",
+      (err) => resolveDone({ status: null, stdout, stderr: err.message }),
+    );
     child.on("close", (status) => resolveDone({ status, stdout, stderr }));
   });
 }
@@ -260,6 +264,9 @@ async function startLocalGitea(initialIssues: GiteaIssue[]): Promise<{
 }
 
 test("Slice 1: local Gitea issue is assigned to token user without @me, stays open, and respects monotonic/unassigned-only rules", async () => {
+  if (spawnSync("tea", ["--version"], { stdio: "ignore" }).error) {
+    return;
+  }
   const gitea = await startLocalGitea([
     {
       id: 1,
@@ -586,6 +593,185 @@ exit 1
   } finally {
     ghRepo.cleanup();
     glabRepo.cleanup();
+    cli.cleanup();
+    rmSync(logDir, { recursive: true, force: true });
+  }
+});
+
+test("Fix: detect, --base (excluding blocked Pivot), --close, --comment, --strict, cross-repo, and tea port/comment", () => {
+  const logDir = mkdtempSync(join(tmpdir(), "tracker-fix-log-"));
+  const ghLog = join(logDir, "gh.log");
+  const teaLog = join(logDir, "tea.log");
+  const cli = makeFakeCliBin(ghLog, {
+    gh: `#!/bin/sh
+echo "GH $*" >> "${ghLog}"
+if [ "$1" = "issue" ] && [ "$2" = "view" ]; then
+  if [ "$3" = "99" ]; then
+    echo "not-json"
+    exit 0
+  fi
+  echo '{"state":"OPEN","assignees":[]}'
+  exit 0
+fi
+exit 0
+`,
+    tea: `#!/bin/sh
+echo "TEA $*" >> "${teaLog}"
+if [ "$1" = "logins" ] && [ "$2" = "list" ]; then
+  echo '[{"name":"cb","url":"https://codeberg.org","user":"vicky"}]'
+  exit 0
+fi
+if [ "$1" = "issues" ] && [ "$2" != "edit" ] && [ "$2" != "close" ]; then
+  echo '[{"index":1,"state":"open","assignees":[]}]'
+  exit 0
+fi
+exit 0
+`,
+  });
+  const ghRepo = makeTempRepo("https://github.com/acme/app.git");
+  const cbRepo = makeTempRepo("ssh://git@codeberg.org:22/org/repo.git");
+  const env = { PATH: `${cli.binDir}:${process.env.PATH ?? ""}` };
+
+  try {
+    // 1. Prose "no tracker" in AGENTS.md must not disable GitHub detection
+    writeFileSync(
+      join(ghRepo.dir, "AGENTS.md"),
+      "# Guide\n\nIt needs no tracker and uses linear history.\n",
+    );
+    const detGh = runTracker(
+      ["detect", "--repo", ghRepo.dir, "--ticket", "#1"],
+      env,
+    );
+    assert.equal(detGh.status, 0, detGh.stderr);
+    assert.equal(JSON.parse(detGh.stdout).kind, "gh");
+
+    // 2. Explicit "Tracker: none" disables tracker
+    writeFileSync(join(ghRepo.dir, "AGENTS.md"), "# Guide\n\nTracker: none\n");
+    const detNone = runTracker([
+      "detect",
+      "--repo",
+      ghRepo.dir,
+      "--ticket",
+      "#1",
+    ], env);
+    assert.equal(detNone.status, 0, detNone.stderr);
+    assert.equal(JSON.parse(detNone.stdout).kind, "none");
+
+    // Reset AGENTS.md back to prose
+    writeFileSync(
+      join(ghRepo.dir, "AGENTS.md"),
+      "# Guide\n\nIt needs no tracker.\n",
+    );
+    git(ghRepo.dir, "add", "AGENTS.md");
+    git(ghRepo.dir, "commit", "-m", "Add AGENTS.md");
+
+    // 3. --base excludes Pivot: Blocked on #2, closes #1, passes --comment with leading dash
+    git(ghRepo.dir, "switch", "-c", "feat");
+    git(
+      ghRepo.dir,
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Plan: fix #1 and #2",
+      "-m",
+      "Ticket: #1, #2",
+    );
+    git(
+      ghRepo.dir,
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Pivot: Blocked on #2",
+      "-m",
+      "Blocker: upstream\nTicket: #2",
+    );
+    const rSync = runTracker(
+      [
+        "sync",
+        "--repo",
+        ghRepo.dir,
+        "--base",
+        "main",
+        "--state",
+        "done",
+        "--close",
+        "--comment",
+        "--ticket",
+      ],
+      env,
+    );
+    assert.equal(rSync.status, 0, rSync.stderr);
+    const parsedSync = JSON.parse(rSync.stdout) as { updated: string[] };
+    assert.ok(parsedSync.updated.includes("#1:closed"));
+    assert.ok(!parsedSync.updated.includes("#2:closed"));
+    const ghCalls = readFileSync(ghLog, "utf8");
+    assert.match(ghCalls, /issue close 1/);
+    assert.doesNotMatch(ghCalls, /issue close 2/);
+    assert.match(ghCalls, /issue comment 1 --body --ticket/);
+
+    // 4. Cross-repo ref passes -R other/otherrepo
+    const rCross = runTracker(
+      [
+        "sync",
+        "--repo",
+        ghRepo.dir,
+        "--ticket",
+        "other/otherrepo#42",
+        "--state",
+        "done",
+        "--close",
+      ],
+      env,
+    );
+    assert.equal(rCross.status, 0, rCross.stderr);
+    assert.match(
+      readFileSync(ghLog, "utf8"),
+      /issue close 42 -R other\/otherrepo/,
+    );
+
+    // 5. Invalid --state exits non-zero; --strict fails on malformed JSON
+    const rBadState = runTracker(
+      ["sync", "--repo", ghRepo.dir, "--state", "bogus", "--strict"],
+      env,
+    );
+    assert.notEqual(rBadState.status, 0);
+
+    const rBadJson = runTracker(
+      ["sync", "--repo", ghRepo.dir, "--ticket", "#99", "--strict"],
+      env,
+    );
+    assert.notEqual(rBadJson.status, 0);
+
+    // 6. tea port mismatch (ssh://...:22 vs https://...) + --description for comment
+    const detCb = runTracker(
+      ["detect", "--repo", cbRepo.dir, "--ticket", "#1"],
+      env,
+    );
+    assert.equal(detCb.status, 0, detCb.stderr);
+    assert.equal(JSON.parse(detCb.stdout).kind, "tea");
+
+    const rTea = runTracker(
+      [
+        "sync",
+        "--repo",
+        cbRepo.dir,
+        "--ticket",
+        "#1",
+        "--state",
+        "done",
+        "--close",
+        "--comment",
+        "- leading dash",
+      ],
+      env,
+    );
+    assert.equal(rTea.status, 0, rTea.stderr);
+    const teaCalls = readFileSync(teaLog, "utf8");
+    assert.match(teaCalls, /comment 1 --description - leading dash/);
+    assert.match(teaCalls, /issues close 1/);
+  } finally {
+    ghRepo.cleanup();
+    cbRepo.cleanup();
     cli.cleanup();
     rmSync(logDir, { recursive: true, force: true });
   }
