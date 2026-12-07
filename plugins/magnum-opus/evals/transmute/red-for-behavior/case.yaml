@@ -6,6 +6,7 @@
 # Slice 3 commit Red first for behavioral code only, and all checks pass
 schema_version: "2"
 name: red-for-behavior
+tags: [front-to-back]
 proves: [transmute/red, transmute/commit-the-slice]
 context:
   scaffold_script: scaffold.sh
