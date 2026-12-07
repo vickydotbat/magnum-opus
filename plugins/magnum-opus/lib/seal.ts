@@ -1024,6 +1024,7 @@ export function watchPrChecks(opts: {
   repoDir: string;
   branch: string;
   head?: string;
+  checksCmd?: string;
   retryDelayMs?: number;
   maxLogChars?: number;
 }): PrChecksResult {
@@ -1042,6 +1043,48 @@ export function watchPrChecks(opts: {
     throw new Error(`invalid retryDelayMs: ${delayMs}`);
   }
   const maxLogChars = opts.maxLogChars ?? 4000;
+
+  if (opts.checksCmd) {
+    const res = spawnSync("sh", ["-c", opts.checksCmd], {
+      cwd: repo,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        SEAL_PR_BRANCH: branch,
+        SEAL_PR_HEAD: headSha,
+      },
+    });
+    if (!res.error && res.status === 0) {
+      return {
+        ok: true,
+        headSha,
+        summary: (res.stdout ?? "").trim() || "checks passed",
+        failing: [],
+      };
+    }
+    const raw = [
+      res.stdout ?? "",
+      res.stderr ?? "",
+      res.error?.message ?? "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    const logTail = boundLog(raw, maxLogChars);
+    return {
+      ok: false,
+      headSha,
+      summary: raw.trim().split("\n")[0] || "checks-cmd failed",
+      failing: [{
+        name: "checks-cmd",
+        state: "FAILURE",
+        bucket: "fail",
+        link: "",
+        workflow: "",
+        runId: null,
+        logTail,
+      }],
+    };
+  }
 
   const headWait = waitForPrHead(repo, branch, headSha, delayMs);
   if (!headWait.matched) {
@@ -1355,13 +1398,33 @@ function main(argv: string[]): number {
       });
     let baseRef = f.base;
     if (!baseRef) {
-      for (const candidate of ["origin/main", "main"]) {
-        if (
-          runGit(repoDir, ["rev-parse", "--verify", "--quiet", candidate])
-            .status === 0
-        ) {
-          baseRef = candidate;
-          break;
+      const originHead = runGit(repoDir, [
+        "symbolic-ref",
+        "--short",
+        "refs/remotes/origin/HEAD",
+      ]);
+      if (originHead.status === 0 && originHead.stdout.trim()) {
+        baseRef = originHead.stdout.trim();
+      } else {
+        const cfg = runGit(repoDir, ["config", "--get", "init.defaultBranch"]);
+        const def = cfg.status === 0 ? cfg.stdout.trim() : "";
+        const candidates = [
+          ...(def ? [`origin/${def}`, def] : []),
+          "origin/main",
+          "origin/master",
+          "origin/trunk",
+          "main",
+          "master",
+          "trunk",
+        ];
+        for (const candidate of candidates) {
+          if (
+            runGit(repoDir, ["rev-parse", "--verify", "--quiet", candidate])
+              .status === 0
+          ) {
+            baseRef = candidate;
+            break;
+          }
         }
       }
     }
@@ -1476,6 +1539,7 @@ function main(argv: string[]): number {
       repoDir,
       branch: f.branch,
       head: f.head,
+      checksCmd: f["checks-cmd"],
       retryDelayMs,
     });
     console.log(JSON.stringify(res, null, 2));

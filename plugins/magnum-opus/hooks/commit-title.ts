@@ -46,16 +46,43 @@ export function titleOk(title: string): boolean {
   return m !== null && Number(m[1]) <= Number(m[2]);
 }
 
+function resolveBase(
+  g: (...a: string[]) => string | null,
+): string | null {
+  const originHead = g("symbolic-ref", "--short", "refs/remotes/origin/HEAD");
+  if (originHead) return originHead;
+  const anyHead = g(
+    "for-each-ref",
+    "--format=%(symref:short)",
+    "refs/remotes/*/HEAD",
+  )?.split("\n").find(Boolean);
+  if (anyHead) return anyHead;
+  const cfg = g("config", "--get", "init.defaultBranch");
+  const candidates = [
+    ...(cfg ? [`origin/${cfg}`, cfg] : []),
+    "origin/main",
+    "origin/master",
+    "origin/trunk",
+    "main",
+    "master",
+    "trunk",
+  ];
+  for (const ref of candidates) {
+    if (g("rev-parse", "--verify", "--quiet", ref) !== null) return ref;
+  }
+  return null;
+}
+
 // The branch's own first commit past the default branch, read from the
-// remote's HEAD. First parents only, so a merged-in branch's older commits
-// never stand in for it.
+// remote's HEAD or local default branch. First parents only, so a merged-in
+// branch's older commits never stand in for it.
 export function onPlanBranch(cwd = process.cwd()): boolean {
   const r = gitIn(cwd);
   const g = (...a: string[]) => {
     const res = r(...a);
     return res.status === 0 ? res.out.trim() : null;
   };
-  const base = g("symbolic-ref", "--short", "refs/remotes/origin/HEAD");
+  const base = resolveBase(g);
   if (!base) return false;
   const first = g("rev-list", "--first-parent", "--reverse", base + "..HEAD")
     ?.split("\n")[0];

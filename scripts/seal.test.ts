@@ -2145,7 +2145,7 @@ test("seal checks runs with --checks-cmd without gh or origin/main", () => {
     git(dir, "checkout", "-q", "-b", "feat");
     writeFileSync(join(dir, "feat.txt"), "ok\n");
     git(dir, "add", ".");
-    git(dir, "commit", "-q", "-m", "feat work\n\nCloses #42");
+    git(dir, "commit", "-q", "-m", "feat work\n\nTicket: #42");
     const headSha = git(dir, "rev-parse", "HEAD");
 
     const binDir = join(dir, ".fake-bin");
