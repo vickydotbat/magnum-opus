@@ -18,7 +18,7 @@ Or in Antigravity:
 agy plugin install https://github.com/vickydotbat/magnum-opus/tree/main/plugins/magnum-opus
 ```
 
-The flow it replaces is [vicky-skills](https://github.com/vickydotbat/vicky-skills), version 1, which still covers the steps after the plan.
+The flow it replaces is [vicky-skills](https://github.com/vickydotbat/vicky-skills), version 1.
 
 ## The problem
 

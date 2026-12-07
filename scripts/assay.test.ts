@@ -6,7 +6,6 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -324,22 +323,6 @@ test("gates runs verified commands with CI=1 and flags repo-mutating commands", 
   } finally {
     cleanup();
   }
-});
-
-const assaySkill = join(root, "plugins/magnum-opus/skills/assay/SKILL.md");
-
-test("assay skill exists with valid header and bounded review-and-fix steps", () => {
-  assert.ok(
-    existsSync(assaySkill),
-    "plugins/magnum-opus/skills/assay/SKILL.md should exist",
-  );
-  const content = readFileSync(assaySkill, "utf8");
-  assert.match(content, /^name: assay$/m);
-  assert.match(content, /1\. \*\*Phase 0 gates and baseline\*\*/);
-  assert.match(content, /2\. \*\*Isolated review axes\*\*/);
-  assert.match(content, /3\. \*\*Verify claims and gate blockers\*\*/);
-  assert.match(content, /4\. \*\*Bounded fix loop\*\*/);
-  assert.match(content, /5\. \*\*Terminal handoff\*\*/);
 });
 
 test("scope enables fastPath on small safe diffs and causeCheckTrigger on bug-fix diffs", () => {

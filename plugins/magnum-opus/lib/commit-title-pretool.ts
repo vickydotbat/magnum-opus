@@ -361,6 +361,28 @@ function stripWrappers(
       while (i < words.length && words[i]?.text === "-p") i++;
       continue;
     }
+    if (t === "timeout") {
+      i++;
+      while (i < words.length) {
+        const a = words[i]?.text ?? "";
+        if (a === "--") {
+          i++;
+          break;
+        }
+        if (
+          a === "-s" || a === "-k" || a === "--signal" ||
+          a === "--kill-after"
+        ) {
+          i += 2;
+        } else if (a.startsWith("-")) {
+          i++;
+        } else {
+          break;
+        }
+      }
+      if (i < words.length) i++;
+      continue;
+    }
     if (t === "rtk") {
       const sub = words[i + 1]?.text ?? "";
       if (

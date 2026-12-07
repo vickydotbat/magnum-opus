@@ -22,6 +22,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import process from "node:process";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { discoverCases, loadCase } from "./eval-lib/case.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const runTs = join(root, "plugins", "magnum-opus", "lib", "run-ts");
@@ -337,4 +338,17 @@ test("Slice 2: install returns off without failing when .git/hooks is read-only"
   } finally {
     chmodSync(hooks, 0o755);
   }
+});
+
+test("transmute/front-to-back is selected for --front-to-back", () => {
+  const pluginDir = join(root, "plugins", "magnum-opus");
+  const evalsDir = join(pluginDir, "evals");
+  const selected = discoverCases(pluginDir)
+    .map((d) => loadCase(d, evalsDir))
+    .filter((c) => c.tags.includes("front-to-back"))
+    .map((c) => `${c.skill}/${c.name}`);
+  assert.ok(
+    selected.includes("transmute/front-to-back"),
+    `expected transmute/front-to-back in ${selected.join(", ")}`,
+  );
 });

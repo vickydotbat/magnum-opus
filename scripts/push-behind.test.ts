@@ -351,15 +351,16 @@ test("a refusal for a push of a commit that is no branch can be followed as writ
   assert.equal(decide("git push origin HEAD:fix", wt).kind, "pass");
 });
 
-test("under Antigravity's event form, an offline push passes without returning decision ask", () => {
+test("under Antigravity's event form, an offline push returns decision ask with the notice preserved, not allow", () => {
   const r = repo();
   ok(r.dir, "switch", "-q", "main");
   renameSync(r.origin, r.origin + ".gone");
   const out = agyHook(r.dir, "run_command", {
     CommandLine: "git push origin fix; git status",
   });
-  assert.notEqual(out.decision, "ask");
-  assert.equal(out.decision, "allow");
+  assert.equal(out.decision, "ask");
+  assert.notEqual(out.decision, "allow");
+  assert.match(String(out.reason ?? ""), /not checked/);
 });
 
 test("Slice 4: behind-push refusal prints landed-intent log, authority-table step, stacked --onto guidance within 40 lines, and fresh remote tip", () => {

@@ -98,7 +98,7 @@ Every pull request requires `scripts/eval --front-to-back` to pass on its `HEAD`
 
 ADR-0002 holds the rule. To add one:
 
-1. Write it as `.ts` with `node:` imports. A hook goes in `plugins/magnum-opus/hooks/`, and a repo script in `scripts/`.
+1. Write it as `.ts` with `node:` imports. A hook goes in `plugins/<plugin>/hooks/`, and a repo script in `scripts/`.
 2. Run it through the launcher. A hook's command in `hooks/hooks.json` is `"${CLAUDE_PLUGIN_ROOT}/lib/run-ts" --hook "${CLAUDE_PLUGIN_ROOT}/hooks/<name>.ts"`. In a plugin's root `hooks.json`, which Antigravity runs from the plugin folder, it is `"./lib/run-ts" --hook "./hooks/<name>.ts"`, with any arguments after it. A repo script gets a sh file that runs `plugins/magnum-opus/lib/run-ts` on it, as `scripts/eval` does.
 3. Test it in `scripts/<name>.test.ts` with `node:test`.
 

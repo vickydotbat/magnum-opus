@@ -31,7 +31,6 @@ import {
   initDir,
   KEYWORDS,
   quote,
-  scanSubst,
   segments,
   shellString,
   skipWrappers,
@@ -170,25 +169,6 @@ export function judgePath(target: string, cwd: string, ctx: Context): Verdict {
   return PASS;
 }
 
-// The commands inside each $( ) and backtick substitution of a word.
-function inner(text: string): string[] {
-  const out: string[] = [];
-  for (let i = 0; i < text.length; i++) {
-    if (text[i] === "`") {
-      const end = text.indexOf("`", i + 1);
-      if (end < 0) break;
-      out.push(text.slice(i + 1, end));
-      i = end;
-    } else if (text[i] === "$" && text[i + 1] === "(") {
-      const end = scanSubst(text, i);
-      if (end < 0) break;
-      out.push(text.slice(i + 2, end));
-      i = end;
-    }
-  }
-  return out;
-}
-
 // The files a command writes through a redirect or tee, with the folder each
 // is written from, following cd, pushd, popd, subshells and sh -c.
 function writes(command: string, cwd: string, depth = 0): string[] {
@@ -204,8 +184,7 @@ function writes(command: string, cwd: string, depth = 0): string[] {
     enterSeg(state, prevSep);
     if (depth < 4) {
       for (const w of [...seg.words, ...seg.writes]) {
-        if (!w.expands) continue; // quoted: the shell runs nothing in it
-        for (const c of inner(w.text)) {
+        for (const c of w.substs ?? []) {
           out.push(...writes(c, state.dir, depth + 1));
         }
       }

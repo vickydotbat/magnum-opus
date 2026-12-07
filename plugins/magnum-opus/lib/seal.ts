@@ -1024,6 +1024,7 @@ export function watchPrChecks(opts: {
   repoDir: string;
   branch: string;
   head?: string;
+  checksCmd?: string;
   retryDelayMs?: number;
   maxLogChars?: number;
 }): PrChecksResult {
@@ -1042,6 +1043,48 @@ export function watchPrChecks(opts: {
     throw new Error(`invalid retryDelayMs: ${delayMs}`);
   }
   const maxLogChars = opts.maxLogChars ?? 4000;
+
+  if (opts.checksCmd) {
+    const res = spawnSync("sh", ["-c", opts.checksCmd], {
+      cwd: repo,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        SEAL_PR_BRANCH: branch,
+        SEAL_PR_HEAD: headSha,
+      },
+    });
+    if (!res.error && res.status === 0) {
+      return {
+        ok: true,
+        headSha,
+        summary: (res.stdout ?? "").trim() || "checks passed",
+        failing: [],
+      };
+    }
+    const raw = [
+      res.stdout ?? "",
+      res.stderr ?? "",
+      res.error?.message ?? "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    const logTail = boundLog(raw, maxLogChars);
+    return {
+      ok: false,
+      headSha,
+      summary: raw.trim().split("\n")[0] || "checks-cmd failed",
+      failing: [{
+        name: "checks-cmd",
+        state: "FAILURE",
+        bucket: "fail",
+        link: "",
+        workflow: "",
+        runId: null,
+        logTail,
+      }],
+    };
+  }
 
   const headWait = waitForPrHead(repo, branch, headSha, delayMs);
   if (!headWait.matched) {
@@ -1312,6 +1355,35 @@ function parseFlags(args: string[]): ParsedFlags {
   return { single, multi };
 }
 
+// Resolves the repository's default base branch from remote HEAD symrefs,
+// init.defaultBranch, or common default branch names.
+export function resolveDefaultBase(
+  g: (...args: string[]) => string | null,
+): string | null {
+  const originHead = g("symbolic-ref", "--short", "refs/remotes/origin/HEAD");
+  if (originHead) return originHead;
+  const anyHead = g(
+    "for-each-ref",
+    "--format=%(symref:short)",
+    "refs/remotes/*/HEAD",
+  )?.split("\n").find(Boolean);
+  if (anyHead) return anyHead;
+  const cfg = g("config", "--get", "init.defaultBranch");
+  const candidates = [
+    ...(cfg ? [`origin/${cfg}`, cfg] : []),
+    "origin/main",
+    "origin/master",
+    "origin/trunk",
+    "main",
+    "master",
+    "trunk",
+  ];
+  for (const ref of candidates) {
+    if (g("rev-parse", "--verify", "--quiet", ref) !== null) return ref;
+  }
+  return null;
+}
+
 function resolveBody(
   f: Record<string, string>,
   repoDir: string,
@@ -1353,18 +1425,10 @@ function main(argv: string[]): number {
         why: f.why ?? "",
         proof: f.proof ?? "",
       });
-    let baseRef = f.base;
-    if (!baseRef) {
-      for (const candidate of ["origin/main", "main"]) {
-        if (
-          runGit(repoDir, ["rev-parse", "--verify", "--quiet", candidate])
-            .status === 0
-        ) {
-          baseRef = candidate;
-          break;
-        }
-      }
-    }
+    const baseRef = f.base || resolveDefaultBase((...a) => {
+      const r = runGit(repoDir, a);
+      return r.status === 0 ? r.stdout.trim() : null;
+    });
     const ticketSets = baseRef
       ? discoverBranchTicketSets({ repoDir, base: baseRef, head: f.head })
       : { completed: [], blocked: [] };
@@ -1476,6 +1540,7 @@ function main(argv: string[]): number {
       repoDir,
       branch: f.branch,
       head: f.head,
+      checksCmd: f["checks-cmd"],
       retryDelayMs,
     });
     console.log(JSON.stringify(res, null, 2));

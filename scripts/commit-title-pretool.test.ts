@@ -404,3 +404,27 @@ test("denies bad title on plan branch in a repo with local core.hooksPath set an
   }
   assert.equal(existsSync(join(plan, ".git", "hooks", "commit-msg")), false);
 });
+
+test("enforces commit-title through timeout wrapper", () => {
+  const { plan } = planRepo();
+  assertClaudeDenied(
+    hook(
+      "commit-title-pretool.ts",
+      claude(plan, 'timeout 30 git commit -m "bad title"'),
+    ),
+    "bad title",
+  );
+  assertClaudeDenied(
+    hook(
+      "commit-title-pretool.ts",
+      claude(plan, 'timeout --signal=TERM 10s git commit -m "bad title"'),
+    ),
+    "bad title",
+  );
+  assertClaudePasses(
+    hook(
+      "commit-title-pretool.ts",
+      claude(plan, 'timeout 30 git commit -m "Slice 1 of 2: ok"'),
+    ),
+  );
+});

@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { resolveDefaultBase } from "../lib/seal.ts";
 
 function gitIn(
   cwd: string,
@@ -47,15 +48,15 @@ export function titleOk(title: string): boolean {
 }
 
 // The branch's own first commit past the default branch, read from the
-// remote's HEAD. First parents only, so a merged-in branch's older commits
-// never stand in for it.
+// remote's HEAD or local default branch. First parents only, so a merged-in
+// branch's older commits never stand in for it.
 export function onPlanBranch(cwd = process.cwd()): boolean {
   const r = gitIn(cwd);
   const g = (...a: string[]) => {
     const res = r(...a);
     return res.status === 0 ? res.out.trim() : null;
   };
-  const base = g("symbolic-ref", "--short", "refs/remotes/origin/HEAD");
+  const base = resolveDefaultBase(g);
   if (!base) return false;
   const first = g("rev-list", "--first-parent", "--reverse", base + "..HEAD")
     ?.split("\n")[0];

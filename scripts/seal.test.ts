@@ -26,7 +26,6 @@ import {
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const runTs = join(root, "plugins/magnum-opus/lib/run-ts");
 const sealScript = join(root, "plugins/magnum-opus/lib/seal.ts");
-const sealSkill = join(root, "plugins/magnum-opus/skills/seal/SKILL.md");
 
 function git(cwd: string, ...args: string[]) {
   const r = spawnSync("git", ["-c", "commit.gpgsign=false", ...args], {
@@ -79,21 +78,6 @@ function makeTempRepo(): { dir: string; bare: string; cleanup: () => void } {
     cleanup: () => rmSync(base, { recursive: true, force: true }),
   };
 }
-
-test("seal skill exists with valid header and Slice 1 steps", () => {
-  assert.ok(
-    existsSync(sealSkill),
-    "plugins/magnum-opus/skills/seal/SKILL.md should exist",
-  );
-  const content = readFileSync(sealSkill, "utf8");
-  assert.match(content, /^name: seal$/m);
-  assert.match(content, /1\. \*\*Clean-clone check\*\*/);
-  assert.match(content, /2\. \*\*Truth sweep and pre-land guard\*\*/);
-  assert.match(content, /3\. \*\*Unresolved pivots\*\*/);
-  assert.match(content, /4\. \*\*Squash if non-squash forge\*\*/);
-  assert.match(content, /5\. \*\*Open PR and wait on CI\*\*/);
-  assert.match(content, /6\. \*\*Patch-series fallback\*\*/);
-});
 
 test("clean-clone runs checks in a fresh clone without untracked fixtures", () => {
   const { dir, cleanup } = makeTempRepo();
@@ -2134,5 +2118,162 @@ exit 0
     assert.match(log, /GLAB issue note 1 --message/);
   } finally {
     cleanup();
+  }
+});
+
+test("seal checks runs with --checks-cmd without gh or origin/main", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    // Local-only repo on trunk with no remote and no origin/main, plus a gh stub that fails if called.
+    git(dir, "branch", "-M", "trunk");
+    git(dir, "checkout", "-q", "-b", "feat");
+    writeFileSync(join(dir, "feat.txt"), "ok\n");
+    git(dir, "add", ".");
+    git(dir, "commit", "-q", "-m", "feat work\n\nTicket: #42");
+    const headSha = git(dir, "rev-parse", "HEAD");
+
+    const binDir = join(dir, ".fake-bin");
+    mkdirSync(binDir, { recursive: true });
+    const ghLog = join(dir, "gh.log");
+    writeFileSync(
+      join(binDir, "gh"),
+      `#!/bin/sh
+echo "GH_CALLED $*" >> '${ghLog}'
+exit 99
+`,
+    );
+    chmodSync(join(binDir, "gh"), 0o755);
+
+    const passRun = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "checks",
+        "--repo",
+        dir,
+        "--branch",
+        "feat",
+        "--checks-cmd",
+        "printf 'custom checks ok\\n'",
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
+      },
+    );
+    assert.equal(
+      passRun.status,
+      0,
+      `checks --checks-cmd failed: ${passRun.stderr}`,
+    );
+    const passJson = JSON.parse(passRun.stdout);
+    assert.equal(passJson.ok, true);
+    assert.equal(passJson.headSha, headSha);
+    assert.match(passJson.summary, /custom checks ok/);
+    assert.deepEqual(passJson.failing, []);
+    assert.equal(existsSync(ghLog), false, "gh must not be called");
+
+    const failRun = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "checks",
+        "--repo",
+        dir,
+        "--branch",
+        "feat",
+        "--checks-cmd",
+        "echo 'check boom' >&2; exit 2",
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
+      },
+    );
+    assert.notEqual(failRun.status, 0);
+    const failJson = JSON.parse(failRun.stdout);
+    assert.equal(failJson.ok, false);
+    assert.equal(failJson.headSha, headSha);
+    assert.equal(failJson.failing.length, 1);
+    assert.match(failJson.failing[0].logTail, /check boom/);
+    assert.equal(existsSync(ghLog), false, "gh must not be called on failure");
+
+    const bodyRun = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "format-body",
+        "--repo",
+        dir,
+        "--what",
+        "w",
+        "--why",
+        "y",
+        "--proof",
+        "p",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(bodyRun.status, 0, bodyRun.stderr);
+    assert.match(bodyRun.stdout, /Closes #42/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("format-body resolves default base from non-origin remote HEAD", () => {
+  const base = mkdtempSync(join(tmpdir(), "seal-non-origin-"));
+  const bare = join(base, "upstream.git");
+  const dir = join(base, "repo");
+  const g = (cwd: string, ...a: string[]) => {
+    const r = spawnSync(
+      "git",
+      [
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@e.invalid",
+        ...a,
+      ],
+      { cwd, encoding: "utf8" },
+    );
+    assert.equal(r.status, 0, r.stderr);
+  };
+  try {
+    g(base, "init", "--bare", "-b", "develop", bare);
+    g(base, "init", "-b", "develop", dir);
+    writeFileSync(join(dir, "a.txt"), "1\n");
+    g(dir, "add", ".");
+    g(dir, "commit", "-m", "init");
+    g(dir, "remote", "add", "upstream", bare);
+    g(dir, "push", "-u", "upstream", "develop");
+    g(dir, "remote", "set-head", "upstream", "--auto");
+    g(dir, "switch", "-c", "feat");
+    g(dir, "branch", "-D", "develop");
+    writeFileSync(join(dir, "b.txt"), "2\n");
+    g(dir, "add", ".");
+    g(dir, "commit", "-m", "Slice 1 of 1: work\n\nTicket: #42");
+    const r = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "format-body",
+        "--repo",
+        dir,
+        "--what",
+        "w",
+        "--why",
+        "y",
+        "--proof",
+        "p",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /Closes #42/);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
   }
 });

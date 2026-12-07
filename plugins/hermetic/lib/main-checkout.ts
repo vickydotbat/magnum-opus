@@ -198,6 +198,40 @@ function scanBacktick(src: string, at: number): number {
   return -1;
 }
 
+// Collects executed command substitutions from a $(...) span [at..close],
+// recursing into nested $(...) / `...` inside $((...)) arithmetic expansions
+// instead of treating arithmetic expressions as shell commands.
+function collectSubst(
+  src: string,
+  at: number,
+  close: number,
+  substs: string[],
+): void {
+  if (
+    src[at + 2] === "(" &&
+    src[close - 1] === ")" &&
+    scanSubst(src, at + 1) === close - 1
+  ) {
+    for (let j = at + 3; j < close - 1; j++) {
+      if (src[j] === "\\" && j + 1 < close - 1) {
+        j++;
+      } else if (src[j] === "$" && src[j + 1] === "(") {
+        const innerClose = scanSubst(src, j);
+        if (innerClose < 0 || innerClose >= close - 1) break;
+        collectSubst(src, j, innerClose, substs);
+        j = innerClose;
+      } else if (src[j] === "`") {
+        const innerClose = scanBacktick(src, j);
+        if (innerClose < 0 || innerClose >= close - 1) break;
+        substs.push(src.slice(j + 1, innerClose));
+        j = innerClose;
+      }
+    }
+    return;
+  }
+  substs.push(src.slice(at + 2, close));
+}
+
 function readWord(
   src: string,
   i: number,
@@ -224,9 +258,7 @@ function readWord(
           expands = true;
           const close = scanSubst(src, i);
           if (close < 0) return null;
-          if (!(src[i + 2] === "(" && src[close - 1] === ")")) {
-            substs.push(src.slice(i + 2, close));
-          }
+          collectSubst(src, i, close, substs);
           text += src.slice(i, close + 1);
           i = close;
         } else if (src[i] === "`") {
@@ -270,9 +302,7 @@ function readWord(
         // A command substitution can hold spaces: take it whole.
         const close = scanSubst(src, i);
         if (close < 0) return null;
-        if (!(src[i + 2] === "(" && src[close - 1] === ")")) {
-          substs.push(src.slice(i + 2, close));
-        }
+        collectSubst(src, i, close, substs);
         text += src.slice(i, close + 1);
         i = close;
       } else text += d;

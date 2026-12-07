@@ -1,0 +1,8 @@
+# Given a local-only repo with no remote and a completed Slice on branch fix-1
+# When the person invokes seal on the branch
+# Then seal runs checks from a clean clone, runs pre-land and pivots, and writes a bisectable git format-patch series with cover letter into .case-files/patches/
+schema_version: "2"
+name: patch-series-fallback
+proves: [seal/clean-clone-check, seal/truth-sweep-and-pre-land-guard, seal/patch-series-fallback]
+context:
+  scaffold_script: scaffold.sh

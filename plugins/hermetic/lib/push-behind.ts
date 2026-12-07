@@ -19,7 +19,6 @@ import {
   initDir,
   KEYWORDS,
   quote,
-  scanSubst,
   segments,
   shellString,
   skipWrappers,
@@ -137,25 +136,6 @@ function sends(args: Word[], dir: string): Send[] | null {
   return out;
 }
 
-// The commands inside each $( ) and backtick substitution of a word.
-function innerSubsts(text: string): string[] {
-  const out: string[] = [];
-  for (let i = 0; i < text.length; i++) {
-    if (text[i] === "`") {
-      const end = text.indexOf("`", i + 1);
-      if (end < 0) break;
-      out.push(text.slice(i + 1, end));
-      i = end;
-    } else if (text[i] === "$" && text[i + 1] === "(") {
-      const end = scanSubst(text, i);
-      if (end < 0) break;
-      out.push(text.slice(i + 2, end));
-      i = end;
-    }
-  }
-  return out;
-}
-
 // The pushes a command runs, with the folder each runs in.
 function pushes(
   command: string,
@@ -171,8 +151,7 @@ function pushes(
     enterSeg(state, prevSep);
     if (depth < 4) {
       for (const w of seg.words) {
-        if (!w.expands) continue;
-        for (const c of innerSubsts(w.text)) {
+        for (const c of w.substs ?? []) {
           out.push(...pushes(c, state.dir, depth + 1));
         }
       }
