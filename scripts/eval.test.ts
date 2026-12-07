@@ -2266,7 +2266,7 @@ test("Slice 1: broken judge fails preflight before any case agent runs across 3 
   assert.deepEqual(readdirSync(runTmp), []);
 });
 
-test("Slice 1: omitting --judge-model sends no --model flag to harness judge, while --judge-model passes it", () => {
+test("Slice 3: omitting or emptying --judge-model sends the agy default judge model, while --judge-model overrides it", () => {
   const pluginsRoot = createTempPluginsRoot();
   writeSyntheticCase(pluginsRoot, "demo", "grp", "judge-model", {
     caseYaml: 'schema_version: "2"\nname: judge-model\n',
@@ -2290,8 +2290,29 @@ test("Slice 1: omitting --judge-model sends no --model flag to harness judge, wh
     `expected judge calls, got ${judgeCalls.length}`,
   );
   for (const j of judgeCalls) {
-    assert.equal(j.model, "", `unexpected --model flag: ${String(j.model)}`);
-    assert.equal((j.args as string[]).includes("--model"), false);
+    assert.equal(j.model, "gemini-4-hydrogen-low");
+  }
+
+  const agyLogEmpty = join(makeTempDir("mo-jmodel-empty."), "agy.log");
+  const rEmpty = runEval(
+    [
+      "--plugin",
+      "demo",
+      "--case",
+      "judge-model",
+      "--judge-model=",
+    ],
+    {
+      TMPDIR: runTmp,
+      MO_EVAL_PLUGINS_DIR: pluginsRoot,
+      FAKE_AGY_LOG: agyLogEmpty,
+    },
+  );
+  assert.equal(rEmpty.code, 0, rEmpty.out);
+  const emptyCalls = readLog(agyLogEmpty).filter((c) => c.kind === "judge");
+  assert.ok(emptyCalls.length >= 3);
+  for (const j of emptyCalls) {
+    assert.equal(j.model, "gemini-4-hydrogen-low");
   }
 
   const agyLogExplicit = join(makeTempDir("mo-jmodel-exp."), "agy.log");
