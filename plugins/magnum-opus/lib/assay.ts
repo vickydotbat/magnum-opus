@@ -86,7 +86,8 @@ export type TestAuditFinding = {
   kind:
     | "deleted-assertion"
     | "skipped-test"
-    | "weakened-assertion";
+    | "weakened-assertion"
+    | "diff-echo-test";
   file: string;
   line: number;
   snippet: string;
@@ -683,6 +684,8 @@ const ASSERTION_RE =
   /\b(?:assert(?:\.\w+)?|expect\s*\(|should\.|t\.(?:Error|Fatal|Equal|Helper)|assertEqual|assert_eq!|assert!)/;
 const SKIP_TEST_RE =
   /\b(?:it\.skip|test\.skip|describe\.skip|xit|xtest|t\.Skip)\s*\(|@pytest\.mark\.skip|#\[ignore\]/;
+const EXISTENCE_CHECK_RE =
+  /(?:\b(?:existsSync|accessSync|statSync|lstatSync|os\.Stat|os\.Lstat|os\.IsNotExist|os\.path\.exists|os\.path\.isfile|os\.path\.isdir)\s*\(|\.exists\s*\(\s*\)|(?:^|\s)(?:test|\[{1,2})\s+(?:!\s+)?-[efd]\s)/;
 
 export function auditTests(opts: {
   repoDir: string;
@@ -697,6 +700,24 @@ export function auditTests(opts: {
     gitStdout(repo, ["diff", "--cached", "-U0"]),
     gitStdout(repo, ["diff", "-U0"]),
   ].filter(Boolean).join("\n");
+  const deletedRaw = mergeBase
+    ? gitStdout(repo, ["diff", "--name-only", "--diff-filter=D", mergeBase])
+    : [
+      gitStdout(repo, ["diff", "--cached", "--name-only", "--diff-filter=D"]),
+      gitStdout(repo, ["diff", "--name-only", "--diff-filter=D"]),
+    ].filter(Boolean).join("\n");
+  const deletedPathMatchers = [
+    ...new Set(
+      deletedRaw.split("\n").map((s) => s.trim()).filter(Boolean),
+    ),
+  ].map((p) => ({
+    path: p,
+    re: new RegExp(
+      `(?:^|["'\`\\s(])${
+        p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+      }(?:["'\`\\s),]|$)`,
+    ),
+  }));
 
   const findings: TestAuditFinding[] = [];
   let currentFile = "";
@@ -792,6 +813,23 @@ export function auditTests(opts: {
             Math.max(1, newLine)
           }`,
         });
+      }
+      if (deletedPathMatchers.length > 0 && EXISTENCE_CHECK_RE.test(body)) {
+        for (const m of deletedPathMatchers) {
+          if (m.re.test(body)) {
+            findings.push({
+              kind: "diff-echo-test",
+              file: currentFile,
+              line: Math.max(1, newLine),
+              snippet: body.trim().slice(0, 160),
+              message:
+                `Test checks existence of branch-deleted path '${m.path}' at ${currentFile}:${
+                  Math.max(1, newLine)
+                }`,
+            });
+            break;
+          }
+        }
       }
       newLine++;
     }

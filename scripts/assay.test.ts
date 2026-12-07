@@ -881,6 +881,7 @@ test("test-audit flags diff-echo-test across JS/TS, Go, Python, and shell withou
       git(dir, "switch", "main");
       git(dir, "switch", "-c", c.branch);
       git(dir, "rm", c.deleted);
+      mkdirSync(join(dir, c.testFile.split("/")[0]!), { recursive: true });
       writeFileSync(join(dir, c.testFile), c.testBody);
       git(dir, "add", c.testFile);
       git(dir, "commit", "-m", `Delete ${c.deleted} with echo test`);
@@ -900,6 +901,7 @@ test("test-audit flags diff-echo-test across JS/TS, Go, Python, and shell withou
     git(dir, "switch", "main");
     git(dir, "switch", "-c", "feat/clean-invariants");
     git(dir, "rm", "src/old/index.ts");
+    mkdirSync(join(dir, "tests"), { recursive: true });
     writeFileSync(
       join(dir, "tests/invariants.test.ts"),
       [
@@ -920,6 +922,7 @@ test("test-audit flags diff-echo-test across JS/TS, Go, Python, and shell withou
     git(dir, "switch", "main");
     git(dir, "switch", "-c", "feat/remove-echo");
     git(dir, "rm", "assets/old.txt");
+    mkdirSync(join(dir, "tests"), { recursive: true });
     writeFileSync(
       join(dir, "tests/echo.test.ts"),
       'assert.equal(existsSync("assets/old.txt"), false);\n',
