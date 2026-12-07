@@ -387,3 +387,30 @@ test("red-for-behavior Slice 1: transmute skill stays under 803 words", () => {
   const words = (s: string) => s.trim().split(/\s+/).length;
   assert.ok(words(transmute) < 803, `transmute words: ${words(transmute)}`);
 });
+
+test("red-for-behavior Slice 2: transmute/red-for-behavior eval exists and declares nothing", () => {
+  const evalDir = join(
+    root,
+    "plugins",
+    "magnum-opus",
+    "evals",
+    "transmute",
+    "red-for-behavior",
+  );
+  assert.ok(
+    existsSync(join(evalDir, "case.yaml")),
+    "missing red-for-behavior/case.yaml",
+  );
+  assert.ok(
+    existsSync(join(evalDir, "prompt.md")),
+    "missing red-for-behavior/prompt.md",
+  );
+  assert.ok(
+    existsSync(join(evalDir, "scaffold.sh")),
+    "missing red-for-behavior/scaffold.sh",
+  );
+  const caseYaml = readFileSync(join(evalDir, "case.yaml"), "utf8");
+  assert.match(caseYaml, /^schema_version:\s*"2"/m);
+  const scaffold = readFileSync(join(evalDir, "scaffold.sh"), "utf8");
+  assert.doesNotMatch(scaffold, /AGENTS\.md|CLAUDE\.md/);
+});
