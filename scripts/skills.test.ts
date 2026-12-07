@@ -414,3 +414,13 @@ test("red-for-behavior Slice 2: transmute/red-for-behavior eval exists and decla
   const scaffold = readFileSync(join(evalDir, "scaffold.sh"), "utf8");
   assert.doesNotMatch(scaffold, /AGENTS\.md|CLAUDE\.md/);
 });
+
+test("red-for-behavior Slice 3: assay skill documents diff-echo-test without growing", () => {
+  const assay = readFileSync(
+    join(root, "plugins", "magnum-opus", "skills", "assay", "SKILL.md"),
+    "utf8",
+  );
+  const words = (s: string) => s.trim().split(/\s+/).length;
+  assert.ok(words(assay) <= 695, `assay words: ${words(assay)}`);
+  assert.match(assay, /diff-echo-test/);
+});
