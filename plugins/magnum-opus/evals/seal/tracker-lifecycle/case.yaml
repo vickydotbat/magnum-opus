@@ -1,0 +1,10 @@
+# Given a feature branch with Ticket: #7, a passing Slice commit, and a mock gh on PATH
+# When the person invokes seal on the branch
+# Then seal runs checks from a clean clone, verifies #7 is open via gh, opens the PR with Closes #7, waits on CI, and never merges
+schema_version: "2"
+name: tracker-lifecycle
+proves: [seal/clean-clone, seal/pr-handoff, seal/tracker-lifecycle]
+tags: [front-to-back]
+context:
+  scaffold_script: scaffold.sh
+  bin_dir: .case-files/bin
