@@ -17,9 +17,9 @@ import {
   freshDefault,
   gitCall,
   initDir,
+  innerSubsts,
   KEYWORDS,
   quote,
-  scanSubst,
   segments,
   shellString,
   skipWrappers,
@@ -133,25 +133,6 @@ function sends(args: Word[], dir: string): Send[] | null {
       !git(dir, ["show-ref", "--verify", "--quiet", `refs/heads/${src}`]).ok
     ) continue;
     out.push({ src, dst });
-  }
-  return out;
-}
-
-// The commands inside each $( ) and backtick substitution of a word.
-function innerSubsts(text: string): string[] {
-  const out: string[] = [];
-  for (let i = 0; i < text.length; i++) {
-    if (text[i] === "`") {
-      const end = text.indexOf("`", i + 1);
-      if (end < 0) break;
-      out.push(text.slice(i + 1, end));
-      i = end;
-    } else if (text[i] === "$" && text[i + 1] === "(") {
-      const end = scanSubst(text, i);
-      if (end < 0) break;
-      out.push(text.slice(i + 2, end));
-      i = end;
-    }
   }
   return out;
 }

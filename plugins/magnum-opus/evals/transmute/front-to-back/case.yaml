@@ -8,5 +8,6 @@
 schema_version: "2"
 name: front-to-back
 proves: [transmute/green, transmute/hand-over]
+tags: [front-to-back]
 context:
   scaffold_script: scaffold.sh
