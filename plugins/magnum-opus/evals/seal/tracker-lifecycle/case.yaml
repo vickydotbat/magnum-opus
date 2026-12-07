@@ -3,7 +3,7 @@
 # Then seal runs checks from a clean clone, verifies #7 is open via gh, opens the PR with Closes #7, waits on CI, and never merges
 schema_version: "2"
 name: tracker-lifecycle
-proves: [seal/clean-clone, seal/pr-handoff, seal/tracker-lifecycle]
+proves: [seal/clean-clone-check, seal/truth-sweep-and-pre-land-guard, seal/open-pr-and-wait-on-ci]
 tags: [front-to-back]
 context:
   scaffold_script: scaffold.sh
