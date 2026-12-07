@@ -227,6 +227,41 @@ test("Antigravity: write_to_file in the main checkout is denied, and in any work
     ),
     { decision: "ask" },
   );
+  const sedDeny = hook(
+    "antigravity.ts",
+    agy(session, top, "sed_file", { Path: join(top, "x.txt") }),
+    "PreToolUse",
+  );
+  assert.equal(sedDeny?.decision, "deny", JSON.stringify(sedDeny));
+  assert.ok(String(sedDeny?.reason).includes(top));
+  assert.deepEqual(
+    hook(
+      "antigravity.ts",
+      agy(session, top, "sed_file", { Path: join(a, "README.md") }),
+      "PreToolUse",
+    ),
+    { decision: "ask" },
+  );
+});
+
+test("Antigravity: pushBehind notice preserves decision ask with notice reason, and non-origin remote passes as ask", () => {
+  const { a } = repo();
+  const session = sid();
+  const notice = hook(
+    "antigravity.ts",
+    agy(session, a, "run_command", { CommandLine: "git push origin a" }),
+    "PreToolUse",
+  );
+  assert.equal(notice?.decision, "ask", JSON.stringify(notice));
+  assert.match(String(notice?.reason ?? ""), /not checked/);
+  assert.deepEqual(
+    hook(
+      "antigravity.ts",
+      agy(session, a, "run_command", { CommandLine: "git push upstream a" }),
+      "PreToolUse",
+    ),
+    { decision: "ask" },
+  );
 });
 
 test("Antigravity: run_command is judged in its Cwd, and a branch switch in the main checkout is refused", () => {
