@@ -378,3 +378,12 @@ test("every eval case has a case.yaml, a prompt and a grader", () => {
   }
   assert.deepEqual(bad, []);
 });
+
+test("red-for-behavior Slice 1: transmute skill stays under 803 words", () => {
+  const transmute = readFileSync(
+    join(root, "plugins", "magnum-opus", "skills", "transmute", "SKILL.md"),
+    "utf8",
+  );
+  const words = (s: string) => s.trim().split(/\s+/).length;
+  assert.ok(words(transmute) < 803, `transmute words: ${words(transmute)}`);
+});
