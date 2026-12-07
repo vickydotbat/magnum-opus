@@ -394,3 +394,21 @@ test("Slice 1: mkdir+cd tracking passes created paths and -p ancestors, and leav
     "refuse",
   );
 });
+
+test("nested $(...), $((...)), and escaped \\$ substitutions are handled", () => {
+  const tmp = tmpRoot();
+  const ctx = { session: "s1", tmp };
+  assert.equal(judgeCommand("echo $((1 + 2))", tmp, ctx).kind, "pass");
+  assert.equal(
+    judgeCommand(`echo $(( $(echo hi > ${tmp}/bad) + 1 ))`, tmp, ctx).kind,
+    "refuse",
+  );
+  assert.equal(
+    judgeCommand(`echo "$(echo 'a)b' $(echo hi > ${tmp}/bad))"`, tmp, ctx).kind,
+    "refuse",
+  );
+  assert.equal(
+    judgeCommand(`echo "\\$(echo hi > ${tmp}/bad)"`, tmp, ctx).kind,
+    "pass",
+  );
+});
