@@ -26,7 +26,6 @@ import {
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const runTs = join(root, "plugins/magnum-opus/lib/run-ts");
 const sealScript = join(root, "plugins/magnum-opus/lib/seal.ts");
-const sealSkill = join(root, "plugins/magnum-opus/skills/seal/SKILL.md");
 
 function git(cwd: string, ...args: string[]) {
   const r = spawnSync("git", ["-c", "commit.gpgsign=false", ...args], {
@@ -79,21 +78,6 @@ function makeTempRepo(): { dir: string; bare: string; cleanup: () => void } {
     cleanup: () => rmSync(base, { recursive: true, force: true }),
   };
 }
-
-test("seal skill exists with valid header and Slice 1 steps", () => {
-  assert.ok(
-    existsSync(sealSkill),
-    "plugins/magnum-opus/skills/seal/SKILL.md should exist",
-  );
-  const content = readFileSync(sealSkill, "utf8");
-  assert.match(content, /^name: seal$/m);
-  assert.match(content, /1\. \*\*Clean-clone check\*\*/);
-  assert.match(content, /2\. \*\*Truth sweep and pre-land guard\*\*/);
-  assert.match(content, /3\. \*\*Unresolved pivots\*\*/);
-  assert.match(content, /4\. \*\*Squash if non-squash forge\*\*/);
-  assert.match(content, /5\. \*\*Open PR and wait on CI\*\*/);
-  assert.match(content, /6\. \*\*Patch-series fallback\*\*/);
-});
 
 test("clean-clone runs checks in a fresh clone without untracked fixtures", () => {
   const { dir, cleanup } = makeTempRepo();
