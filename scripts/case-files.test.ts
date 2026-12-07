@@ -4,7 +4,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -61,3 +67,21 @@ for (const name of logging) {
     }
   });
 }
+
+test("seal evals include schema v2 patch-series-fallback without harness-specific tool filters", () => {
+  const sealEvals = join(cases, "..", "seal");
+  const entries = readdirSync(sealEvals).filter((e) => !e.startsWith("."));
+  assert.ok(
+    entries.includes("patch-series-fallback"),
+    `expected patch-series-fallback in ${entries.join(", ")}`,
+  );
+  for (const name of entries) {
+    const yaml = readFileSync(join(sealEvals, name, "case.yaml"), "utf8");
+    assert.match(yaml, /^schema_version:\s*["']?2["']?$/m, name);
+    assert.doesNotMatch(
+      yaml,
+      /\b(allowed_tools|disallowed_tools|tools)\s*:/,
+      name,
+    );
+  }
+});
