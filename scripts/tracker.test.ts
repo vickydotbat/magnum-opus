@@ -9,7 +9,11 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import {
+  createServer,
+  type IncomingMessage,
+  type ServerResponse,
+} from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
@@ -37,7 +41,9 @@ function git(cwd: string, ...args: string[]): string {
   return r.stdout.trim();
 }
 
-function makeTempRepo(remoteUrl?: string): { dir: string; cleanup: () => void } {
+function makeTempRepo(
+  remoteUrl?: string,
+): { dir: string; cleanup: () => void } {
   const base = mkdtempSync(join(tmpdir(), "tracker-test-"));
   const dir = join(base, "repo");
   mkdirSync(dir, { recursive: true });
@@ -150,6 +156,9 @@ async function startLocalGitea(initialIssues: GiteaIssue[]): Promise<{
     if (req.method === "GET" && urlPath === "/api/v1/user") {
       return send(res, 200, { id: 1, login: "vicky", username: "vicky" });
     }
+    if (req.method === "GET" && urlPath === "/api/v1/user/keys") {
+      return send(res, 200, []);
+    }
     if (req.method === "GET" && urlPath === "/api/v1/repos/acme/app") {
       return send(res, 200, {
         id: 10,
@@ -158,6 +167,36 @@ async function startLocalGitea(initialIssues: GiteaIssue[]): Promise<{
         owner: { id: 1, login: "acme", username: "acme" },
         default_branch: "main",
         permissions: { admin: true, push: true, pull: true },
+      });
+    }
+    const reactionsMatch =
+      /^\/api\/v1\/repos\/acme\/app\/issues\/(\d+)\/reactions$/.exec(urlPath);
+    if (reactionsMatch && req.method === "GET") {
+      return send(res, 200, []);
+    }
+    const assigneesMatch =
+      /^\/api\/v1\/repos\/acme\/app\/issues\/(\d+)\/assignees$/.exec(urlPath);
+    if (assigneesMatch && req.method === "POST") {
+      const num = Number(assigneesMatch[1]);
+      const iss = issues.get(num);
+      if (!iss) return send(res, 404, { message: "not found" });
+      const body = await readJson(req);
+      patchBodies.push(body);
+      if (Array.isArray(body.assignees)) {
+        for (const u of body.assignees as string[]) {
+          if (!iss.assignees.some((a) => a.login === u)) {
+            iss.assignees.push({ login: u, username: u });
+          }
+        }
+      }
+      return send(res, 200, {
+        ...iss,
+        user: { id: 1, login: "vicky", username: "vicky" },
+        labels: [],
+        milestone: null,
+        comments: 0,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
       });
     }
     const issueMatch = /^\/api\/v1\/repos\/acme\/app\/issues\/(\d+)$/.exec(
@@ -269,7 +308,17 @@ test("Slice 1: local Gitea issue is assigned to token user without @me, stays op
 
     const r1 = await execAsync(
       runTs,
-      [trackerScript, "sync", "--repo", repo.dir, "--ticket", "#1", "--state", "in-progress", "--claim"],
+      [
+        trackerScript,
+        "sync",
+        "--repo",
+        repo.dir,
+        "--ticket",
+        "#1",
+        "--state",
+        "in-progress",
+        "--claim",
+      ],
       { XDG_CONFIG_HOME: xdg },
     );
     assert.equal(r1.status, 0, `tracker failed: ${r1.stderr}\n${r1.stdout}`);
@@ -287,7 +336,17 @@ test("Slice 1: local Gitea issue is assigned to token user without @me, stays op
 
     const r2 = await execAsync(
       runTs,
-      [trackerScript, "sync", "--repo", repo.dir, "--ticket", "#2", "--state", "in-progress", "--claim"],
+      [
+        trackerScript,
+        "sync",
+        "--repo",
+        repo.dir,
+        "--ticket",
+        "#2",
+        "--state",
+        "in-progress",
+        "--claim",
+      ],
       { XDG_CONFIG_HOME: xdg },
     );
     assert.equal(r2.status, 0, r2.stderr);
@@ -299,7 +358,16 @@ test("Slice 1: local Gitea issue is assigned to token user without @me, stays op
 
     const r3 = await execAsync(
       runTs,
-      [trackerScript, "sync", "--repo", repo.dir, "--ticket", "#3", "--state", "in-progress"],
+      [
+        trackerScript,
+        "sync",
+        "--repo",
+        repo.dir,
+        "--ticket",
+        "#3",
+        "--state",
+        "in-progress",
+      ],
       { XDG_CONFIG_HOME: xdg },
     );
     assert.equal(r3.status, 0, r3.stderr);
@@ -358,7 +426,10 @@ test("Slice 1 edges: bare repo without remote and AGENTS.md without tracker exit
 
   try {
     const env = { PATH: `${cli.binDir}:${process.env.PATH ?? ""}` };
-    const rBare = runTracker(["sync", "--repo", bareDir, "--ticket", "#1"], env);
+    const rBare = runTracker(
+      ["sync", "--repo", bareDir, "--ticket", "#1"],
+      env,
+    );
     assert.equal(rBare.status, 0, rBare.stderr);
 
     const rAgents = runTracker(
@@ -391,7 +462,18 @@ test("Slice 1: AGENTS.md declaring standalone tracker (Plane) prevents forge CLI
   git(repo.dir, "commit", "-m", "Declare Plane tracker");
   try {
     const r = runTracker(
-      ["sync", "--repo", repo.dir, "--ticket", "PROJ-12", "--ticket", "#1", "--state", "in-progress", "--claim"],
+      [
+        "sync",
+        "--repo",
+        repo.dir,
+        "--ticket",
+        "PROJ-12",
+        "--ticket",
+        "#1",
+        "--state",
+        "in-progress",
+        "--claim",
+      ],
       { PATH: `${cli.binDir}:${process.env.PATH ?? ""}` },
     );
     assert.equal(r.status, 0, r.stderr);
@@ -444,14 +526,32 @@ exit 1
   try {
     const env = { PATH: `${cli.binDir}:${process.env.PATH ?? ""}` };
     const rGh = runTracker(
-      ["sync", "--repo", ghRepo.dir, "--ticket", "#5", "--state", "in-progress", "--claim"],
+      [
+        "sync",
+        "--repo",
+        ghRepo.dir,
+        "--ticket",
+        "#5",
+        "--state",
+        "in-progress",
+        "--claim",
+      ],
       env,
     );
     assert.equal(rGh.status, 0, rGh.stderr);
     assert.match(readFileSync(ghLog, "utf8"), /issue edit 5 --add-assignee/);
 
     const rGlab = runTracker(
-      ["sync", "--repo", glabRepo.dir, "--ticket", "#7", "--state", "in-progress", "--claim"],
+      [
+        "sync",
+        "--repo",
+        glabRepo.dir,
+        "--ticket",
+        "#7",
+        "--state",
+        "in-progress",
+        "--claim",
+      ],
       env,
     );
     assert.equal(rGlab.status, 0, rGlab.stderr);
@@ -466,7 +566,16 @@ exit 1
     });
     try {
       const rOff = runTracker(
-        ["sync", "--repo", ghRepo.dir, "--ticket", "#5", "--state", "in-progress", "--claim"],
+        [
+          "sync",
+          "--repo",
+          ghRepo.dir,
+          "--ticket",
+          "#5",
+          "--state",
+          "in-progress",
+          "--claim",
+        ],
         { PATH: `${offlineCli.binDir}:${process.env.PATH ?? ""}` },
       );
       assert.equal(rOff.status, 0, "offline tracker call must warn, not fail");
