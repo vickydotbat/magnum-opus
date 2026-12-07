@@ -17,7 +17,6 @@ import {
   freshDefault,
   gitCall,
   initDir,
-  innerSubsts,
   KEYWORDS,
   quote,
   segments,
@@ -152,8 +151,7 @@ function pushes(
     enterSeg(state, prevSep);
     if (depth < 4) {
       for (const w of seg.words) {
-        if (!w.expands) continue;
-        for (const c of innerSubsts(w.text)) {
+        for (const c of w.substs ?? []) {
           out.push(...pushes(c, state.dir, depth + 1));
         }
       }

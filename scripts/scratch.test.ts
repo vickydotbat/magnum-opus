@@ -411,4 +411,20 @@ test("nested $(...), $((...)), and escaped \\$ substitutions are handled", () =>
     judgeCommand(`echo "\\$(echo hi > ${tmp}/bad)"`, tmp, ctx).kind,
     "pass",
   );
+  assert.equal(
+    judgeCommand(`echo "it's $(echo hi > ${tmp}/bad)"`, tmp, ctx).kind,
+    "refuse",
+  );
+  assert.equal(
+    judgeCommand(`echo "\\\\$(echo hi > ${tmp}/bad)"`, tmp, ctx).kind,
+    "refuse",
+  );
+  assert.equal(
+    judgeCommand(`echo '$(echo hi > ${tmp}/bad)'$HOME`, tmp, ctx).kind,
+    "pass",
+  );
+  assert.equal(
+    judgeCommand(`echo $((echo hi > ${tmp}/bad) && echo ok)`, tmp, ctx).kind,
+    "refuse",
+  );
 });

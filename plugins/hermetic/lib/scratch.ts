@@ -29,7 +29,6 @@ import { guardOff } from "./opt-out.ts";
 import {
   enterSeg,
   initDir,
-  innerSubsts,
   KEYWORDS,
   quote,
   segments,
@@ -185,8 +184,7 @@ function writes(command: string, cwd: string, depth = 0): string[] {
     enterSeg(state, prevSep);
     if (depth < 4) {
       for (const w of [...seg.words, ...seg.writes]) {
-        if (!w.expands) continue; // quoted: the shell runs nothing in it
-        for (const c of innerSubsts(w.text)) {
+        for (const c of w.substs ?? []) {
           out.push(...writes(c, state.dir, depth + 1));
         }
       }

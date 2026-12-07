@@ -1355,6 +1355,35 @@ function parseFlags(args: string[]): ParsedFlags {
   return { single, multi };
 }
 
+// Resolves the repository's default base branch from remote HEAD symrefs,
+// init.defaultBranch, or common default branch names.
+export function resolveDefaultBase(
+  g: (...args: string[]) => string | null,
+): string | null {
+  const originHead = g("symbolic-ref", "--short", "refs/remotes/origin/HEAD");
+  if (originHead) return originHead;
+  const anyHead = g(
+    "for-each-ref",
+    "--format=%(symref:short)",
+    "refs/remotes/*/HEAD",
+  )?.split("\n").find(Boolean);
+  if (anyHead) return anyHead;
+  const cfg = g("config", "--get", "init.defaultBranch");
+  const candidates = [
+    ...(cfg ? [`origin/${cfg}`, cfg] : []),
+    "origin/main",
+    "origin/master",
+    "origin/trunk",
+    "main",
+    "master",
+    "trunk",
+  ];
+  for (const ref of candidates) {
+    if (g("rev-parse", "--verify", "--quiet", ref) !== null) return ref;
+  }
+  return null;
+}
+
 function resolveBody(
   f: Record<string, string>,
   repoDir: string,
@@ -1396,38 +1425,10 @@ function main(argv: string[]): number {
         why: f.why ?? "",
         proof: f.proof ?? "",
       });
-    let baseRef = f.base;
-    if (!baseRef) {
-      const originHead = runGit(repoDir, [
-        "symbolic-ref",
-        "--short",
-        "refs/remotes/origin/HEAD",
-      ]);
-      if (originHead.status === 0 && originHead.stdout.trim()) {
-        baseRef = originHead.stdout.trim();
-      } else {
-        const cfg = runGit(repoDir, ["config", "--get", "init.defaultBranch"]);
-        const def = cfg.status === 0 ? cfg.stdout.trim() : "";
-        const candidates = [
-          ...(def ? [`origin/${def}`, def] : []),
-          "origin/main",
-          "origin/master",
-          "origin/trunk",
-          "main",
-          "master",
-          "trunk",
-        ];
-        for (const candidate of candidates) {
-          if (
-            runGit(repoDir, ["rev-parse", "--verify", "--quiet", candidate])
-              .status === 0
-          ) {
-            baseRef = candidate;
-            break;
-          }
-        }
-      }
-    }
+    const baseRef = f.base || resolveDefaultBase((...a) => {
+      const r = runGit(repoDir, a);
+      return r.status === 0 ? r.stdout.trim() : null;
+    });
     const ticketSets = baseRef
       ? discoverBranchTicketSets({ repoDir, base: baseRef, head: f.head })
       : { completed: [], blocked: [] };

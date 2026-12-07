@@ -198,55 +198,38 @@ function scanBacktick(src: string, at: number): number {
   return -1;
 }
 
-// The commands inside each $( ) and backtick substitution of a word,
-// preserving $((...)) arithmetic expansion and respecting quotes and escapes.
-export function innerSubsts(text: string): string[] {
-  const out: string[] = [];
-  for (let i = 0; i < text.length; i++) {
-    if (text[i] === "\\" && i + 1 < text.length) {
-      i++;
-    } else if (text[i] === "'") {
-      const end = text.indexOf("'", i + 1);
-      if (end < 0) break;
-      i = end;
-    } else if (text[i] === '"') {
-      i++;
-      while (i < text.length && text[i] !== '"') {
-        if (text[i] === "\\" && i + 1 < text.length) i++;
-        else if (text[i] === "`") {
-          const end = scanBacktick(text, i);
-          if (end < 0) break;
-          out.push(text.slice(i + 1, end));
-          i = end;
-        } else if (text[i] === "$" && text[i + 1] === "(") {
-          const end = scanSubst(text, i);
-          if (end < 0) break;
-          if (text[i + 2] === "(") {
-            out.push(...innerSubsts(text.slice(i + 3, end - 1)));
-          } else {
-            out.push(text.slice(i + 2, end));
-          }
-          i = end;
-        }
-        i++;
+// Collects executed command substitutions from a $(...) span [at..close],
+// recursing into nested $(...) / `...` inside $((...)) arithmetic expansions
+// instead of treating arithmetic expressions as shell commands.
+function collectSubst(
+  src: string,
+  at: number,
+  close: number,
+  substs: string[],
+): void {
+  if (
+    src[at + 2] === "(" &&
+    src[close - 1] === ")" &&
+    scanSubst(src, at + 1) === close - 1
+  ) {
+    for (let j = at + 3; j < close - 1; j++) {
+      if (src[j] === "\\" && j + 1 < close - 1) {
+        j++;
+      } else if (src[j] === "$" && src[j + 1] === "(") {
+        const innerClose = scanSubst(src, j);
+        if (innerClose < 0 || innerClose >= close - 1) break;
+        collectSubst(src, j, innerClose, substs);
+        j = innerClose;
+      } else if (src[j] === "`") {
+        const innerClose = scanBacktick(src, j);
+        if (innerClose < 0 || innerClose >= close - 1) break;
+        substs.push(src.slice(j + 1, innerClose));
+        j = innerClose;
       }
-    } else if (text[i] === "`") {
-      const end = scanBacktick(text, i);
-      if (end < 0) break;
-      out.push(text.slice(i + 1, end));
-      i = end;
-    } else if (text[i] === "$" && text[i + 1] === "(") {
-      const end = scanSubst(text, i);
-      if (end < 0) break;
-      if (text[i + 2] === "(") {
-        out.push(...innerSubsts(text.slice(i + 3, end - 1)));
-      } else {
-        out.push(text.slice(i + 2, end));
-      }
-      i = end;
     }
+    return;
   }
-  return out;
+  substs.push(src.slice(at + 2, close));
 }
 
 function readWord(
@@ -275,9 +258,7 @@ function readWord(
           expands = true;
           const close = scanSubst(src, i);
           if (close < 0) return null;
-          if (!(src[i + 2] === "(" && src[close - 1] === ")")) {
-            substs.push(src.slice(i + 2, close));
-          }
+          collectSubst(src, i, close, substs);
           text += src.slice(i, close + 1);
           i = close;
         } else if (src[i] === "`") {
@@ -321,9 +302,7 @@ function readWord(
         // A command substitution can hold spaces: take it whole.
         const close = scanSubst(src, i);
         if (close < 0) return null;
-        if (!(src[i + 2] === "(" && src[close - 1] === ")")) {
-          substs.push(src.slice(i + 2, close));
-        }
+        collectSubst(src, i, close, substs);
         text += src.slice(i, close + 1);
         i = close;
       } else text += d;

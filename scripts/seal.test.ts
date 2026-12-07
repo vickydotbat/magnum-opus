@@ -2220,3 +2220,60 @@ exit 99
     cleanup();
   }
 });
+
+test("format-body resolves default base from non-origin remote HEAD", () => {
+  const base = mkdtempSync(join(tmpdir(), "seal-non-origin-"));
+  const bare = join(base, "upstream.git");
+  const dir = join(base, "repo");
+  const g = (cwd: string, ...a: string[]) => {
+    const r = spawnSync(
+      "git",
+      [
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@e.invalid",
+        ...a,
+      ],
+      { cwd, encoding: "utf8" },
+    );
+    assert.equal(r.status, 0, r.stderr);
+  };
+  try {
+    g(base, "init", "--bare", "-b", "develop", bare);
+    g(base, "init", "-b", "develop", dir);
+    writeFileSync(join(dir, "a.txt"), "1\n");
+    g(dir, "add", ".");
+    g(dir, "commit", "-m", "init");
+    g(dir, "remote", "add", "upstream", bare);
+    g(dir, "push", "-u", "upstream", "develop");
+    g(dir, "remote", "set-head", "upstream", "--auto");
+    g(dir, "switch", "-c", "feat");
+    g(dir, "branch", "-D", "develop");
+    writeFileSync(join(dir, "b.txt"), "2\n");
+    g(dir, "add", ".");
+    g(dir, "commit", "-m", "Slice 1 of 1: work\n\nTicket: #42");
+    const r = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "format-body",
+        "--repo",
+        dir,
+        "--what",
+        "w",
+        "--why",
+        "y",
+        "--proof",
+        "p",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /Closes #42/);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
