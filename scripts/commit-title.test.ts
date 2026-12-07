@@ -217,3 +217,19 @@ test("commit-title.ts install exits 2 with usage and writes no hook", () => {
   assert.match(r.stderr, /^usage:/);
   assert.equal(existsSync(join(w, ".git", "hooks", "commit-msg")), false);
 });
+
+test("onPlanBranch works in a local-only repo with no remote on master or trunk base", () => {
+  for (const base of ["master", "trunk"]) {
+    const d = mkdtempSync(join(tmpdir(), "commit-title-local-"));
+    after(() => rmSync(d, { recursive: true, force: true }));
+    git(d, "init", "-q", "-b", base);
+    writeFileSync(join(d, "README"), "hi\n");
+    git(d, "add", ".");
+    git(d, "commit", "-q", "-m", "initial");
+    assert.equal(onPlanBranch(d), false);
+    git(d, "switch", "-q", "-c", "a-plan");
+    git(d, "commit", "-q", "--allow-empty", "-m", "Plan: local work");
+    assert.equal(onPlanBranch(d), true);
+    assert.equal(checkMsg(d, "bad title\n").status, 1);
+  }
+});

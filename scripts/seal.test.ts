@@ -2136,3 +2136,103 @@ exit 0
     cleanup();
   }
 });
+
+test("seal checks runs with --checks-cmd without gh or origin/main", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    // Local-only repo on trunk with no remote and no origin/main, plus a gh stub that fails if called.
+    git(dir, "branch", "-M", "trunk");
+    git(dir, "checkout", "-q", "-b", "feat");
+    writeFileSync(join(dir, "feat.txt"), "ok\n");
+    git(dir, "add", ".");
+    git(dir, "commit", "-q", "-m", "feat work\n\nCloses #42");
+    const headSha = git(dir, "rev-parse", "HEAD");
+
+    const binDir = join(dir, ".fake-bin");
+    mkdirSync(binDir, { recursive: true });
+    const ghLog = join(dir, "gh.log");
+    writeFileSync(
+      join(binDir, "gh"),
+      `#!/bin/sh
+echo "GH_CALLED $*" >> '${ghLog}'
+exit 99
+`,
+    );
+    chmodSync(join(binDir, "gh"), 0o755);
+
+    const passRun = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "checks",
+        "--repo",
+        dir,
+        "--branch",
+        "feat",
+        "--checks-cmd",
+        "printf 'custom checks ok\\n'",
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
+      },
+    );
+    assert.equal(
+      passRun.status,
+      0,
+      `checks --checks-cmd failed: ${passRun.stderr}`,
+    );
+    const passJson = JSON.parse(passRun.stdout);
+    assert.equal(passJson.ok, true);
+    assert.equal(passJson.headSha, headSha);
+    assert.match(passJson.summary, /custom checks ok/);
+    assert.deepEqual(passJson.failing, []);
+    assert.equal(existsSync(ghLog), false, "gh must not be called");
+
+    const failRun = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "checks",
+        "--repo",
+        dir,
+        "--branch",
+        "feat",
+        "--checks-cmd",
+        "echo 'check boom' >&2; exit 2",
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
+      },
+    );
+    assert.notEqual(failRun.status, 0);
+    const failJson = JSON.parse(failRun.stdout);
+    assert.equal(failJson.ok, false);
+    assert.equal(failJson.headSha, headSha);
+    assert.equal(failJson.failing.length, 1);
+    assert.match(failJson.failing[0].logTail, /check boom/);
+    assert.equal(existsSync(ghLog), false, "gh must not be called on failure");
+
+    const bodyRun = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "format-body",
+        "--repo",
+        dir,
+        "--what",
+        "w",
+        "--why",
+        "y",
+        "--proof",
+        "p",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(bodyRun.status, 0, bodyRun.stderr);
+    assert.match(bodyRun.stdout, /Closes #42/);
+  } finally {
+    cleanup();
+  }
+});
