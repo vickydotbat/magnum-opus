@@ -22,6 +22,12 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import {
+  detectPrForge,
+  detectTracker,
+  extractIssueNumber,
+  isForgeIssueRef,
+} from "./tracker.ts";
 
 function cleanGitEnv(
   env: Record<string, string | undefined> = process.env,
@@ -190,8 +196,18 @@ export function hasClosingLine(body: string, ticket: string): boolean {
   return re.test(body);
 }
 
+export function hasRefLine(body: string, ticket: string): boolean {
+  const re = new RegExp(
+    `(?:^|[\\n,;])[ \\t]*(?:Refs|Ref|References|Closes|Fixes|Resolves):?[ \\t]+${
+      escapeRegExp(ticket)
+    }(?=$|[\\s,.;:])`,
+    "im",
+  );
+  return re.test(body);
+}
+
 const VALID_TICKET_RE =
-  /^(?:#[0-9]+|[A-Z][A-Z0-9]+-[0-9]+|[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[0-9]+)$/;
+  /^(?:#[0-9]+|[A-Z][A-Z0-9]*-[0-9]+|(?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+#[0-9]+)$/;
 
 export function normalizeCloses(closes?: string[]): string[] {
   const seen = new Set<string>();
@@ -224,6 +240,16 @@ export function appendClosesToBody(body: string, tickets: string[]): string {
   return trimmed ? `${trimmed}\n\n${lines}\n` : `${lines}\n`;
 }
 
+export function appendRefsToBody(body: string, tickets: string[]): string {
+  const missing = normalizeCloses(tickets).filter(
+    (t) => !hasRefLine(body, t),
+  );
+  if (missing.length === 0) return body;
+  const lines = missing.map((t) => `Refs ${t}`).join("\n");
+  const trimmed = body.trimEnd();
+  return trimmed ? `${trimmed}\n\n${lines}\n` : `${lines}\n`;
+}
+
 function parseTicketTokens(text: string): string[] {
   const tokens: string[] = [];
   for (const m of text.matchAll(/^[ \t]*Ticket:[ \t]*(.+)$/gim)) {
@@ -240,7 +266,7 @@ function parseTicketTokens(text: string): string[] {
 function extractClosingTickets(text: string): string[] {
   const out: string[] = [];
   const re =
-    /(?:^|[\n,;])[ \t]*(?:Closes|Fixes|Resolves):?[ \t]+(#[0-9]+|[A-Z][A-Z0-9]+-[0-9]+|[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[0-9]+)(?=$|[\s,.;:])/gim;
+    /(?:^|[\n,;])[ \t]*(?:Closes|Fixes|Resolves):?[ \t]+(#[0-9]+|[A-Z][A-Z0-9]*-[0-9]+|(?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+#[0-9]+)(?=$|[\s,.;:])/gim;
   for (const m of text.matchAll(re)) {
     if (m[1]) out.push(m[1]);
   }
@@ -266,11 +292,11 @@ function isPivotClosedLater(
   });
 }
 
-export function discoverBranchTickets(opts: {
+export function discoverBranchTicketSets(opts: {
   repoDir: string;
   base: string;
   head?: string;
-}): string[] {
+}): { completed: string[]; blocked: string[] } {
   const commits = readBranchCommits(
     resolve(opts.repoDir),
     opts.base,
@@ -293,7 +319,7 @@ export function discoverBranchTickets(opts: {
       for (const t of parseTicketTokens(c.body)) blocked.add(t);
       for (
         const m of c.subject.matchAll(
-          /(?:^|[\s(])(#[0-9]+|[A-Z][A-Z0-9]+-[0-9]+)(?=$|[\s),.;:])/g,
+          /(?:^|[\s(])(#[0-9]+|[A-Z][A-Z0-9]*-[0-9]+|(?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+#[0-9]+)(?=$|[\s),.;:])/g,
         )
       ) {
         if (m[1]) blocked.add(m[1]);
@@ -310,7 +336,20 @@ export function discoverBranchTickets(opts: {
     }
   }
 
-  return discovered.filter((t) => !blocked.has(t));
+  const completed = discovered.filter((t) => !blocked.has(t));
+  const completedSet = new Set(completed);
+  return {
+    completed,
+    blocked: [...blocked].filter((t) => !completedSet.has(t)),
+  };
+}
+
+export function discoverBranchTickets(opts: {
+  repoDir: string;
+  base: string;
+  head?: string;
+}): string[] {
+  return discoverBranchTicketSets(opts).completed;
 }
 
 export function preLandGuard(opts: {
@@ -381,8 +420,13 @@ export function preLandGuard(opts: {
     }
   }
 
+  const ticketSets = discoverBranchTicketSets({
+    repoDir: repo,
+    base: opts.base,
+    head,
+  });
   const requiredTickets = normalizeCloses([
-    ...discoverBranchTickets({ repoDir: repo, base: opts.base, head }),
+    ...ticketSets.completed,
     ...(opts.closes ?? []),
   ]);
   for (const ticket of requiredTickets) {
@@ -461,24 +505,44 @@ export function unresolvedPivots(opts: {
   return { ok: items.length === 0, items };
 }
 
+function findPrTemplate(repoDir: string): string | null {
+  const candidates = [
+    join(repoDir, ".github", "pull_request_template.md"),
+    join(repoDir, ".github", "PULL_REQUEST_TEMPLATE.md"),
+    join(repoDir, ".gitea", "pull_request_template.md"),
+    join(repoDir, ".gitea", "PULL_REQUEST_TEMPLATE.md"),
+    join(repoDir, ".gitlab", "merge_request_templates", "Default.md"),
+    join(repoDir, "PULL_REQUEST_TEMPLATE.md"),
+    join(repoDir, "pull_request_template.md"),
+  ];
+  for (const c of candidates) {
+    if (existsSync(c)) return c;
+  }
+  const glDir = join(repoDir, ".gitlab", "merge_request_templates");
+  if (existsSync(glDir)) {
+    const firstMd = readdirSync(glDir).filter((f) =>
+      f.endsWith(".md")
+    ).sort()[0];
+    if (firstMd) return join(glDir, firstMd);
+  }
+  return null;
+}
+
 export function formatPrBody(opts: {
   repoDir: string;
   what: string;
   why: string;
   proof: string;
 }): string {
-  const tplPath = join(
-    resolve(opts.repoDir),
-    ".github",
-    "pull_request_template.md",
-  );
+  const repoDir = resolve(opts.repoDir);
+  const tplPath = findPrTemplate(repoDir);
   const what = stripAgentSignOff(opts.what);
   const why = stripAgentSignOff(opts.why);
   const proof = stripAgentSignOff(opts.proof);
-  if (!existsSync(tplPath)) {
+  if (!tplPath) {
     return `## What changes\n\n${what}\n\n## Why\n\n${why}\n\n## Proof\n\n${proof}\n`;
   }
-  const repoReal = realpathSync(resolve(opts.repoDir));
+  const repoReal = realpathSync(repoDir);
   const tplReal = realpathSync(tplPath);
   const rel = relative(repoReal, tplReal);
   if (
@@ -588,30 +652,50 @@ function pollPrChecksWatch(
   return { status: "failed", message: msg };
 }
 
-function githubIssueId(ticket: string): string | null {
-  const m = /^#([0-9]+)$/.exec(ticket);
-  return m ? m[1]! : null;
-}
+type VerifiedForgeTicket = {
+  ticket: string;
+  kind: "gh" | "glab" | "tea";
+  issueId: string;
+};
 
-function verifyTicketsOpen(repo: string, tickets: string[]): boolean {
-  const ghTickets = tickets
-    .map((t) => ({ ticket: t, issueId: githubIssueId(t) }))
-    .filter((x): x is { ticket: string; issueId: string } =>
-      x.issueId !== null
-    );
-  if (ghTickets.length === 0) return false;
-  for (const { ticket, issueId } of ghTickets) {
-    const view = spawnSync(
-      "gh",
-      ["issue", "view", issueId, "--json", "state"],
-      {
-        cwd: repo,
-        encoding: "utf8",
-      },
-    );
+const FORGE_TIMEOUT_MS = 15_000;
+
+function verifyTicketsOpen(
+  repo: string,
+  tickets: string[],
+  fallbackForge: "gh" | "glab" | "tea",
+): VerifiedForgeTicket[] {
+  const verified: VerifiedForgeTicket[] = [];
+  for (const ticket of tickets) {
+    const tracker = detectTracker({ repoDir: repo, ticket });
+    let cmd: "gh" | "glab" | "tea";
+    if (tracker.kind === "external") continue;
+    if (tracker.kind === "none") {
+      if (tracker.reason.startsWith("AGENTS.md") || !isForgeIssueRef(ticket)) {
+        continue;
+      }
+      cmd = fallbackForge;
+    } else {
+      cmd = tracker.kind;
+    }
+    const issueId = extractIssueNumber(ticket);
+    if (!issueId) continue;
+
+    const args = cmd === "gh"
+      ? ["issue", "view", issueId, "--json", "state"]
+      : cmd === "glab"
+      ? ["issue", "view", issueId, "--output", "json"]
+      : ["issues", issueId, "--output", "json", "--fields", "index,state"];
+
+    const view = spawnSync(cmd, args, {
+      cwd: repo,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: FORGE_TIMEOUT_MS,
+    });
     if (view.error) {
       const code = (view.error as NodeJS.ErrnoException).code;
-      if (code === "ENOENT") return false;
+      if (code === "ENOENT") continue;
       throw new Error(
         `pr: ticket ${ticket} check failed: ${view.error.message}`,
       );
@@ -629,7 +713,11 @@ function verifyTicketsOpen(repo: string, tickets: string[]): boolean {
     }
     let state: string | undefined;
     try {
-      state = (JSON.parse(raw) as { state?: string }).state;
+      const parsed = JSON.parse(raw) as unknown;
+      const obj = (Array.isArray(parsed) ? parsed[0] : parsed) as {
+        state?: string;
+      } | undefined;
+      state = obj?.state;
     } catch {
       throw new Error(
         `pr: ticket ${ticket} check returned invalid JSON: ${raw}`,
@@ -638,33 +726,36 @@ function verifyTicketsOpen(repo: string, tickets: string[]): boolean {
     if (!state) {
       throw new Error(`pr: ticket ${ticket} check returned no state`);
     }
-    if (state.toUpperCase() !== "OPEN") {
+    if (!["OPEN", "OPENED"].includes(state.toUpperCase())) {
       throw new Error(
         `pr: ticket ${ticket} is not open in tracker (state: ${state})`,
       );
     }
+    verified.push({ ticket, kind: cmd, issueId });
   }
-  return true;
+  return verified;
 }
 
 function commentClosedTickets(
   repo: string,
-  tickets: string[],
+  verified: VerifiedForgeTicket[],
   title: string,
 ): void {
-  const ghTickets = tickets
-    .map((t) => ({ ticket: t, issueId: githubIssueId(t) }))
-    .filter((x): x is { ticket: string; issueId: string } =>
-      x.issueId !== null
-    );
-  if (ghTickets.length === 0) return;
+  if (verified.length === 0) return;
   const headSha = mustGit(repo, "rev-parse", "--short", "HEAD");
-  for (const { ticket, issueId } of ghTickets) {
-    const comment = spawnSync(
-      "gh",
-      ["issue", "comment", issueId, "--body", `Fixed on ${headSha}: ${title}`],
-      { cwd: repo, encoding: "utf8" },
-    );
+  for (const { ticket, kind, issueId } of verified) {
+    const msg = `Fixed on ${headSha}: ${title}`;
+    const args = kind === "gh"
+      ? ["issue", "comment", issueId, "--body", msg]
+      : kind === "glab"
+      ? ["issue", "note", issueId, "--message", msg]
+      : ["comment", issueId, msg];
+    const comment = spawnSync(kind, args, {
+      cwd: repo,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: FORGE_TIMEOUT_MS,
+    });
     if (comment.status !== 0) {
       throw new Error(
         `pr: failed to comment on ${ticket}: ${
@@ -709,13 +800,24 @@ export function openPrAndWait(opts: {
   const squashedTickets = commits.length === 1
     ? extractClosingTickets(commits[0]!.body)
     : [];
+  const ticketSets = discoverBranchTicketSets({
+    repoDir: repo,
+    base: opts.base,
+    head: "HEAD",
+  });
   const tickets = normalizeCloses([
-    ...discoverBranchTickets({ repoDir: repo, base: opts.base, head: "HEAD" }),
+    ...ticketSets.completed,
     ...squashedTickets,
     ...extractClosingTickets(opts.body),
     ...(opts.closes ?? []),
   ]);
-  const body = appendClosesToBody(stripAgentSignOff(opts.body), tickets);
+  const blockedTickets = normalizeCloses(ticketSets.blocked).filter(
+    (t) => !tickets.includes(t),
+  );
+  const body = appendRefsToBody(
+    appendClosesToBody(stripAgentSignOff(opts.body), tickets),
+    blockedTickets,
+  );
   const guard = preLandGuard({
     repoDir: repo,
     base: opts.base,
@@ -735,6 +837,7 @@ export function openPrAndWait(opts: {
     SEAL_PR_BODY: body,
   };
   let url = "";
+  let prForge: "gh" | "glab" | "tea" = "gh";
   if (opts.prCmd) {
     const create = spawnSync("sh", ["-c", opts.prCmd], {
       cwd: repo,
@@ -752,10 +855,37 @@ export function openPrAndWait(opts: {
     url = (create.stdout ?? "").trim();
     opts.onCreated?.(url);
   } else {
-    const ghVerified = verifyTicketsOpen(repo, tickets);
-    const create = spawnSync(
-      "gh",
-      [
+    const detected = detectPrForge(repo).kind;
+    prForge = detected === "none" ? "gh" : detected;
+    const verified = verifyTicketsOpen(repo, tickets, prForge);
+    const prArgs = prForge === "tea"
+      ? [
+        "pulls",
+        "create",
+        "--base",
+        baseBranch,
+        "--head",
+        opts.branch,
+        "--title",
+        title,
+        "--description",
+        body,
+      ]
+      : prForge === "glab"
+      ? [
+        "mr",
+        "create",
+        "--target-branch",
+        baseBranch,
+        "--source-branch",
+        opts.branch,
+        "--title",
+        title,
+        "--description",
+        body,
+        "--yes",
+      ]
+      : [
         "pr",
         "create",
         "--base",
@@ -766,18 +896,22 @@ export function openPrAndWait(opts: {
         title,
         "--body",
         body,
-      ],
-      { cwd: repo, encoding: "utf8" },
-    );
-    if (create.status !== 0) {
+      ];
+    const create = spawnSync(prForge, prArgs, {
+      cwd: repo,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: FORGE_TIMEOUT_MS,
+    });
+    if (create.error || create.status !== 0) {
       throw new Error(
-        `gh pr create failed: ${create.stderr.trim() || create.stdout.trim()}`,
+        `${prForge} pr create failed: ${
+          create.error?.message || create.stderr.trim() || create.stdout.trim()
+        }`,
       );
     }
     url = create.stdout.trim();
-    if (ghVerified) {
-      commentClosedTickets(repo, tickets, title);
-    }
+    commentClosedTickets(repo, verified, title);
     opts.onCreated?.(url);
   }
 
@@ -797,7 +931,7 @@ export function openPrAndWait(opts: {
     }
     return { url, checks: (checks.stdout ?? "").trim() };
   }
-  if (opts.prCmd) {
+  if (opts.prCmd || prForge !== "gh") {
     return { url, checks: "" };
   }
 

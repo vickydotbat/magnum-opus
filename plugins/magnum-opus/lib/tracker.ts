@@ -149,6 +149,45 @@ function findMatchingTeaLogin(
   return null;
 }
 
+export function detectPrForge(
+  repoDir: string,
+): {
+  kind: "gh" | "glab" | "tea" | "none";
+  reason: string;
+  teaLogin?: TeaLogin;
+} {
+  const repo = resolve(repoDir);
+  const remote = runGit(repo, ["remote", "get-url", "origin"]);
+  if (remote.status !== 0) {
+    return { kind: "none", reason: "no origin remote" };
+  }
+  const remoteUrl = (remote.stdout ?? "").trim();
+  const host = parseRemoteHost(remoteUrl);
+  if (!host) {
+    return { kind: "none", reason: "local or non-network origin remote" };
+  }
+
+  const hostname = host.split(":")[0] ?? host;
+  if (hostname === "github.com" || hostname.endsWith(".github.com")) {
+    return { kind: "gh", reason: `GitHub remote (${hostname})` };
+  }
+  if (hostname === "gitlab.com" || hostname.startsWith("gitlab.")) {
+    return { kind: "glab", reason: `GitLab remote (${hostname})` };
+  }
+  const teaLogin = findMatchingTeaLogin(repo, remoteUrl);
+  if (teaLogin) {
+    return {
+      kind: "tea",
+      reason: `Gitea login matches remote (${host})`,
+      teaLogin,
+    };
+  }
+  if (hostname.includes("gitea") || hostname.includes("forgejo")) {
+    return { kind: "tea", reason: `Gitea/Forgejo remote (${hostname})` };
+  }
+  return { kind: "none", reason: `unrecognized forge host (${host})` };
+}
+
 export function detectTracker(opts: {
   repoDir: string;
   ticket?: string;
@@ -179,35 +218,7 @@ export function detectTracker(opts: {
     };
   }
 
-  const remote = runGit(repo, ["remote", "get-url", "origin"]);
-  if (remote.status !== 0) {
-    return { kind: "none", reason: "no origin remote" };
-  }
-  const remoteUrl = (remote.stdout ?? "").trim();
-  const host = parseRemoteHost(remoteUrl);
-  if (!host) {
-    return { kind: "none", reason: "local or non-network origin remote" };
-  }
-
-  const hostname = host.split(":")[0] ?? host;
-  if (hostname === "github.com" || hostname.endsWith(".github.com")) {
-    return { kind: "gh", reason: `GitHub remote (${hostname})` };
-  }
-  if (hostname === "gitlab.com" || hostname.startsWith("gitlab.")) {
-    return { kind: "glab", reason: `GitLab remote (${hostname})` };
-  }
-  const teaLogin = findMatchingTeaLogin(repo, remoteUrl);
-  if (teaLogin) {
-    return {
-      kind: "tea",
-      reason: `Gitea login matches remote (${host})`,
-      teaLogin,
-    };
-  }
-  if (hostname.includes("gitea") || hostname.includes("forgejo")) {
-    return { kind: "tea", reason: `Gitea/Forgejo remote (${hostname})` };
-  }
-  return { kind: "none", reason: `unrecognized forge host (${host})` };
+  return detectPrForge(repo);
 }
 
 export function discoverTicketsFromCommits(opts: {
