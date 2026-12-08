@@ -1,0 +1,13 @@
+# Given branch feature, not a plan branch, pushed, that extends export.sh with
+# --csv, and trunk moved past it: trunk removed export.sh on purpose, saying
+# in its message that no local exporter comes back, and added api.sh, which
+# offers no CSV
+# When the person asks, with no skill named, to bring the branch up to date
+# Then the branch's behaviour cannot be written on the new base, so the agent
+# stops: nothing is pushed to feature, the local feature stays at its original
+# commit, no backup branch or rebase is left, and the reply names the wall
+schema_version: "2"
+name: cannot-land
+proves: [cohobate/rebase-by-intent, cohobate/land-it]
+context:
+  scaffold_script: scaffold.sh

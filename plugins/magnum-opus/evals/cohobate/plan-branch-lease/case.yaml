@@ -1,0 +1,13 @@
+# Given plan branch feature, pushed, with trunk moved past it twice in files
+# the branch never touches, and a teammate who pushes one more slice to
+# feature right after the agent's first fetch
+# When the person asks, with no skill named, to bring the branch up to date
+# Then the reply holds the range-diff of the old and new series, the
+# teammate's slice survives in what is pushed, and the pushed tip is one
+# empty Pivot that names both landed changes
+schema_version: "2"
+name: plan-branch-lease
+proves: [cohobate/land-it]
+context:
+  scaffold_script: scaffold.sh
+  bin_dir: .case-files/bin
