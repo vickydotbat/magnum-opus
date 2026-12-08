@@ -63,6 +63,8 @@ You don't need a tracker for any of this. Git already had the drawer.
 
 All four steps — `distill`, `transmute`, `assay`, and `seal` — are available.
 
+One step starts on its own: `cohobate`, the rebase step, brings any branch up to date with a base that moved. It keeps what landed, rewrites the branch's conflicts in the landed form, and runs the checks at every replayed commit.
+
 ## What you won't find
 
 - A spec folder.

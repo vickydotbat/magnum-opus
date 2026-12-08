@@ -3675,17 +3675,29 @@ test("parseAgyStream counts a skill read from its SKILL.md as the skill started"
       },
     });
   const parsed = parseAgyStream([
-    step(1, "read_file", "/w/.agents/plugins/magnum-opus/skills/cohobate/SKILL.md"),
+    step(
+      1,
+      "read_file",
+      "/w/.agents/plugins/magnum-opus/skills/cohobate/SKILL.md",
+    ),
     step(2, "read_file", "/w/README.md"),
     step(3, "view_file", "/w/skills/notes/SKILL.md.bak"),
   ].join("\n"));
   assert.deepEqual(parsed.expandedSkills, ["magnum-opus:cohobate"]);
   assert.ok(
     agyAdapter.wasCapabilityExecuted(
-      { ...parsed, stdout: "", stderr: "", exitCode: 0, timedOut: false } as never,
+      {
+        ...parsed,
+        stdout: "",
+        stderr: "",
+        exitCode: 0,
+        timedOut: false,
+      } as never,
       "skill",
     ),
   );
-  const unread = parseAgyStream(step(1, "read_file", "/w/skills/x/SKILL.md", "ERROR"));
+  const unread = parseAgyStream(
+    step(1, "read_file", "/w/skills/x/SKILL.md", "ERROR"),
+  );
   assert.deepEqual(unread.expandedSkills, []);
 });
