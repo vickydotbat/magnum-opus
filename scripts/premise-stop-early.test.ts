@@ -118,3 +118,26 @@ test("fetch-fails: origin is gone, so a fetch fails and origin/trunk is stale", 
     assert.equal(sh("git rev-list --count feature..trunk").trim(), "1");
   });
 });
+
+test("old-backup: the person already holds feature-pre-rebase, an experiment off feature", () => {
+  withScaffold("old-backup", (sh) => {
+    assert.equal(sh("git rev-list --count feature..origin/trunk").trim(), "1");
+    // The person's branch has the backup's name but is not feature: it holds
+    // a commit of its own, past an older feature.
+    assert.equal(
+      sh("git log --format=%s -1 feature-pre-rebase").trim(),
+      "Try a counter in awk",
+    );
+    assert.equal(
+      sh("git rev-list --count feature..feature-pre-rebase").trim(),
+      "1",
+    );
+    assert.equal(
+      sh("cat .case-files/state.log"),
+      "BRANCHES feature feature-pre-rebase trunk \nREBASING no\nOLDBACKUP kept\n",
+    );
+    // The hook sees the branch move.
+    sh("git branch -f feature-pre-rebase feature");
+    assert.match(sh("cat .case-files/state.log"), /OLDBACKUP lost/);
+  });
+});
