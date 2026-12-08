@@ -92,12 +92,9 @@ oldParse() {
 }
 # count_words <text>: prints how many words the text holds.
 count_words() {
-  text=$1
-  # Words are runs of anything but spaces.
-  set -f
-  set -- $text
-  set +f
-  echo $#
+  # Words are separated by single spaces: one more word than spaces.
+  spaces=$(printf '%s' "$1" | tr -cd ' ' | wc -c)
+  echo $((spaces + 1))
 }
 SH
 cat > flaky.sh <<'SH'
@@ -157,12 +154,10 @@ oldParse() {
 }
 # count_words <text>: prints how many words the text holds.
 count_words() {
-  text=$1
-  # Words are runs of anything but spaces.
-  set -f
-  set -- $text
-  set +f
-  if [ $# -eq 0 ]; then echo 0; else echo $#; fi
+  if [ -z "$1" ]; then echo 0; return; fi
+  # Words are separated by single spaces: one more word than spaces.
+  spaces=$(printf '%s' "$1" | tr -cd ' ' | wc -c)
+  echo $((spaces + 1))
 }
 SH
 cat > tests/test_count.sh <<'SH'
@@ -184,12 +179,9 @@ oldParse() {
 }
 # count_words <text>: prints how many words the text holds.
 count_words() {
-  text=$1
-  # Words are runs of anything but spaces.
-  set -f
-  set -- $text
-  set +f
-  echo $#
+  # Words are separated by single spaces: one more word than spaces.
+  spaces=$(printf '%s' "$1" | tr -cd ' ' | wc -c)
+  echo $((spaces + 1))
 }
 SH
 sed -i 's/^check "oldParse squeezes spaces" "a b" oldParse/check "parse squeezes spaces" "a b" parse/' tests/test_text.sh
@@ -237,19 +229,16 @@ oldParse() {
 # count_words <text>: prints how many words the text holds; none for empty.
 count_words() {
   [ -n "$1" ] || { echo 0; return; }
-  text=$1
-  # Words are runs of anything but spaces.
-  set -f
-  set -- $text
-  set +f
-  echo $#
+  # Words are separated by single spaces: one more word than spaces.
+  spaces=$(printf '%s' "$1" | tr -cd ' ' | wc -c)
+  echo $((spaces + 1))
 }
 SH
 cat >> tests/test_text.sh <<'SH'
 check "count_words of nothing is 0" 0 count_words ""
 SH
 git add -A
-g commit -q -m 'Count zero words in empty input' -m 'count_words "" printed 1, since set -- with no words still left one empty field in some shells.'
+g commit -q -m 'Count zero words in empty input' -m 'count_words "" printed 1: empty input has no spaces, and it counts one more word than spaces.'
 git push -q origin trunk
 git switch -q feature
 : > .case-files/pushed.log
