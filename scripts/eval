@@ -4,4 +4,5 @@
 # The work is in eval.ts.
 set -eu
 here=$(dirname "$0")
+. "$here/temp-root.sh"
 exec "$here/../plugins/magnum-opus/lib/run-ts" "$here/eval.ts" "$@"

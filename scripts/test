@@ -12,6 +12,7 @@ case "${MO_RUNTIME:-}" in
   '') if command -v deno >/dev/null 2>&1; then MO_RUNTIME=deno; else MO_RUNTIME=node; fi ;;
 esac
 export MO_RUNTIME
+. "$root/scripts/temp-root.sh"
 all=0
 if [ $# -eq 0 ]; then
   all=1
