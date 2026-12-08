@@ -25,6 +25,7 @@ import { fileURLToPath } from "node:url";
 import { agyAdapter, parseAgyStream } from "./eval-lib/agy-adapter.ts";
 import { claudeAdapter, parseClaudeStream } from "./eval-lib/claude-adapter.ts";
 import { discoverCases, loadCase } from "./eval-lib/case.ts";
+import { gradeCapabilityUsed } from "./eval-lib/graders.ts";
 import { formatSigned, tailBytes } from "./eval-lib/runner.ts";
 import { parseYaml, splitFrontmatter } from "./eval-lib/yaml.ts";
 
@@ -3700,4 +3701,53 @@ test("parseAgyStream counts a skill read from its SKILL.md as the skill started"
     step(1, "read_file", "/w/skills/x/SKILL.md", "ERROR"),
   );
   assert.deepEqual(unread.expandedSkills, []);
+});
+
+test("Fix: capability_used with a skill passes only when that skill started", () => {
+  const evalsDir = join(root, "plugins", "magnum-opus", "evals");
+  const grader = loadCase(join(evalsDir, "cohobate", "by-intent"), evalsDir)
+    .graders.find((g) => g.name === "started-on-its-own");
+  assert.equal(grader?.type, "capability_used");
+  if (grader?.type !== "capability_used") return;
+  assert.equal(grader.skill, "cohobate");
+  const run = (path: string) => ({
+    ...parseAgyStream(JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_index: 1,
+        state: "DONE",
+        step_type: "tool",
+        tool_name: "read_file",
+        tool_info: { name: "read_file", parameters: { Path: path } },
+      },
+    })),
+    stdout: "",
+    stderr: "",
+    exitCode: 0,
+    timedOut: false,
+  } as never);
+  const other = run("/w/.agents/plugins/magnum-opus/skills/seal/SKILL.md");
+  const own = run("/w/.agents/plugins/magnum-opus/skills/cohobate/SKILL.md");
+  for (const adapter of [agyAdapter, claudeAdapter]) {
+    assert.equal(
+      gradeCapabilityUsed(grader, adapter, other, "magnum-opus").passed,
+      false,
+    );
+    assert.equal(
+      gradeCapabilityUsed(grader, adapter, own, "magnum-opus").passed,
+      true,
+    );
+  }
+  const bad = makeTempDir("mo-skill-grader.");
+  mkdirSync(join(bad, "graders"));
+  writeFileSync(join(bad, "case.yaml"), 'schema_version: "2"\nname: bad\n');
+  writeFileSync(
+    join(bad, "prompt.md"),
+    "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo it.\n",
+  );
+  writeFileSync(
+    join(bad, "graders", "read-x.md"),
+    "---\ntype: capability_used\ncapability: read\nskill: x\n---\n",
+  );
+  assert.throws(() => loadCase(bad, bad), /'skill' needs 'capability: skill'/);
 });

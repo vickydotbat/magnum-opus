@@ -518,6 +518,7 @@ async function runSingleCase(
       judge,
       semaphore,
       tracker,
+      pluginName,
     );
 
     const passed = graders.every((g) => g.passed);

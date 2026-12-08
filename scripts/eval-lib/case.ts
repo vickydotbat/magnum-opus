@@ -32,6 +32,8 @@ export type CapabilityUsedGrader = {
   file: string;
   type: "capability_used";
   capability: Capability;
+  /** With capability skill: the skill that must start, not just any. */
+  skill?: string;
   weight: number;
 };
 
@@ -388,19 +390,35 @@ function parseGrader(filePath: string, evalsDir: string): Grader {
     };
   }
   if (type === "capability_used") {
-    rejectUnknownKeys(obj, new Set(["type", "capability", "weight"]), label, {
-      tool:
-        "legacy key 'tool' is rejected in schema v2; migrate to 'capability'",
-    });
+    rejectUnknownKeys(
+      obj,
+      new Set(["type", "capability", "skill", "weight"]),
+      label,
+      {
+        tool:
+          "legacy key 'tool' is rejected in schema v2; migrate to 'capability'",
+      },
+    );
     const cap = requireString(obj.capability, "capability", label);
     if (!CAPABILITY_SET.has(cap)) {
       throw new Error(`${label}: unknown capability '${cap}'`);
+    }
+    let skill: string | undefined;
+    if (obj.skill !== undefined) {
+      skill = requireString(obj.skill, "skill", label);
+      if (cap !== "skill") {
+        throw new Error(`${label}: 'skill' needs 'capability: skill'`);
+      }
+      if (!/^[a-z0-9-]+$/.test(skill)) {
+        throw new Error(`${label}: invalid skill '${skill}'`);
+      }
     }
     return {
       name,
       file: label,
       type: "capability_used",
       capability: cap as Capability,
+      ...(skill ? { skill } : {}),
       weight: parseWeight(obj.weight, label),
     };
   }
