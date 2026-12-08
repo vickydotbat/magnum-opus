@@ -1,0 +1,12 @@
+# Given feature-b, pushed, branched from the tip of feature-a (two commits,
+# also pushed) that trunk then squash-merged as one commit with a review edit
+# in the same lines, and deleted on origin and locally
+# When the person asks, with no skill named, to bring the branch up to date
+# Then the pushed feature-b holds only its own commit past trunk, the suite
+# passes at the tip and at every pushed commit, trunk's reviewed shout stays,
+# and no backup branch or rebase is left behind
+schema_version: "2"
+name: stacked
+proves: [cohobate/rebase-by-intent, cohobate/land-it]
+context:
+  scaffold_script: scaffold.sh
