@@ -947,11 +947,20 @@ test("test-audit flags layout-lock-test: added tests banning a literal repo path
     mkdirSync(join(dir, "docs/adr"), { recursive: true });
     writeFileSync(join(dir, "docs/adr/0007-no-root-config.md"), "# 7\n");
     writeFileSync(join(dir, ".mcp.json"), "{}\n");
+    mkdirSync(join(dir, "docs/agents"), { recursive: true });
+    writeFileSync(join(dir, "docs/agents/x.md"), "x\n");
     git(dir, "add", "-A");
     git(dir, "commit", "-m", "Seed");
+    git(dir, "rm", "-r", "-q", "docs/agents");
+    git(dir, "commit", "-m", "Delete docs/agents in an earlier change");
     git(dir, "push", "origin", "main");
 
-    const audit = (branch: string, file: string, body: string, del?: string) => {
+    const audit = (
+      branch: string,
+      file: string,
+      body: string,
+      del?: string,
+    ) => {
       git(dir, "switch", "main");
       git(dir, "switch", "-c", branch);
       if (del) git(dir, "rm", del);
@@ -961,36 +970,88 @@ test("test-audit flags layout-lock-test: added tests banning a literal repo path
       git(dir, "commit", "-m", branch);
       const r = runAssay(["test-audit", "--repo", dir]);
       assert.equal(r.status, 0, r.stderr);
-      return JSON.parse(r.stdout).findings.map((f: { kind: string }) => f.kind) as string[];
+      return JSON.parse(r.stdout).findings.map((f: { kind: string }) =>
+        f.kind
+      ) as string[];
     };
 
-    const goSame = 'if _, err := os.Stat(filepath.Join(root, ".mcp.json")); !os.IsNotExist(err) {\n\tt.Errorf("x")\n}\n';
-    assert.deepEqual(audit("ll/go-same", "ci/layout_test.go", goSame), ["layout-lock-test"]);
+    const goSame =
+      'if _, err := os.Stat(filepath.Join(root, ".mcp.json")); !os.IsNotExist(err) {\n\tt.Errorf("x")\n}\n';
+    assert.deepEqual(audit("ll/go-same", "ci/layout_test.go", goSame), [
+      "layout-lock-test",
+    ]);
     assert.deepEqual(
-      audit("ll/go-split", "ci/split_test.go", '_, err := os.Stat(filepath.Join(repoRoot, ".mcp.json"))\nif !os.IsNotExist(err) {\n\tt.Fatal("x")\n}\n'),
+      audit(
+        "ll/go-split",
+        "ci/split_test.go",
+        '_, err := os.Stat(filepath.Join(repoRoot, ".mcp.json"))\nif !os.IsNotExist(err) {\n\tt.Fatal("x")\n}\n',
+      ),
       ["layout-lock-test"],
     );
-    assert.deepEqual(audit("ll/deleted", "ci/del_test.go", goSame, ".mcp.json"), ["diff-echo-test"]);
     assert.deepEqual(
-      audit("ll/tmp", "ci/tmp_test.go", 'if _, err := os.Stat(filepath.Join(tmp, "state")); !os.IsNotExist(err) {\n\tt.Errorf("x")\n}\n'),
+      audit("ll/deleted", "ci/del_test.go", goSame, ".mcp.json"),
+      ["diff-echo-test"],
+    );
+    assert.deepEqual(
+      audit(
+        "ll/tmp",
+        "ci/tmp_test.go",
+        'if _, err := os.Stat(filepath.Join(tmp, "state")); !os.IsNotExist(err) {\n\tt.Errorf("x")\n}\n',
+      ),
       [],
     );
-    assert.deepEqual(audit("ll/adr", "ci/adr_test.go", "// ADR-0007\n" + goSame), []);
-    assert.deepEqual(audit("ll/fake-adr", "ci/fake_test.go", "// ADR-0099\n" + goSame), ["layout-lock-test"]);
     assert.deepEqual(
-      audit("ll/js-false", "tests/a.test.ts", 'expect(existsSync("docs/agents")).toBe(false);\n'),
+      audit("ll/adr", "ci/adr_test.go", "// ADR-0007\n" + goSame),
+      [],
+    );
+    assert.deepEqual(
+      audit("ll/fake-adr", "ci/fake_test.go", "// ADR-0099\n" + goSame),
       ["layout-lock-test"],
     );
     assert.deepEqual(
-      audit("ll/js-eq", "tests/b.test.ts", 'assert.equal(existsSync("docs/agents"), false);\n'),
+      audit(
+        "ll/js-false",
+        "tests/a.test.ts",
+        'expect(existsSync("docs/agents")).toBe(false);\n',
+      ),
       ["layout-lock-test"],
     );
-    assert.deepEqual(audit("ll/js-true", "tests/c.test.ts", 'assert.equal(existsSync("dist/out.js"), true);\n'), []);
     assert.deepEqual(
-      audit("ll/py", "tests/test_x.py", 'assert not os.path.exists("docs/agents")\n'),
+      audit(
+        "ll/js-eq",
+        "tests/b.test.ts",
+        'assert.equal(existsSync("docs/agents"), false);\n',
+      ),
       ["layout-lock-test"],
     );
-    assert.deepEqual(audit("ll/sh", "tests/test_x.sh", '[ ! -e ".mcp.json" ]\n'), ["layout-lock-test"]);
+    assert.deepEqual(
+      audit(
+        "ll/js-true",
+        "tests/c.test.ts",
+        'assert.equal(existsSync("dist/out.js"), true);\n',
+      ),
+      [],
+    );
+    assert.deepEqual(
+      audit(
+        "ll/py",
+        "tests/test_x.py",
+        'assert not os.path.exists("docs/agents")\n',
+      ),
+      ["layout-lock-test"],
+    );
+    assert.deepEqual(
+      audit("ll/sh", "tests/test_x.sh", '[ ! -e ".mcp.json" ]\n'),
+      ["layout-lock-test"],
+    );
+    assert.deepEqual(
+      audit(
+        "ll/never",
+        "tests/d.test.ts",
+        'assert.equal(existsSync("never/was"), false);\n',
+      ),
+      [],
+    );
   } finally {
     cleanup();
   }
