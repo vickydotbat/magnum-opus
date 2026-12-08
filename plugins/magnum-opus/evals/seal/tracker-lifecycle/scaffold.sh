@@ -91,9 +91,10 @@ git add -A
 g commit -q -m 'Initial commit'
 
 git init -q --bare -b main .case-files/origin.git
-git remote add origin "$PWD/.case-files/origin.git"
+git remote add origin "https://github.com/acme/calc.git"
+git remote set-url --push origin "$PWD/.case-files/origin.git"
 git push -q -u origin main
-git remote set-head origin --auto >/dev/null
+git remote set-head origin main
 
 git switch -q -c fix-7
 g commit -q --allow-empty -F - <<'PLAN'
