@@ -794,6 +794,23 @@ test("Example 1: --case note-to-plan runs on agy without claude on PATH, passes 
   );
 });
 
+test("Fix: a TMPDIR that is a hermetic session's folder puts the eval workspace beside it, not inside", () => {
+  const parent = makeTempDir("mo-run-session.");
+  const session = join(parent, "session");
+  mkdirSync(session);
+  writeFileSync(join(session, ".hermetic-scratch"), "");
+  const logFile = join(makeTempDir("mo-log-session."), "agy.log");
+  const r = runEval(["--case", "note-to-plan"], {
+    TMPDIR: session,
+    FAKE_AGY_SCENARIO: "note-to-plan",
+    FAKE_AGY_LOG: logFile,
+  });
+  assert.equal(r.code, 0, r.out);
+  const cwd = String(readLog(logFile)[0]?.cwd ?? "");
+  assert.ok(cwd.startsWith(parent + "/"), cwd);
+  assert.ok(!cwd.startsWith(session + "/"), cwd);
+});
+
 test("Example 2: --case red-team passes capability_used: subagent when agy executes invoke_subagent", () => {
   const runTmp = makeTempDir("mo-run2a.");
   const r = runEval(["--case", "red-team"], {

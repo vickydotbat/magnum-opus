@@ -110,21 +110,27 @@ test("Slice 3: plan-page tests pass with a broken global git config and GIT_CONF
   assert.equal(r.code, 0, r.out);
 });
 
-test("Fix: scripts/temp-root.sh moves a hermetic session's TMPDIR to its parent and leaves any other alone", () => {
+test("Fix: scripts/temp-root.ts prints hermetic's temp root: a session's TMPDIR gives its parent, a relative one gives /tmp, any other stays", () => {
   const session = join(box, "s2");
   mkdirSync(session);
   writeFileSync(join(session, ".hermetic-scratch"), "");
   const read = (tmp: string) =>
-    spawnSync("sh", [
-      "-c",
-      '. "$0"; printf %s "$TMPDIR"',
-      join(root, "scripts", "temp-root.sh"),
-    ], {
-      encoding: "utf8",
-      env: { PATH: process.env.PATH ?? "", TMPDIR: tmp },
-    }).stdout;
+    spawnSync(
+      join(root, "plugins", "magnum-opus", "lib", "run-ts"),
+      [join(root, "scripts", "temp-root.ts")],
+      {
+        encoding: "utf8",
+        cwd: box,
+        env: {
+          PATH: process.env.PATH ?? "",
+          HOME: process.env.HOME ?? "",
+          TMPDIR: tmp,
+        },
+      },
+    ).stdout;
   assert.equal(read(session), box);
   assert.equal(read(box), box);
+  assert.equal(read("s2"), "/tmp");
 });
 
 test("Fix: a TMPDIR that is a hermetic session's folder gives the tests its parent", () => {
