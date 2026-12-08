@@ -1,4 +1,4 @@
-// proves: seal/open-pr-and-wait-on-ci on every forge
+// proves: seal/open-pr-and-wait-on-ci
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -133,7 +133,7 @@ JSON
   *"/logs"*) ${
     log === null
       ? 'echo "404 Not Found" >&2; exit 1'
-      : `cat <<'LOG'\n${log}\nLOG`
+      : `cat <<'LOG'\n${log}\nLOG\n`
   } ;;
   *) exit 1 ;;
 esac`;
@@ -195,7 +195,7 @@ esac`,
     tea: teaBody([{
       id: 1,
       status: "failure",
-      context: "ci / test",
+      context: "test",
       run: 9,
       job: 1,
     }], "FAIL"),

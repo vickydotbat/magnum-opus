@@ -146,7 +146,7 @@ function parseRemoteHost(remoteUrl: string): string | null {
       return null;
     }
   }
-  const scp = /^[^@]+@([^:]+):.+$/.exec(raw);
+  const scp = /^(?:[^@/:]+@)?([^/:@]+):(?!\/\/)[^\\].*$/.exec(raw);
   if (scp?.[1]) return scp[1].toLowerCase();
   return null;
 }
@@ -198,6 +198,26 @@ function findMatchingTeaLogin(
   return null;
 }
 
+// An SSH host alias such as `forge:owner/repo` names no real host; ssh -G
+// prints the hostname the alias stands for, without connecting.
+function resolveSshAlias(
+  cwd: string,
+  remoteUrl: string,
+  alias: string,
+): string {
+  const r = spawnSync("ssh", ["-G", alias], {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: 5_000,
+  });
+  if (r.error || r.status !== 0) return remoteUrl;
+  const m = /^hostname\s+(\S+)/m.exec(r.stdout ?? "");
+  if (!m?.[1] || m[1] === alias) return remoteUrl;
+  const path = remoteUrl.slice(remoteUrl.indexOf(":") + 1);
+  return `ssh://${m[1]}/${path}`;
+}
+
 export function detectPrForge(
   repoDir: string,
 ): {
@@ -223,7 +243,10 @@ export function detectPrForge(
   if (hostname === "gitlab.com" || hostname.startsWith("gitlab.")) {
     return { kind: "glab", reason: `GitLab remote (${hostname})` };
   }
-  const teaLogin = findMatchingTeaLogin(repo, remoteUrl);
+  const resolvedUrl = hostname.includes(".")
+    ? remoteUrl
+    : resolveSshAlias(repo, remoteUrl, hostname);
+  const teaLogin = findMatchingTeaLogin(repo, resolvedUrl);
   if (teaLogin) {
     return {
       kind: "tea",

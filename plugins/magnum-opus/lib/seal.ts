@@ -1042,6 +1042,174 @@ function waitForPrHead(
   return { matched: false };
 }
 
+// Runs a forge CLI with no terminal stdin, so a prompt ends in an exit, and a
+// timeout, so a stalled forge never hangs seal.
+function forgeCall(repo: string, cli: string, args: string[]) {
+  return spawnSync(cli, args, {
+    cwd: repo,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: FORGE_TIMEOUT_MS,
+    maxBuffer: 64 * 1024 * 1024,
+  });
+}
+
+// The repository path a remote URL names, without .git: "owner/repo".
+function remotePath(remoteUrl: string): string {
+  const raw = remoteUrl.trim();
+  let path = "";
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
+    try {
+      path = new URL(raw).pathname;
+    } catch {
+      path = "";
+    }
+  } else {
+    path = raw.slice(raw.indexOf(":") + 1);
+  }
+  return path.replace(/^\/+|\/+$/g, "").replace(/\.git$/, "");
+}
+
+type ForgeStatus = {
+  id: number;
+  name: string;
+  status: string;
+  link: string;
+};
+
+const FORGE_BUCKETS: Record<string, string> = {
+  failure: "fail",
+  failed: "fail",
+  error: "fail",
+  canceled: "cancel",
+  cancelled: "cancel",
+  pending: "pending",
+  running: "pending",
+  created: "pending",
+  waiting_for_resource: "pending",
+  preparing: "pending",
+  scheduled: "pending",
+};
+
+// The latest attempt of each check: a rerun posts a newer status under the
+// same name, and only that one counts.
+function latestPerName(statuses: ForgeStatus[]): ForgeStatus[] {
+  const byName = new Map<string, ForgeStatus>();
+  for (const s of statuses) {
+    const prev = byName.get(s.name);
+    if (!prev || s.id > prev.id) byName.set(s.name, s);
+  }
+  return [...byName.values()].sort((a, b) => a.id - b.id);
+}
+
+/** Reads one snapshot of a Gitea or GitLab commit's checks, in gh's shape. */
+function forgeChecksSnapshot(opts: {
+  repo: string;
+  kind: "tea" | "glab";
+  headSha: string;
+  maxLogChars: number;
+}): PrChecksResult {
+  const { repo, kind, headSha, maxLogChars } = opts;
+  const forge = detectPrForge(repo);
+  const remoteUrl = mustGit(repo, "remote", "get-url", "origin");
+  const path = remotePath(remoteUrl);
+  const enc = encodeURIComponent(path);
+  const loginArgs = kind === "tea" && forge.teaLogin?.name
+    ? ["--login", forge.teaLogin.name]
+    : [];
+  const api = (endpoint: string) =>
+    forgeCall(repo, kind, ["api", ...loginArgs, endpoint]);
+  const listed = api(
+    kind === "tea"
+      ? `repos/${path}/commits/${headSha}/statuses?limit=50`
+      : `projects/${enc}/repository/commits/${headSha}/statuses?per_page=100`,
+  );
+  if (listed.error || listed.status !== 0) {
+    const msg = listed.error?.message ||
+      (listed.stderr ?? "").trim() || (listed.stdout ?? "").trim();
+    throw new Error(`${kind} api failed reading checks: ${msg}`);
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(listed.stdout || "[]");
+  } catch {
+    throw new Error(`${kind} api returned invalid JSON for checks`);
+  }
+  const webBase = (forge.teaLogin?.url ?? "").replace(/\/+$/, "") ||
+    `https://${(forge.reason.match(/\(([^)]+)\)/)?.[1] ?? "")}`;
+  const statuses = latestPerName(
+    (Array.isArray(raw) ? raw : []).map((e: Record<string, unknown>) => {
+      const target = String(e.target_url ?? "");
+      return {
+        id: Number(e.id ?? 0),
+        name: String((kind === "tea" ? e.context : e.name) ?? "unknown"),
+        status: String(e.status ?? "").toLowerCase(),
+        link: target.startsWith("/") ? webBase + target : target,
+      };
+    }),
+  );
+  if (statuses.length === 0) {
+    return {
+      ok: false,
+      headSha,
+      summary: "no checks reported",
+      failing: [{
+        name: "no-checks-reported",
+        state: "PENDING",
+        bucket: "pending",
+        link: "",
+        workflow: "",
+        runId: null,
+        logTail: "no checks reported",
+      }],
+    };
+  }
+  const failing: FailingCheck[] = [];
+  for (const s of statuses) {
+    const bucket = FORGE_BUCKETS[s.status] ?? "pass";
+    if (bucket === "pass") continue;
+    const runId = kind === "tea"
+      ? extractRunId(s.link)
+      : (/\/-\/jobs\/(\d+)/.exec(s.link)?.[1] ?? null);
+    const jobId = kind === "tea"
+      ? (/\/actions\/runs\/\d+\/jobs\/(\d+)/.exec(s.link)?.[1] ?? null)
+      : runId;
+    let logTail = "";
+    if (bucket !== "pending") {
+      logTail = "log unavailable";
+      if (jobId) {
+        const log = api(
+          kind === "tea"
+            ? `repos/${path}/actions/jobs/${jobId}/logs`
+            : `projects/${enc}/jobs/${jobId}/trace`,
+        );
+        if (!log.error && log.status === 0 && (log.stdout ?? "").trim()) {
+          logTail = boundLog(log.stdout, maxLogChars);
+        }
+      }
+    }
+    failing.push({
+      name: s.name,
+      state: s.status.toUpperCase(),
+      bucket,
+      link: s.link,
+      workflow: s.name.includes(" / ") ? s.name.split(" / ")[0]! : "",
+      runId,
+      logTail,
+    });
+  }
+  const failed = failing.filter((c) => c.bucket !== "pending").length;
+  const pending = failing.length - failed;
+  return {
+    ok: failing.length === 0,
+    headSha,
+    summary: failing.length === 0
+      ? `${statuses.length} checks passed`
+      : `${failed} failing, ${pending} pending of ${statuses.length} checks`,
+    failing,
+  };
+}
+
 /** Watch PR checks pinned to local HEAD and extract bounded failing run logs. */
 export function watchPrChecks(opts: {
   repoDir: string;
@@ -1107,6 +1275,11 @@ export function watchPrChecks(opts: {
         logTail,
       }],
     };
+  }
+
+  const forgeKind = detectPrForge(repo).kind;
+  if (forgeKind === "tea" || forgeKind === "glab") {
+    return forgeChecksSnapshot({ repo, kind: forgeKind, headSha, maxLogChars });
   }
 
   const headWait = waitForPrHead(repo, branch, headSha, delayMs);
