@@ -9,7 +9,8 @@ One flow for building software with a coding agent, from the first idea to a gre
 **Plan, build, review, and finish run end-to-end.** `distill` turns a note into a plan, `transmute`, the build step, builds every slice of it in one run, one commit per slice, `assay`, the review step, checks gates and isolates proof-based reviewers, and `seal`, the finish step, verifies and hands off the branch. To try it, type this in Claude Code:
 
 ```text
-/plugin install magnum-opus --marketplace vickydotbat/magnum-opus
+/plugin marketplace add vickydotbat/magnum-opus
+/plugin install magnum-opus@magnum-opus
 ```
 
 Or in Antigravity:
@@ -91,7 +92,8 @@ The Great Work was never one alchemist's invention, and neither is this.
 A companion to the magnum-opus flow. The flow keeps each piece of work on its own branch; hermetic gives each branch its own room: every agent works in a checkout of its own, so agents working in parallel never collide, and your checkout stays where you left it. It is optional: installing it is the opt-in, and the flow above works without it.
 
 ```text
-/plugin install hermetic --marketplace vickydotbat/magnum-opus
+/plugin marketplace add vickydotbat/magnum-opus
+/plugin install hermetic@magnum-opus
 ```
 
 Or in Antigravity:

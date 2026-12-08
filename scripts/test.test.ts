@@ -3,7 +3,7 @@
 // the host's git config.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
@@ -107,5 +107,48 @@ test("Slice 3: plan-page tests pass with a broken global git config and GIT_CONF
       GIT_CONFIG_PARAMETERS: "'commit.gpgsign'='true' 'gpg.program'='false'",
     },
   );
+  assert.equal(r.code, 0, r.out);
+});
+
+test("Fix: scripts/temp-root.ts prints hermetic's temp root: a session's TMPDIR gives its parent, a relative one gives /tmp, any other stays", () => {
+  const session = join(box, "s2");
+  mkdirSync(session);
+  writeFileSync(join(session, ".hermetic-scratch"), "");
+  const read = (tmp: string) =>
+    spawnSync(
+      join(root, "plugins", "magnum-opus", "lib", "run-ts"),
+      [join(root, "scripts", "temp-root.ts")],
+      {
+        encoding: "utf8",
+        cwd: box,
+        env: {
+          PATH: process.env.PATH ?? "",
+          HOME: process.env.HOME ?? "",
+          TMPDIR: tmp,
+        },
+      },
+    ).stdout;
+  assert.equal(read(session), box);
+  assert.equal(read(box), box);
+  assert.equal(read("s2"), "/tmp");
+});
+
+test("Fix: a TMPDIR that is a hermetic session's folder gives the tests its parent", () => {
+  const session = join(box, "session");
+  mkdirSync(session);
+  writeFileSync(join(session, ".hermetic-scratch"), "");
+  const probe = join(box, "tmp-probe.test.ts");
+  writeFileSync(
+    probe,
+    `import assert from "node:assert/strict";
+import { tmpdir } from "node:os";
+import { test } from "node:test";
+test("tmp", () => assert.equal(tmpdir(), process.env.EXPECT_TMP));
+`,
+  );
+  const r = runTests(runtimes[0] ?? "node", [probe], {
+    TMPDIR: session,
+    EXPECT_TMP: box,
+  });
   assert.equal(r.code, 0, r.out);
 });

@@ -88,7 +88,7 @@ Open the pull request only when the person asks for one, once every slice is pus
 
 ## Checks
 
-Run `scripts/check` before every push. `scripts/check` formats, lints and type-checks the TypeScript with Deno, checks portable manifest and hook-schema parity across harnesses, runs `scripts/test` on Deno (and on Node when Node is installed), and runs each harness's own validator when installed (`agy plugin validate` for Antigravity; run `claude plugin validate .` as Claude's own per-harness check when Claude Code is installed). CI runs `scripts/check` on both Deno and Node. Done when it exits 0.
+Run `scripts/check` before every push. `scripts/check` formats, lints and type-checks the TypeScript with Deno, checks portable manifest and hook-schema parity across harnesses, runs `scripts/test` on Deno (and on Node when Node is installed), and runs each harness's own validator when installed (`agy plugin validate` for Antigravity; `claude plugin validate` on the repo root and on each `plugins/*/` when Claude Code is installed), and fails unless `CLAUDE.md` holds the line `@AGENTS.md`, since Claude Code loads only `CLAUDE.md`. CI runs `scripts/check` on both Deno and Node. Done when it exits 0.
 
 Run eval cases only through `scripts/eval`, a portable TypeScript runner targeting schema v2 cases with isolated temp repos and writable workspaces. `scripts/eval.test.ts` proves it.
 

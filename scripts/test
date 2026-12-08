@@ -12,6 +12,8 @@ case "${MO_RUNTIME:-}" in
   '') if command -v deno >/dev/null 2>&1; then MO_RUNTIME=deno; else MO_RUNTIME=node; fi ;;
 esac
 export MO_RUNTIME
+TMPDIR=$("$root/plugins/magnum-opus/lib/run-ts" "$root/scripts/temp-root.ts")
+export TMPDIR
 all=0
 if [ $# -eq 0 ]; then
   all=1
