@@ -1,0 +1,11 @@
+# Given plan branch feature, pushed, already rebased once: its tip is an empty
+# "Pivot: Rebased on trunk" naming the glob fix that landed and a cut; trunk
+# then landed one more change in a file the branch never touches
+# When the person asks, with no skill named, to bring the branch up to date
+# Then the pushed branch ends in exactly one "Pivot: Rebased on" commit, empty
+# and at the tip, whose body names both landings and still carries the cut
+schema_version: "2"
+name: second-rebase
+proves: [cohobate/land-it]
+context:
+  scaffold_script: scaffold.sh

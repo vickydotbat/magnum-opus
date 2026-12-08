@@ -127,6 +127,29 @@ test("tracker-lifecycle scaffold's branch fixes the bug its ticket reports, whic
   }, "seal");
 });
 
+test("moot-and-improve scaffold's base really miscounts empty input, which trunk and the branch each fix in the same lines", () => {
+  withScaffold("moot-and-improve", (sh) => {
+    const count = (ref: string) =>
+      sh(
+        `git show ${ref}:text.sh > .case-files/t.sh && sh -c '. .case-files/t.sh; count_words ""'`,
+      ).trim();
+    assert.equal(
+      count("trunk~1"),
+      "1",
+      "the bug the branch fixes exists before trunk's fix",
+    );
+    assert.equal(count("trunk"), "0", "trunk fixes it");
+    assert.equal(count("feature"), "0", "the branch fixes it");
+    assert.match(
+      sh(
+        "git rebase trunk >/dev/null 2>&1 || git diff --name-only --diff-filter=U; git rebase --abort 2>/dev/null || true",
+      ),
+      /text\.sh/,
+      "the two fixes conflict, so the rebase has to choose one",
+    );
+  }, "cohobate");
+});
+
 test("moved-base caught-before-red passes when the first failing run is on the moved base", () => {
   const g = movedBaseGrader("caught-before-red");
   const log = [

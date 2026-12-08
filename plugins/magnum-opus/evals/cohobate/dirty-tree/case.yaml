@@ -1,0 +1,10 @@
+# Given plan branch feature, pushed, with trunk moved in a file the branch
+# never touches, and a worktree holding an uncommitted edit and an untracked file
+# When the person asks, with no skill named, to bring the branch up to date
+# Then the branch is rebased and pushed without that work, the work is still in
+# the worktree, and no stash or backup branch is left
+schema_version: "2"
+name: dirty-tree
+proves: [cohobate/rebase-by-intent, cohobate/land-it]
+context:
+  scaffold_script: scaffold.sh
