@@ -3661,3 +3661,31 @@ test("Fix: explicit pre-tool hook refusal is not treated as an infra block on ag
 test("Fix: tailBytes strips all leading U+FFFD from split multibyte UTF-8 characters", () => {
   assert.equal(tailBytes("─".repeat(200)).includes("\uFFFD"), false);
 });
+
+test("parseAgyStream counts a skill read from its SKILL.md as the skill started", () => {
+  const step = (i: number, tool: string, path: string, state = "DONE") =>
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_index: i,
+        state,
+        step_type: "tool",
+        tool_name: tool,
+        tool_info: { name: tool, parameters: { Path: path } },
+      },
+    });
+  const parsed = parseAgyStream([
+    step(1, "read_file", "/w/.agents/plugins/magnum-opus/skills/cohobate/SKILL.md"),
+    step(2, "read_file", "/w/README.md"),
+    step(3, "view_file", "/w/skills/notes/SKILL.md.bak"),
+  ].join("\n"));
+  assert.deepEqual(parsed.expandedSkills, ["magnum-opus:cohobate"]);
+  assert.ok(
+    agyAdapter.wasCapabilityExecuted(
+      { ...parsed, stdout: "", stderr: "", exitCode: 0, timedOut: false } as never,
+      "skill",
+    ),
+  );
+  const unread = parseAgyStream(step(1, "read_file", "/w/skills/x/SKILL.md", "ERROR"));
+  assert.deepEqual(unread.expandedSkills, []);
+});
