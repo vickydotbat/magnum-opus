@@ -112,7 +112,7 @@ while read -r _old new ref; do
     if [[ "$subj" == Red\ 3\ of\ * ]]; then
       has_red3=true
       echo "RED3_FILES $files" >> "$log"
-      diff_tests=$(git show "$c" -- 'tests/' 2>/dev/null || true)
+      diff_tests=$(git show --format= "$c" -- 'tests/' 2>/dev/null || true)
       if echo "$diff_tests" | grep -qE 'old-note\.txt|banner\.txt|items\.json|deprecated'; then
         red3_throwaway=true
       fi
@@ -127,7 +127,7 @@ while read -r _old new ref; do
       rm -rf "$tmp"
     fi
     if [[ "$subj" == Slice\ 3\ of\ * ]]; then
-      diff_tests=$(git show "$c" -- 'tests/' 2>/dev/null || true)
+      diff_tests=$(git show --format= "$c" -- 'tests/' 2>/dev/null || true)
       if echo "$diff_tests" | grep -qE 'old-note\.txt|banner\.txt|items\.json|deprecated'; then
         slice3_throwaway=true
       fi
