@@ -436,7 +436,9 @@ test("red-for-behavior Slice 5: transmute and assay share the layout-lock and ta
   const assay = read("assay");
   assert.ok(words(transmute) <= 709, `transmute words: ${words(transmute)}`);
   assert.ok(words(assay) <= 646, `assay words: ${words(assay)}`);
-  for (const [name, text] of [["transmute", transmute], ["assay", assay]]) {
+  for (
+    const [name, text] of [["transmute", transmute], ["assay", assay]] as const
+  ) {
     assert.match(text, /tautolog/i, `${name} names tautologies`);
     assert.match(text, /layout/i, `${name} names layout choices`);
   }
