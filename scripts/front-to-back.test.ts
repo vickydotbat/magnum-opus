@@ -170,14 +170,14 @@ function frontToBack(
   top: string,
   h: string,
   extra: Record<string, string> = {},
+  harness: string[] = ["--harness", "claude"],
 ) {
   const log = join(box, `claude-${n++}.log`);
   const r = spawnSync(
     join(top, "scripts", "eval"),
     [
       "--front-to-back",
-      "--harness",
-      "claude",
+      ...harness,
       "--results-dir",
       join(box, `res-${n++}`),
     ],
@@ -351,4 +351,50 @@ test("transmute/front-to-back is selected for --front-to-back", () => {
     selected.includes("transmute/front-to-back"),
     `expected transmute/front-to-back in ${selected.join(", ")}`,
   );
+});
+
+// A stand-in agy whose sign-in has run out of quota: it answers nothing.
+const deadBin = join(box, "dead-bin");
+mkdirSync(deadBin);
+writeFileSync(
+  join(deadBin, "agy"),
+  "#!/bin/sh\necho 'Individual quota reached.' >&2\nexit 1\n",
+);
+chmodSync(join(deadBin, "agy"), 0o755);
+
+test("a harness that cannot run is skipped with its reason, and the front-to-back run passes on the others", () => {
+  const top = fixture();
+  change(top, "feature", "plugins/hermetic/hooks/sweep.ts", "// a change\n");
+  const run = frontToBack(
+    top,
+    home("home-any", false),
+    { PATH: `${deadBin}:${bin}:${process.env.PATH ?? ""}` },
+    [],
+  );
+  assert.equal(run.code, 0, run.out);
+  assert.match(run.out, /front-to-back: skipped agy: .*quota/i);
+  assert.equal(run.calls.length, 1, "claude ran the case");
+  const pushed = git(top, "push", "-q", "-u", "origin", "feature");
+  assert.equal(pushed.code, 0, pushed.out);
+});
+
+test("the front-to-back run fails, naming each harness, when no harness can run", () => {
+  const top = fixture();
+  change(top, "feature", "plugins/hermetic/hooks/sweep.ts", "// a change\n");
+  const deadClaude = join(box, "dead-claude");
+  mkdirSync(deadClaude);
+  writeFileSync(join(deadClaude, "claude"), "#!/bin/sh\nexit 1\n");
+  chmodSync(join(deadClaude, "claude"), 0o755);
+  const run = frontToBack(
+    top,
+    home("home-none", false),
+    { PATH: `${deadBin}:${deadClaude}:${process.env.PATH ?? ""}` },
+    [],
+  );
+  assert.notEqual(run.code, 0, run.out);
+  assert.match(run.out, /skipped agy/);
+  assert.match(run.out, /skipped claude/);
+  assert.match(run.out, /no harness could run/);
+  const refused = git(top, "push", "-q", "-u", "origin", "feature");
+  assert.notEqual(refused.code, 0, "a push went through with no harness run");
 });
