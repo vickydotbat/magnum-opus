@@ -703,7 +703,7 @@ test("a first step's message is ANSI-stripped and tail-capped", () => {
   const f = forgeRepo(`${GITEA}/o/r.git`, { tea: teaFirstStepBody(noisy) });
   try {
     const tail = firstFailing(f).logTail ?? "";
-    assert.doesNotMatch(tail, /\x1b/);
+    assert.ok(!tail.includes("\x1b"), "the tail holds an ANSI escape");
     assert.ok(tail.length <= 4000, `tail is ${tail.length} chars`);
     assert.match(tail, /^Refuse WIP title: /);
     assert.match(tail, /line 1999$/);

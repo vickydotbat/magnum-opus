@@ -1038,8 +1038,12 @@ export interface PrChecksResult {
   failing: FailingCheck[];
 }
 
+// Terminal colour and cursor codes, which a log tail must not carry.
+// deno-lint-ignore no-control-regex
+const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)/g;
+
 function boundLog(text: string, maxChars: number): string {
-  const trimmed = text.trim();
+  const trimmed = text.replace(ANSI_RE, "").trim();
   if (trimmed.length <= maxChars) return trimmed;
   const prefix = "...(truncated)\n";
   if (maxChars <= prefix.length) return trimmed.slice(-maxChars);
@@ -1148,6 +1152,26 @@ function latestPerName(statuses: ForgeStatus[]): ForgeStatus[] {
   return [...byName.values()].sort((a, b) => a.id - b.id);
 }
 
+// The name of a Gitea job's first step when that step is the one that
+// failed: a policy gate such as a refused title stops there, and its
+// message is the whole story.
+function failedFirstStep(
+  job: { error?: Error; status: number | null; stdout?: string },
+): string | null {
+  if (job.error || job.status !== 0) return null;
+  try {
+    const steps = ((JSON.parse(job.stdout ?? "") as {
+      steps?: Array<{ number?: number; name?: string; conclusion?: string }>;
+    }).steps ?? []).slice().sort((a, b) => (a.number ?? 0) - (b.number ?? 0));
+    const first = steps[0];
+    return first?.name && /^fail/i.test(first.conclusion ?? "")
+      ? first.name
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Reads one snapshot of a Gitea or GitLab commit's checks, in gh's shape. */
 function forgeChecksSnapshot(opts: {
   repo: string;
@@ -1234,8 +1258,16 @@ function forgeChecksSnapshot(opts: {
             ? `repos/${path}/actions/jobs/${jobId}/logs`
             : `projects/${enc}/jobs/${jobId}/trace`,
         );
-        if (!log.error && log.status === 0 && (log.stdout ?? "").trim()) {
-          logTail = boundLog(log.stdout, maxLogChars);
+        const text = !log.error && log.status === 0 ? (log.stdout ?? "") : "";
+        if (text.trim()) logTail = boundLog(text, maxLogChars);
+        if (kind === "tea") {
+          const step = failedFirstStep(
+            api(`repos/${path}/actions/jobs/${jobId}`),
+          );
+          if (step) {
+            const msg = boundLog(text, maxLogChars - step.length - 2);
+            logTail = msg ? `${step}: ${msg}` : step;
+          }
         }
       }
     }
