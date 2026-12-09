@@ -6,12 +6,14 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -505,5 +507,137 @@ test("seal pr on Gitea ends the wait when two check reads in a row fail", () => 
   } finally {
     f.cleanup();
     rmSync(base, { recursive: true, force: true });
+  }
+});
+
+// Each spawnSync call in a source file, as written.
+function spawnCalls(src: string): string[] {
+  const out: string[] = [];
+  let i = 0;
+  while ((i = src.indexOf("spawnSync(", i)) >= 0) {
+    let depth = 0;
+    let j = i + "spawnSync".length;
+    for (; j < src.length; j++) {
+      if (src[j] === "(") depth++;
+      else if (src[j] === ")" && --depth === 0) break;
+    }
+    out.push(src.slice(i, j + 1));
+    i = j;
+  }
+  return out;
+}
+
+test("no forge call seal makes inherits the terminal's stdin", () => {
+  const offenders: string[] = [];
+  for (const rel of ["lib/seal.ts", "lib/tracker.ts"]) {
+    const src = readFileSync(join(root, "plugins/magnum-opus", rel), "utf8");
+    for (const call of spawnCalls(src)) {
+      // git reads no prompt here, and clean-clone runs the person's own
+      // build with their terminal on purpose.
+      if (/^spawnSync\("git"/.test(call) || /opts\.stream/.test(call)) continue;
+      if (!/stdio: \["ignore"/.test(call)) {
+        offenders.push(`${rel}: ${call.replace(/\s+/g, " ").slice(0, 80)}`);
+      }
+    }
+  }
+  assert.deepEqual(offenders, []);
+});
+
+test("a forge command that would prompt ends in an exit within its timeout, not a hang", () => {
+  // A prompt read from the terminal itself never sees seal's stdin; only a
+  // timeout ends it. This gh waits as such a prompt would.
+  const f = forgeRepo("https://github.com/o/r.git", {
+    gh: "exec sleep 300",
+  });
+  try {
+    const started = Date.now();
+    const r = spawnSync(runTs, [
+      sealScript,
+      "checks",
+      "--repo",
+      f.dir,
+      "--branch",
+      "feat",
+      "--retry-delay-ms",
+      "1",
+    ], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${f.bin}:${process.env.PATH ?? ""}` },
+      timeout: 45_000,
+      killSignal: "SIGKILL",
+    });
+    const took = Date.now() - started;
+    assert.ok(took < 45_000, `seal hung on a forge prompt (${took} ms)`);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stdout + r.stderr, /ETIMEDOUT|timed out/);
+  } finally {
+    f.cleanup();
+  }
+});
+
+// PATH with every tool the test needs, but no tea.
+function pathWithoutTea(bin: string): string {
+  const shadow = join(bin, "..", "no-tea");
+  mkdirSync(shadow, { recursive: true });
+  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+    let names: string[] = [];
+    try {
+      names = readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const n of names) {
+      if (n === "tea" || existsSync(join(shadow, n))) continue;
+      try {
+        symlinkSync(join(dir, n), join(shadow, n));
+      } catch { /* a name another dir already linked */ }
+    }
+  }
+  return shadow;
+}
+
+test("seal checks with tea missing exits non-zero naming tea, never 'no checks'", () => {
+  const f = forgeRepo("https://gitea.example.invalid/o/r.git", {});
+  try {
+    const r = spawnSync(runTs, [
+      sealScript,
+      "checks",
+      "--repo",
+      f.dir,
+      "--branch",
+      "feat",
+      "--retry-delay-ms",
+      "1",
+    ], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: pathWithoutTea(f.bin) },
+      timeout: 60_000,
+    });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /tea is not installed/);
+    assert.doesNotMatch(r.stdout + r.stderr, /no checks/);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("seal checks with tea signed out exits non-zero naming tea, never 'no checks'", () => {
+  const f = forgeRepo("https://gitea.example.invalid/o/r.git", {
+    tea: `case "$*" in
+  "logins list --output json") echo '[]' ;;
+  *) echo "Error: no available login" >&2; exit 1 ;;
+esac`,
+  });
+  try {
+    const r = runChecks(f);
+    assert.notEqual(r.status, 0);
+    assert.match(
+      r.stderr,
+      /tea api failed reading checks: Error: no available login/,
+    );
+    assert.doesNotMatch(r.stdout + r.stderr, /no checks/);
+    assert.equal(f.calls("gh"), "");
+  } finally {
+    f.cleanup();
   }
 });
