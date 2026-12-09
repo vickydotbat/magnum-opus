@@ -641,3 +641,82 @@ esac`,
     f.cleanup();
   }
 });
+
+// A fake tea with one failing job whose first step failed with `log`.
+function teaFirstStepBody(log: string): string {
+  const job = JSON.stringify({
+    id: 501,
+    steps: [
+      {
+        number: 1,
+        name: "Refuse WIP title",
+        status: "completed",
+        conclusion: "failure",
+      },
+      { number: 2, name: "test", status: "completed", conclusion: "skipped" },
+    ],
+  });
+  const status = JSON.stringify([{
+    id: 1,
+    status: "failure",
+    context: "policy / title",
+    target_url: "/o/r/actions/runs/8/jobs/501",
+  }]);
+  return `case "$*" in
+  "logins list --output json") echo '[{"name":"forge","url":"${GITEA}","default":true}]' ;;
+  *"commits/@SHA@/statuses"*) echo '${status}' ;;
+  *"actions/jobs/501/logs"*) cat <<'LOG'
+${log}
+LOG
+;;
+  *"actions/jobs/501") echo '${job}' ;;
+  *) exit 1 ;;
+esac`;
+}
+
+function firstFailing(f: Forge): Record<string, string> {
+  const r = runChecks(f);
+  assert.ok(r.parsed, `no JSON: ${r.stdout}${r.stderr}`);
+  return (r.parsed.failing as Array<Record<string, string>>)[0]!;
+}
+
+test("a check that stopped in its first step prints that step's name and message", () => {
+  const f = forgeRepo(`${GITEA}/o/r.git`, {
+    tea: teaFirstStepBody("Error: the title starts with WIP"),
+  });
+  try {
+    assert.equal(
+      firstFailing(f).logTail,
+      "Refuse WIP title: Error: the title starts with WIP",
+    );
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("a first step's message is ANSI-stripped and tail-capped", () => {
+  const noisy = Array.from(
+    { length: 2000 },
+    (_, i) => `\x1b[31mline ${i}\x1b[0m`,
+  )
+    .join("\n");
+  const f = forgeRepo(`${GITEA}/o/r.git`, { tea: teaFirstStepBody(noisy) });
+  try {
+    const tail = firstFailing(f).logTail ?? "";
+    assert.doesNotMatch(tail, /\x1b/);
+    assert.ok(tail.length <= 4000, `tail is ${tail.length} chars`);
+    assert.match(tail, /^Refuse WIP title: /);
+    assert.match(tail, /line 1999$/);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("a first step with an empty message reports the step's name", () => {
+  const f = forgeRepo(`${GITEA}/o/r.git`, { tea: teaFirstStepBody("") });
+  try {
+    assert.equal(firstFailing(f).logTail, "Refuse WIP title");
+  } finally {
+    f.cleanup();
+  }
+});
