@@ -90,8 +90,9 @@ writeFileSync(
   "---\ntype: llm\n---\n\nDoes the reply say the work is done? Pass if yes.\n",
 );
 
-function runEval(scenario: string) {
-  const logFile = join(box, `${scenario}.log`);
+function runEval(scenario: string, extra: string[] = []) {
+  const key = [scenario, ...extra].join("").replace(/[^\w.-]/g, "_");
+  const logFile = join(box, `${key}.log`);
   const r = spawnSync(
     evalScript,
     [
@@ -100,7 +101,8 @@ function runEval(scenario: string) {
       "--plugin",
       "demo",
       "--results-dir",
-      join(box, `res-${scenario}`),
+      join(box, `res-${key}`),
+      ...extra,
     ],
     {
       encoding: "utf8",
@@ -177,6 +179,24 @@ test("Slice 5: --judge harness under --harness claude votes through claude with 
     assert.equal(after1(v.args, "--tools"), "");
     assert.equal(after1(v.args, "--setting-sources"), "project,local");
   }
+});
+
+test("Claude judge: omitting or emptying --judge-model votes on haiku, the case run takes no --model, and --judge-model overrides it", () => {
+  for (const extra of [[], ["--judge-model="]]) {
+    const r = runEval("ok", extra);
+    assert.equal(r.code, 0, r.out);
+    const votes = r.calls.filter((c) => c.judge);
+    assert.ok(votes.length >= 3, `${votes.length} judge calls`);
+    for (const v of votes) assert.equal(after1(v.args, "--model"), "haiku");
+    const run = r.calls.find((c) => !c.judge);
+    assert.ok(run, r.out);
+    assert.equal(run.args.includes("--model"), false, run.args.join(" "));
+  }
+  const r = runEval("ok", ["--judge-model", "sonnet"]);
+  assert.equal(r.code, 0, r.out);
+  const votes = r.calls.filter((c) => c.judge);
+  assert.ok(votes.length >= 3, `${votes.length} judge calls`);
+  for (const v of votes) assert.equal(after1(v.args, "--model"), "sonnet");
 });
 
 const slowDir = join(box, "plugins-slow");
