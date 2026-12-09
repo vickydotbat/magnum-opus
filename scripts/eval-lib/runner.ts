@@ -719,6 +719,12 @@ function makeTimestampDir(baseDir: string, timestamp: string): string {
 // Why the last runCli could not run a case at all: its harness failed to
 // start, or its judge could not answer. Empty when it ran.
 let unavailable = "";
+// The cases the last runCli saw fail outright: a failed run, with no run that
+// could not finish. The front-to-back run reruns only these.
+let failedCases: string[] = [];
+// A case that failed its first run passes front-to-back only when both
+// reruns pass, so a real regression, which fails every time, still blocks.
+const RERUNS = 2;
 
 const HARNESSES = ["agy", "claude"];
 
@@ -754,6 +760,7 @@ async function runFrontToBack(argv: string[]): Promise<number> {
     const harnesses = named ? [parseCliArgs(rest).harness] : HARNESSES;
     let ran = 0;
     let anyCase = false;
+    const flaky: string[] = [];
     let code = 0;
     for (const harness of harnesses) {
       let skipped = "";
@@ -781,7 +788,37 @@ async function runFrontToBack(argv: string[]): Promise<number> {
           skipped = unavailable || "it could not run";
           break;
         }
-        if (c !== 0) code = c;
+        if (c === 0) continue;
+        const failed = failedCases;
+        if (failed.length === 0) {
+          code = c;
+          continue;
+        }
+        console.log(
+          `front-to-back: rerunning ${
+            failed.join(", ")
+          } ${RERUNS} times on ${harness}; each must pass both`,
+        );
+        unavailable = "";
+        const again = await runCli([], {
+          ...own,
+          harness,
+          plugin,
+          cases: failed,
+          tags: ["front-to-back"],
+          runs: RERUNS,
+          pluginDirs,
+          pluginsBase: exported.dir,
+          resultsDir: own.resultsDir ??
+            join(root, "plugins", plugin, "evals", "results"),
+        });
+        if (again !== 0 || unavailable) {
+          code = again || 1;
+          continue;
+        }
+        for (const name of failed) {
+          flaky.push(`${name} failed 1 of ${RERUNS + 1} runs on ${harness}`);
+        }
       }
       if (!anyCase) break;
       if (skipped) {
@@ -806,6 +843,7 @@ async function runFrontToBack(argv: string[]): Promise<number> {
       console.log(`front-to-back: failed on ${exported.commit.slice(0, 12)}.`);
       return code;
     }
+    for (const f of flaky) console.log(`front-to-back: flaky: ${f}`);
     writeRecord(root, exported.tree, exported.commit);
     console.log(
       `front-to-back: passed on ${
@@ -822,6 +860,7 @@ export async function runCli(
   argv: string[],
   given?: CliOptions,
 ): Promise<number> {
+  failedCases = [];
   let options: CliOptions;
   try {
     options = given ?? parseCliArgs(argv);
@@ -1164,6 +1203,10 @@ export async function runCli(
       );
       const arm = summarizeArm(reports);
       if (!arm.passed) allPassed = false;
+      if (
+        !arm.passed && arm.outcomes.failed > 0 &&
+        arm.outcomes.inconclusive === 0
+      ) failedCases.push(evalCase.name);
       caseSummaries.push({
         name: evalCase.name,
         group: evalCase.group,

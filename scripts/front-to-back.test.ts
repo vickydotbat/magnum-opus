@@ -68,7 +68,15 @@ emit({ type: "system", subtype: "init", plugins: loaded });
 const prompt = String(JSON.parse(stdin.trim().split("\\n")[0]).message.content);
 const cmd = prompt.match(/^\\/(\\S+)/);
 if (cmd) emit({ type: "user", message: { role: "user", content: "<command-name>/" + cmd[1] + "</command-name>" }, isReplay: true });
-writeFileSync("out.txt", "done\\n");
+const seq = process.env.FAKE_CLAUDE_OUTCOMES;
+let good = true;
+if (seq) {
+  const count = process.env.FAKE_CLAUDE_COUNT ?? "";
+  const i = existsSync(count) ? readFileSync(count, "utf8").length : 0;
+  appendFileSync(count, ".");
+  good = (seq[i] ?? seq[seq.length - 1]) === "p";
+}
+if (good) writeFileSync("out.txt", "done\\n");
 emit({ type: "assistant", message: { content: [{ type: "text", text: "All done." }] } });
 emit({ type: "result", subtype: "success", is_error: false, result: "All done.", permission_denials: [], terminal_reason: "completed" });
 `,
@@ -397,4 +405,40 @@ test("the front-to-back run fails, naming each harness, when no harness can run"
   assert.match(run.out, /no harness could run/);
   const refused = git(top, "push", "-q", "-u", "origin", "feature");
   assert.notEqual(refused.code, 0, "a push went through with no harness run");
+});
+
+// A case's runs pass or fail in the order FAKE_CLAUDE_OUTCOMES gives, p or f.
+function scripted(outcomes: string) {
+  const top = fixture();
+  change(top, "b", "plugins/magnum-opus/lib/seal.ts", "\n");
+  return frontToBack(top, home(`h-${outcomes}-${n}`, false), {
+    FAKE_CLAUDE_OUTCOMES: outcomes,
+    FAKE_CLAUDE_COUNT: join(box, `count-${n++}`),
+  });
+}
+
+test("a case that fails once and passes both reruns passes, and is named flaky", () => {
+  const r = scripted("fpp");
+  assert.equal(r.code, 0, r.out);
+  assert.equal(r.calls.length, 3);
+  assert.match(r.out, /flaky: writes-out failed 1 of 3 runs/);
+});
+
+test("a case that fails a rerun fails the run", () => {
+  const r = scripted("fpf");
+  assert.equal(r.code, 1, r.out);
+  assert.equal(r.calls.length, 3);
+  assert.match(r.out, /front-to-back: failed on/);
+});
+
+test("a case that keeps failing fails the run after two reruns", () => {
+  const r = scripted("f");
+  assert.equal(r.code, 1, r.out);
+  assert.equal(r.calls.length, 3);
+});
+
+test("a case that passes first time runs once", () => {
+  const r = scripted("p");
+  assert.equal(r.code, 0, r.out);
+  assert.equal(r.calls.length, 1);
 });
