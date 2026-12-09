@@ -485,8 +485,10 @@ export function unresolvedPivots(opts: {
     const isEmptyCommit =
       mustGit(repo, "diff-tree", "--no-commit-id", "--name-only", "-r", c.sha)
         .trim() === "";
+    // The rebase step's record (see cohobate's SKILL.md) closes itself.
+    const isRebaseRecord = /^Pivot: Rebased on \S+$/.test(c.subject);
     const isAfterLastSlice = i > lastSliceIdx && !isResolvedInBody &&
-      isEmptyCommit;
+      !isRebaseRecord && isEmptyCommit;
 
     if (!isMarkedFollowUp && !isAfterLastSlice) continue;
 

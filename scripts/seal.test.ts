@@ -652,7 +652,11 @@ test("pivots flags a Pivot exactly when it holds an open item or is an empty non
           const closed = /^(?:Resolved|Closed):/.test(body);
           const want = open || (empty && !isRebase && !closed);
           const got = !unresolvedPivots({ repoDir: dir, base: "main" }).ok;
-          assert.equal(got, want, `${title} | ${body || "(no body)"} | empty=${empty}`);
+          assert.equal(
+            got,
+            want,
+            `${title} | ${body || "(no body)"} | empty=${empty}`,
+          );
         }
       }
     }
@@ -667,7 +671,10 @@ test("pivots passes the rebase step's own record, title read from its skill", ()
     "utf8",
   );
   const form = skill.match(/`(Pivot: Rebased on <base>)`/)?.[1];
-  assert.ok(form, "cohobate's SKILL.md no longer names its rebase record title");
+  assert.ok(
+    form,
+    "cohobate's SKILL.md no longer names its rebase record title",
+  );
   const { dir, cleanup } = makeTempRepo();
   try {
     planBranchWith(dir, [
@@ -678,7 +685,10 @@ test("pivots passes the rebase step's own record, title read from its skill", ()
     ]);
     const r = runPivots(dir);
     assert.equal(r.status, 0, r.stderr);
-    const sets = discoverBranchTicketSets({ repoDir: dir, base: "origin/main" });
+    const sets = discoverBranchTicketSets({
+      repoDir: dir,
+      base: "origin/main",
+    });
     assert.deepEqual(sets.blocked, []);
   } finally {
     cleanup();
