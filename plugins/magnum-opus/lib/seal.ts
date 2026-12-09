@@ -665,6 +665,7 @@ function pollPrChecksWatch(
     const checks = spawnSync("gh", ["pr", "checks", branch, "--watch"], {
       cwd: repo,
       encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
       ...(Number.isFinite(left) ? { timeout: left } : {}),
     });
     if (checks.error) {
@@ -899,6 +900,7 @@ export function openPrAndWait(opts: {
     const create = spawnSync("sh", ["-c", opts.prCmd], {
       cwd: repo,
       encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
       env: prEnv,
     });
     if (create.error || create.status !== 0) {
@@ -976,6 +978,7 @@ export function openPrAndWait(opts: {
     const checks = spawnSync("sh", ["-c", opts.checksCmd], {
       cwd: repo,
       encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
       env: { ...prEnv, SEAL_PR_URL: url },
     });
     if (checks.error || checks.status !== 0) {
@@ -1055,11 +1058,13 @@ function waitForPrHead(
   delayMs: number,
 ): { matched: boolean; error?: string } {
   for (let attempt = 0; attempt < 5; attempt++) {
-    const view = spawnSync(
-      "gh",
-      ["pr", "view", branch, "--json", "headRefOid"],
-      { cwd: repo, encoding: "utf8" },
-    );
+    const view = forgeCall(repo, "gh", [
+      "pr",
+      "view",
+      branch,
+      "--json",
+      "headRefOid",
+    ]);
     if (view.error) {
       return { matched: false, error: view.error.message };
     }
@@ -1165,6 +1170,11 @@ function forgeChecksSnapshot(opts: {
       ? `repos/${path}/commits/${headSha}/statuses?limit=50`
       : `projects/${enc}/repository/commits/${headSha}/statuses?per_page=100`,
   );
+  if ((listed.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
+    throw new Error(
+      `${kind} is not installed; install it or pass --checks-cmd`,
+    );
+  }
   if (listed.error || listed.status !== 0) {
     const msg = listed.error?.message ||
       (listed.stderr ?? "").trim() || (listed.stdout ?? "").trim();
@@ -1333,6 +1343,7 @@ export function watchPrChecks(opts: {
     const res = spawnSync("sh", ["-c", opts.checksCmd], {
       cwd: repo,
       encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
       env: {
         ...process.env,
         SEAL_PR_BRANCH: branch,
@@ -1437,17 +1448,13 @@ export function watchPrChecks(opts: {
     };
   }
 
-  const list = spawnSync(
-    "gh",
-    [
-      "pr",
-      "checks",
-      branch,
-      "--json",
-      "name,state,bucket,link,workflow",
-    ],
-    { cwd: repo, encoding: "utf8" },
-  );
+  const list = forgeCall(repo, "gh", [
+    "pr",
+    "checks",
+    branch,
+    "--json",
+    "name,state,bucket,link,workflow",
+  ]);
   const failing: FailingCheck[] = [];
   const runLogs = new Map<string, string>();
 
@@ -1471,11 +1478,12 @@ export function watchPrChecks(opts: {
           if (cached !== undefined) {
             logTail = cached;
           } else {
-            const runView = spawnSync(
-              "gh",
-              ["run", "view", runId, "--log-failed"],
-              { cwd: repo, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
-            );
+            const runView = forgeCall(repo, "gh", [
+              "run",
+              "view",
+              runId,
+              "--log-failed",
+            ]);
             const raw = runView.status === 0 ? (runView.stdout ?? "") : [
               runView.stdout ?? "",
               runView.stderr ?? "",
