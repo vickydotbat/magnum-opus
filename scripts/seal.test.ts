@@ -2512,3 +2512,62 @@ test("format-body resolves default base from non-origin remote HEAD", () => {
     rmSync(base, { recursive: true, force: true });
   }
 });
+
+function runSeal(...args: string[]) {
+  return spawnSync(runTs, [sealScript, ...args], { encoding: "utf8" });
+}
+
+const subcommands = [
+  "clean-clone",
+  "format-body",
+  "pre-land",
+  "pivots",
+  "format-patch",
+  "squash",
+  "pr",
+  "checks",
+];
+
+test("--help and -h print every subcommand and exit 0", () => {
+  for (const flag of ["--help", "-h", "help"]) {
+    const r = runSeal(flag);
+    assert.equal(r.status, 0, r.stderr);
+    for (const sub of subcommands) {
+      assert.match(r.stdout, new RegExp(`^  ${sub} `, "m"), `${flag}: ${sub}`);
+    }
+  }
+});
+
+test("<subcommand> --help prints that subcommand's flags and exits 0", () => {
+  const r = runSeal("pr", "--help");
+  assert.equal(r.status, 0, r.stderr);
+  for (
+    const f of ["--base", "--branch", "--title", "--body-file", "--checks-cmd"]
+  ) {
+    assert.ok(r.stdout.includes(f), f);
+  }
+  assert.ok(!r.stdout.includes("format-patch"), "only pr's line");
+  const bad = runSeal("nope", "--help");
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /unknown subcommand: nope/);
+});
+
+test("no subcommand still prints the usage to stderr and exits 2", () => {
+  const r = runSeal();
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /^ {2}pivots /m);
+});
+
+test("--help names every flag the CLI reads", () => {
+  const src = readFileSync(sealScript, "utf8");
+  const body = src.slice(src.indexOf("function resolveBody("));
+  const read = new Set(
+    [...body.matchAll(/\bf(?:\.([a-z]+)|\["([a-z-]+)"\])/g)].map((m) =>
+      m[1] ?? m[2]
+    ),
+  );
+  for (const m of body.matchAll(/\bmulti\.([a-z]+)/g)) read.add(m[1]);
+  const help = runSeal("--help").stdout;
+  assert.ok(read.size > 10, `found ${read.size} flags`);
+  for (const flag of read) assert.ok(help.includes(`--${flag} `), `--${flag}`);
+});
