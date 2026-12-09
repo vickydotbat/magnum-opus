@@ -491,3 +491,19 @@ test("seal pr names a failing Gitea check once checks finish", () => {
     rmSync(base, { recursive: true, force: true });
   }
 });
+
+test("seal pr on Gitea ends the wait when two check reads in a row fail", () => {
+  const base = mkdtempSync(join(tmpdir(), "seal-ctr-"));
+  const f = forgeRepo(`${GITEA}/o/r.git`, {
+    tea: teaSeq(["error", "error", [pass(1)]], join(base, "n")),
+  });
+  try {
+    const r = runPr(f, 60_000, 10);
+    assert.notEqual(r.status, 0, r.stdout);
+    assert.match(r.stderr, /tea api failed reading checks: 502 Bad Gateway/);
+    assert.equal(statusCalls(f), 2);
+  } finally {
+    f.cleanup();
+    rmSync(base, { recursive: true, force: true });
+  }
+});

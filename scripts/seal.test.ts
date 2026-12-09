@@ -1901,6 +1901,7 @@ test("Slice 2: seal.ts pr on Gitea repo verifies #1 is open and creates PR via t
     writeFileSync(
       join(binDir, "tea"),
       `#!/bin/sh
+if [ "$1" = "api" ]; then echo '[]'; exit 0; fi
 if [ -t 0 ]; then
   echo 'tea received TTY stdin instead of /dev/null' >&2
   exit 98
@@ -1934,6 +1935,8 @@ exit 1
       [
         sealScript,
         "pr",
+        "--wait-cap-ms",
+        "0",
         "--repo",
         dir,
         "--base",
@@ -2042,6 +2045,7 @@ test("Slice 2: multi-forge templates (.gitlab, .gitea), glab PR, and Gitea+Plane
     writeFileSync(
       join(binDir, "tea"),
       `#!/bin/sh
+if [ "$1" = "api" ]; then echo '[]'; exit 0; fi
 echo "TEA $*" >> '${teaLog}'
 if [ "$1" = "pulls" ] && [ "$2" = "create" ]; then
   echo 'https://gitea.example.invalid/acme/app/pulls/2'
@@ -2057,6 +2061,8 @@ exit 97
       [
         sealScript,
         "pr",
+        "--wait-cap-ms",
+        "0",
         "--repo",
         dir,
         "--base",
@@ -2126,6 +2132,7 @@ test("Fix: glab PR verifies open tickets and comments on MR creation, and squash
     writeFileSync(
       join(binDir, "glab"),
       `#!/bin/sh
+if [ "$1" = "api" ]; then echo '[]'; exit 0; fi
 echo "GLAB $*" >> '${glabLog}'
 if [ "$1" = "issue" ] && [ "$2" = "view" ]; then
   echo '{"state":"opened"}'
@@ -2147,6 +2154,8 @@ exit 0
       [
         sealScript,
         "pr",
+        "--wait-cap-ms",
+        "0",
         "--repo",
         dir,
         "--base",
