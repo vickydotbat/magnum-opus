@@ -303,6 +303,80 @@ esac`,
 
 // A fake tea whose statuses answer the nth call with seq[n] (the last one
 // repeats); "error" makes that call fail. pulls create prints a URL.
+test("a GitHub remote behind an SSH host alias is read through gh", () => {
+  const f = forgeRepo("work-alias:o/r.git", {
+    ssh: `case "$*" in
+  "-G work-alias") printf 'user git\\nhostname github.com\\nport 22\\n' ;;
+  *) exit 255 ;;
+esac`,
+    gh: `case "$1 $2" in
+  "pr view") echo '{"headRefOid":"@SHA@"}' ;;
+  "pr checks") case " $* " in
+    *" --json "*) echo '[{"name":"test","state":"FAILURE","bucket":"fail","link":"https://github.com/o/r/actions/runs/9/job/1","workflow":"CI"}]' ;;
+    *) echo "test fail" >&2; exit 1 ;;
+  esac ;;
+  "run view") echo "FAIL" ;;
+  *) exit 1 ;;
+esac`,
+  });
+  try {
+    const r = runChecks(f);
+    assert.equal(
+      f.calls("tea"),
+      "",
+      "an aliased GitHub remote must not call tea",
+    );
+    assert.ok(r.parsed, `no JSON: ${r.stdout}${r.stderr}`);
+    const c = (r.parsed.failing as Array<Record<string, string>>)[0]!;
+    assert.equal(c.runId, "9");
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("seal pr prints the new PR's URL even when commenting on a closed ticket fails", () => {
+  const f = forgeRepo("https://github.com/o/r.git", {
+    gh: `case "$1 $2" in
+  "issue view") echo '{"state":"OPEN"}' ;;
+  "pr create") echo https://github.com/o/r/pull/9 ;;
+  "issue comment") echo boom >&2; exit 1 ;;
+  *) exit 0 ;;
+esac`,
+  });
+  try {
+    git(f.dir, "update-ref", "refs/remotes/origin/feat", "HEAD");
+    const r = spawnSync(
+      runTs,
+      [
+        sealScript,
+        "pr",
+        "--repo",
+        f.dir,
+        "--base",
+        "main",
+        "--branch",
+        "feat",
+        "--title",
+        "Add a",
+        "--body",
+        "Adds a.",
+        "--closes",
+        "#5",
+        "--wait-cap-ms",
+        "0",
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${f.bin}:${process.env.PATH ?? ""}` },
+        timeout: 60_000,
+      },
+    );
+    assert.match(r.stdout, /pull\/9/, `URL lost: ${r.stdout}${r.stderr}`);
+  } finally {
+    f.cleanup();
+  }
+});
+
 function teaSeq(seq: Array<Status[] | "error">, counter: string): string {
   const arms = seq.map((s, i) => {
     const out = s === "error"

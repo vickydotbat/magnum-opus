@@ -971,8 +971,8 @@ export function openPrAndWait(opts: {
       );
     }
     url = create.stdout.trim();
-    commentClosedTickets(repo, verified, title);
     opts.onCreated?.(url);
+    commentClosedTickets(repo, verified, title);
   }
 
   if (opts.checksCmd) {

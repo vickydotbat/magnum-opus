@@ -236,16 +236,18 @@ export function detectPrForge(
     return { kind: "none", reason: "local or non-network origin remote" };
   }
 
-  const hostname = host.split(":")[0] ?? host;
+  const named = host.split(":")[0] ?? host;
+  const resolvedUrl = named.includes(".")
+    ? remoteUrl
+    : resolveSshAlias(repo, remoteUrl, named);
+  const resolvedHost = parseRemoteHost(resolvedUrl) ?? host;
+  const hostname = resolvedHost.split(":")[0] ?? resolvedHost;
   if (hostname === "github.com" || hostname.endsWith(".github.com")) {
     return { kind: "gh", reason: `GitHub remote (${hostname})` };
   }
   if (hostname === "gitlab.com" || hostname.startsWith("gitlab.")) {
     return { kind: "glab", reason: `GitLab remote (${hostname})` };
   }
-  const resolvedUrl = hostname.includes(".")
-    ? remoteUrl
-    : resolveSshAlias(repo, remoteUrl, hostname);
   const teaLogin = findMatchingTeaLogin(repo, resolvedUrl);
   if (teaLogin) {
     return {
