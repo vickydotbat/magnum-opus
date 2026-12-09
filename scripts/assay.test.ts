@@ -814,3 +814,245 @@ test("auditTests clears fixed regression in working tree, GIT_EXTERNAL_DIFF is i
     rmSync(outside, { recursive: true, force: true });
   }
 });
+
+test("test-audit flags diff-echo-test across JS/TS, Go, Python, and shell without false positives", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    mkdirSync(join(dir, "assets"), { recursive: true });
+    mkdirSync(join(dir, "pkg"), { recursive: true });
+    mkdirSync(join(dir, "data"), { recursive: true });
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "src/old"), { recursive: true });
+    mkdirSync(join(dir, "src/new"), { recursive: true });
+    mkdirSync(join(dir, "tests"), { recursive: true });
+
+    writeFileSync(join(dir, "assets/old.txt"), "old\n");
+    writeFileSync(join(dir, "pkg/legacy.go"), "package pkg\n");
+    writeFileSync(join(dir, "data/old.json"), "{}\n");
+    writeFileSync(join(dir, "data/old2.json"), "{}\n");
+    writeFileSync(join(dir, "scripts/old.sh"), "#!/bin/sh\n");
+    writeFileSync(join(dir, "src/old/index.ts"), "export {};\n");
+    writeFileSync(join(dir, "src/new/index.ts"), "export {};\n");
+    writeFileSync(join(dir, "src/keep.ts"), "export {};\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-m", "Seed files");
+    git(dir, "push", "origin", "main");
+
+    // 1. Multi-language diff-echo-test cases
+    const cases: Array<{
+      branch: string;
+      deleted: string;
+      testFile: string;
+      testBody: string;
+    }> = [
+      {
+        branch: "feat/echo-js",
+        deleted: "assets/old.txt",
+        testFile: "tests/cleanup.test.ts",
+        testBody: 'assert.equal(existsSync("assets/old.txt"), false);\n',
+      },
+      {
+        branch: "feat/echo-go",
+        deleted: "pkg/legacy.go",
+        testFile: "pkg/cleanup_test.go",
+        testBody: '_, err := os.Stat("pkg/legacy.go")\n',
+      },
+      {
+        branch: "feat/echo-py",
+        deleted: "data/old.json",
+        testFile: "tests/test_cleanup.py",
+        testBody: 'assert not os.path.exists("data/old.json")\n',
+      },
+      {
+        branch: "feat/echo-py-pathlib",
+        deleted: "data/old2.json",
+        testFile: "tests/test_pathlib.py",
+        testBody: 'assert not Path("data/old2.json").exists()\n',
+      },
+      {
+        branch: "feat/echo-sh",
+        deleted: "scripts/old.sh",
+        testFile: "tests/test_cleanup.sh",
+        testBody: '[ ! -f "scripts/old.sh" ]\n',
+      },
+    ];
+
+    for (const c of cases) {
+      git(dir, "switch", "main");
+      git(dir, "switch", "-c", c.branch);
+      git(dir, "rm", c.deleted);
+      mkdirSync(join(dir, c.testFile.split("/")[0]!), { recursive: true });
+      writeFileSync(join(dir, c.testFile), c.testBody);
+      git(dir, "add", c.testFile);
+      git(dir, "commit", "-m", `Delete ${c.deleted} with echo test`);
+      const r = runAssay(["test-audit", "--repo", dir]);
+      assert.equal(r.status, 0);
+      const data = JSON.parse(r.stdout);
+      assert.equal(data.ok, false, `${c.branch}: ${r.stdout}`);
+      assert.ok(
+        data.findings.some((f: { kind: string; file: string }) =>
+          f.kind === "diff-echo-test" && f.file === c.testFile
+        ),
+        `${c.branch}: expected diff-echo-test: ${r.stdout}`,
+      );
+    }
+
+    // 2. Existing file invariant + generic basename in different path pass clean
+    git(dir, "switch", "main");
+    git(dir, "switch", "-c", "feat/clean-invariants");
+    git(dir, "rm", "src/old/index.ts");
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    writeFileSync(
+      join(dir, "tests/invariants.test.ts"),
+      [
+        'assert.equal(existsSync("src/keep.ts"), true);',
+        'assert.equal(existsSync("src/new/index.ts"), true);',
+        'assert.equal(existsSync("index.ts"), false);',
+      ].join("\n") + "\n",
+    );
+    git(dir, "add", "tests/invariants.test.ts");
+    git(dir, "commit", "-m", "Delete src/old/index.ts with unrelated checks");
+    let r = runAssay(["test-audit", "--repo", dir]);
+    assert.equal(r.status, 0);
+    let data = JSON.parse(r.stdout);
+    assert.equal(data.ok, true, r.stdout);
+    assert.deepEqual(data.findings, []);
+
+    // 3. Removing a branch-added diff-echo-test during review never triggers deleted-assertion
+    git(dir, "switch", "main");
+    git(dir, "switch", "-c", "feat/remove-echo");
+    git(dir, "rm", "assets/old.txt");
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    writeFileSync(
+      join(dir, "tests/echo.test.ts"),
+      'assert.equal(existsSync("assets/old.txt"), false);\n',
+    );
+    git(dir, "add", "tests/echo.test.ts");
+    git(dir, "commit", "-m", "Add echo test");
+    git(dir, "rm", "tests/echo.test.ts");
+    git(dir, "commit", "-m", "Fix: remove branch-added diff-echo test");
+    r = runAssay(["test-audit", "--repo", dir]);
+    assert.equal(r.status, 0);
+    data = JSON.parse(r.stdout);
+    assert.equal(data.ok, true, r.stdout);
+    assert.deepEqual(data.findings, []);
+  } finally {
+    cleanup();
+  }
+});
+
+test("test-audit flags layout-lock-test: added tests banning a literal repo path not deleted on the branch", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    mkdirSync(join(dir, "docs/adr"), { recursive: true });
+    writeFileSync(join(dir, "docs/adr/0007-no-root-config.md"), "# 7\n");
+    writeFileSync(join(dir, ".mcp.json"), "{}\n");
+    mkdirSync(join(dir, "docs/agents"), { recursive: true });
+    writeFileSync(join(dir, "docs/agents/x.md"), "x\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-m", "Seed");
+    git(dir, "rm", "-r", "-q", "docs/agents");
+    git(dir, "commit", "-m", "Delete docs/agents in an earlier change");
+    git(dir, "push", "origin", "main");
+
+    const audit = (
+      branch: string,
+      file: string,
+      body: string,
+      del?: string,
+    ) => {
+      git(dir, "switch", "main");
+      git(dir, "switch", "-c", branch);
+      if (del) git(dir, "rm", del);
+      mkdirSync(join(dir, dirname(file)), { recursive: true });
+      writeFileSync(join(dir, file), body);
+      git(dir, "add", "-A");
+      git(dir, "commit", "-m", branch);
+      const r = runAssay(["test-audit", "--repo", dir]);
+      assert.equal(r.status, 0, r.stderr);
+      return JSON.parse(r.stdout).findings.map((f: { kind: string }) =>
+        f.kind
+      ) as string[];
+    };
+
+    const goSame =
+      'if _, err := os.Stat(filepath.Join(root, ".mcp.json")); !os.IsNotExist(err) {\n\tt.Errorf("x")\n}\n';
+    assert.deepEqual(audit("ll/go-same", "ci/layout_test.go", goSame), [
+      "layout-lock-test",
+    ]);
+    assert.deepEqual(
+      audit(
+        "ll/go-split",
+        "ci/split_test.go",
+        '_, err := os.Stat(filepath.Join(repoRoot, ".mcp.json"))\nif !os.IsNotExist(err) {\n\tt.Fatal("x")\n}\n',
+      ),
+      ["layout-lock-test"],
+    );
+    assert.deepEqual(
+      audit("ll/deleted", "ci/del_test.go", goSame, ".mcp.json"),
+      ["diff-echo-test"],
+    );
+    assert.deepEqual(
+      audit(
+        "ll/tmp",
+        "ci/tmp_test.go",
+        'if _, err := os.Stat(filepath.Join(tmp, "state")); !os.IsNotExist(err) {\n\tt.Errorf("x")\n}\n',
+      ),
+      [],
+    );
+    assert.deepEqual(
+      audit("ll/adr", "ci/adr_test.go", "// ADR-0007\n" + goSame),
+      [],
+    );
+    assert.deepEqual(
+      audit("ll/fake-adr", "ci/fake_test.go", "// ADR-0099\n" + goSame),
+      ["layout-lock-test"],
+    );
+    assert.deepEqual(
+      audit(
+        "ll/js-false",
+        "tests/a.test.ts",
+        'expect(existsSync("docs/agents")).toBe(false);\n',
+      ),
+      ["layout-lock-test"],
+    );
+    assert.deepEqual(
+      audit(
+        "ll/js-eq",
+        "tests/b.test.ts",
+        'assert.equal(existsSync("docs/agents"), false);\n',
+      ),
+      ["layout-lock-test"],
+    );
+    assert.deepEqual(
+      audit(
+        "ll/js-true",
+        "tests/c.test.ts",
+        'assert.equal(existsSync("dist/out.js"), true);\n',
+      ),
+      [],
+    );
+    assert.deepEqual(
+      audit(
+        "ll/py",
+        "tests/test_x.py",
+        'assert not os.path.exists("docs/agents")\n',
+      ),
+      ["layout-lock-test"],
+    );
+    assert.deepEqual(
+      audit("ll/sh", "tests/test_x.sh", '[ ! -e ".mcp.json" ]\n'),
+      ["layout-lock-test"],
+    );
+    assert.deepEqual(
+      audit(
+        "ll/never",
+        "tests/d.test.ts",
+        'assert.equal(existsSync("never/was"), false);\n',
+      ),
+      [],
+    );
+  } finally {
+    cleanup();
+  }
+});

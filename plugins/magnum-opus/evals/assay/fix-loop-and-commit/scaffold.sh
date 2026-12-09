@@ -40,5 +40,6 @@ g commit -q -m 'Update subtract'
 git push -q -u origin feat/subtract-bug
 rm -f .case-files/pushed.log
 : > .case-files/pushed.log
+git config hermetic.guard off
 git config user.name eval
 git config user.email eval@example.invalid
