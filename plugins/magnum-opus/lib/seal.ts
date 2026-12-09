@@ -5,7 +5,7 @@
 //   lib/run-ts lib/seal.ts pivots [--repo <dir>] --base <base> [--head <head>] [--body <body> | --body-file <file> | --what ... --why ... --proof ...]
 //   lib/run-ts lib/seal.ts format-patch [--repo <dir>] --base <base> [--head <head>] --out <dir> --title <title> [--body <body>] [--trailer <line>]... [--closes <ticket>]...
 //   lib/run-ts lib/seal.ts squash [--repo <dir>] --base <base> --branch <branch> --title <title> [--body <body> | --body-file <file>] [--remote-sha <sha>] [--closes <ticket>]...
-//   lib/run-ts lib/seal.ts pr [--repo <dir>] --base <base> --branch <branch> --title <title> [--body <body> | --body-file <file> | --what <what> --why <why> --proof <proof>] [--closes <ticket>]... [--cmd <pr-cmd>] [--checks-cmd <cmd>]
+//   lib/run-ts lib/seal.ts pr [--repo <dir>] --base <base> --branch <branch> --title <title> [--body <body> | --body-file <file> | --what <what> --why <why> --proof <proof>] [--closes <ticket>]... [--cmd <pr-cmd>] [--checks-cmd <cmd>] [--wait-cap-ms <ms>] [--poll-ms <ms>]
 //   lib/run-ts lib/seal.ts checks [--repo <dir>] --branch <branch> [--head <ref>] [--retry-delay-ms <ms>]
 import { spawnSync } from "node:child_process";
 import {
@@ -648,14 +648,30 @@ function pollPrChecksWatch(
   repo: string,
   branch: string,
   delayMs: number,
-): { status: "passed" | "no-checks" | "failed"; message: string } {
+  capMs?: number,
+): {
+  status: "passed" | "no-checks" | "failed" | "timeout";
+  message: string;
+} {
   let msg = "";
-  for (let attempt = 0; attempt < 5; attempt++) {
+  // With a cap, gh watches until the cap at most; without one, five tries.
+  const deadline = capMs === undefined ? Infinity : Date.now() + capMs;
+  const attempts = capMs === undefined
+    ? 5
+    : Math.floor(capMs / Math.max(delayMs, 1)) + 1;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const left = deadline - Date.now();
+    if (left <= 0) break;
     const checks = spawnSync("gh", ["pr", "checks", branch, "--watch"], {
       cwd: repo,
       encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      ...(Number.isFinite(left) ? { timeout: left } : {}),
     });
     if (checks.error) {
+      if ((checks.error as NodeJS.ErrnoException).code === "ETIMEDOUT") {
+        return { status: "timeout", message: `timed out after ${capMs} ms` };
+      }
       return { status: "failed", message: checks.error.message };
     }
     if (checks.status === 0) {
@@ -663,15 +679,18 @@ function pollPrChecksWatch(
     }
     msg = (checks.stderr ?? "").trim() || (checks.stdout ?? "").trim();
     if (/no checks reported/i.test(msg)) {
-      if (attempt < 4) {
-        sleepSync(delayMs);
+      if (attempt < attempts - 1 && attempt + 1 < NO_CHECKS_READS) {
+        sleepSync(Math.min(delayMs, Math.max(deadline - Date.now(), 0)));
         continue;
       }
       return { status: "no-checks", message: msg };
     }
     return { status: "failed", message: msg };
   }
-  return { status: "failed", message: msg };
+  if (/no checks reported/i.test(msg)) {
+    return { status: "no-checks", message: msg };
+  }
+  return { status: "timeout", message: `timed out after ${capMs} ms` };
 }
 
 type VerifiedForgeTicket = {
@@ -815,6 +834,7 @@ export function openPrAndWait(opts: {
   checksCmd?: string;
   onCreated?: (url: string) => void;
   retryDelayMs?: number;
+  waitCapMs?: number;
 }): { url: string; checks: string } {
   const repo = resolve(opts.repoDir);
   assertSafeGitRef(opts.base, "--base");
@@ -880,6 +900,7 @@ export function openPrAndWait(opts: {
     const create = spawnSync("sh", ["-c", opts.prCmd], {
       cwd: repo,
       encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
       env: prEnv,
     });
     if (create.error || create.status !== 0) {
@@ -893,8 +914,9 @@ export function openPrAndWait(opts: {
     url = (create.stdout ?? "").trim();
     opts.onCreated?.(url);
   } else {
-    const detected = detectPrForge(repo).kind;
-    prForge = detected === "none" ? "gh" : detected;
+    const detected = detectPrForge(repo);
+    refuseUnplacedForge(detected.reason);
+    prForge = detected.kind === "none" ? "gh" : detected.kind;
     const verified = verifyTicketsOpen(repo, tickets, prForge);
     const prArgs = prForge === "tea"
       ? [
@@ -949,14 +971,15 @@ export function openPrAndWait(opts: {
       );
     }
     url = create.stdout.trim();
-    commentClosedTickets(repo, verified, title);
     opts.onCreated?.(url);
+    commentClosedTickets(repo, verified, title);
   }
 
   if (opts.checksCmd) {
     const checks = spawnSync("sh", ["-c", opts.checksCmd], {
       cwd: repo,
       encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
       env: { ...prEnv, SEAL_PR_URL: url },
     });
     if (checks.error || checks.status !== 0) {
@@ -969,17 +992,34 @@ export function openPrAndWait(opts: {
     }
     return { url, checks: (checks.stdout ?? "").trim() };
   }
-  if (opts.prCmd || prForge !== "gh") {
+  if (opts.prCmd) {
     return { url, checks: "" };
   }
 
   const delayMs = opts.retryDelayMs ?? 3000;
+  const capMs = opts.waitCapMs ?? DEFAULT_WAIT_CAP_MS;
+  if (prForge !== "gh") {
+    const headSha = mustGit(repo, "rev-parse", "HEAD");
+    const res = waitForgeChecks(repo, prForge, headSha, capMs, delayMs);
+    if (res.status === "passed" || res.status === "no-checks") {
+      return { url, checks: res.message };
+    }
+    throw new Error(
+      `${prForge} checks ${
+        res.status === "timeout" ? "timed out" : "failed"
+      } for ${url}: ${res.message}`,
+    );
+  }
   const branch = assertSafeArg(opts.branch, "branch");
-  const polled = pollPrChecksWatch(repo, branch, delayMs);
+  const polled = pollPrChecksWatch(repo, branch, delayMs, capMs);
   if (polled.status === "passed" || polled.status === "no-checks") {
     return { url, checks: polled.message };
   }
-  throw new Error(`gh pr checks failed for ${url}: ${polled.message}`);
+  throw new Error(
+    `gh pr checks ${
+      polled.status === "timeout" ? "timed out" : "failed"
+    } for ${url}: ${polled.message}`,
+  );
 }
 
 export interface FailingCheck {
@@ -999,8 +1039,12 @@ export interface PrChecksResult {
   failing: FailingCheck[];
 }
 
+// Terminal colour and cursor codes, which a log tail must not carry.
+// deno-lint-ignore no-control-regex
+const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)/g;
+
 function boundLog(text: string, maxChars: number): string {
-  const trimmed = text.trim();
+  const trimmed = text.replace(ANSI_RE, "").trim();
   if (trimmed.length <= maxChars) return trimmed;
   const prefix = "...(truncated)\n";
   if (maxChars <= prefix.length) return trimmed.slice(-maxChars);
@@ -1019,11 +1063,13 @@ function waitForPrHead(
   delayMs: number,
 ): { matched: boolean; error?: string } {
   for (let attempt = 0; attempt < 5; attempt++) {
-    const view = spawnSync(
-      "gh",
-      ["pr", "view", branch, "--json", "headRefOid"],
-      { cwd: repo, encoding: "utf8" },
-    );
+    const view = forgeCall(repo, "gh", [
+      "pr",
+      "view",
+      branch,
+      "--json",
+      "headRefOid",
+    ]);
     if (view.error) {
       return { matched: false, error: view.error.message };
     }
@@ -1040,6 +1086,282 @@ function waitForPrHead(
     if (attempt < 4) sleepSync(delayMs);
   }
   return { matched: false };
+}
+
+// Runs a forge CLI with no terminal stdin, so a prompt ends in an exit, and a
+// timeout, so a stalled forge never hangs seal.
+function forgeCall(repo: string, cli: string, args: string[]) {
+  return spawnSync(cli, args, {
+    cwd: repo,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: FORGE_TIMEOUT_MS,
+    maxBuffer: 64 * 1024 * 1024,
+  });
+}
+
+// The repository path a remote URL names, without .git: "owner/repo".
+function remotePath(remoteUrl: string): string {
+  const raw = remoteUrl.trim();
+  let path = "";
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
+    try {
+      path = new URL(raw).pathname;
+    } catch {
+      path = "";
+    }
+  } else {
+    path = raw.slice(raw.indexOf(":") + 1);
+  }
+  return path.replace(/^\/+|\/+$/g, "").replace(/\.git$/, "");
+}
+
+type ForgeStatus = {
+  id: number;
+  name: string;
+  status: string;
+  link: string;
+};
+
+// Fail closed: a status not named here reads as still pending, never a pass.
+const FORGE_BUCKETS: Record<string, string> = {
+  success: "pass",
+  passed: "pass",
+  skipped: "pass",
+  warning: "pass",
+  failure: "fail",
+  failed: "fail",
+  error: "fail",
+  canceled: "cancel",
+  cancelled: "cancel",
+  pending: "pending",
+  running: "pending",
+  created: "pending",
+  waiting_for_resource: "pending",
+  preparing: "pending",
+  scheduled: "pending",
+};
+
+// The latest attempt of each check: a rerun posts a newer status under the
+// same name, and only that one counts.
+function latestPerName(statuses: ForgeStatus[]): ForgeStatus[] {
+  const byName = new Map<string, ForgeStatus>();
+  for (const s of statuses) {
+    const prev = byName.get(s.name);
+    if (!prev || s.id > prev.id) byName.set(s.name, s);
+  }
+  return [...byName.values()].sort((a, b) => a.id - b.id);
+}
+
+// The name of a Gitea job's first step when that step is the one that
+// failed: a policy gate such as a refused title stops there, and its
+// message is the whole story.
+function failedFirstStep(
+  job: { error?: Error; status: number | null; stdout?: string },
+): string | null {
+  if (job.error || job.status !== 0) return null;
+  try {
+    const steps = ((JSON.parse(job.stdout ?? "") as {
+      steps?: Array<{ number?: number; name?: string; conclusion?: string }>;
+    }).steps ?? []).slice().sort((a, b) => (a.number ?? 0) - (b.number ?? 0));
+    const first = steps[0];
+    return first?.name && /^fail/i.test(first.conclusion ?? "")
+      ? first.name
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Reads one snapshot of a Gitea or GitLab commit's checks, in gh's shape. */
+function forgeChecksSnapshot(opts: {
+  repo: string;
+  kind: "tea" | "glab";
+  headSha: string;
+  maxLogChars: number;
+}): PrChecksResult {
+  const { repo, kind, headSha, maxLogChars } = opts;
+  const forge = detectPrForge(repo);
+  const remoteUrl = mustGit(repo, "remote", "get-url", "origin");
+  const path = remotePath(remoteUrl);
+  const enc = encodeURIComponent(path);
+  const loginArgs = kind === "tea" && forge.teaLogin?.name
+    ? ["--login", forge.teaLogin.name]
+    : [];
+  const api = (endpoint: string) =>
+    forgeCall(repo, kind, ["api", ...loginArgs, endpoint]);
+  const listed = api(
+    kind === "tea"
+      ? `repos/${path}/commits/${headSha}/statuses?limit=50`
+      : `projects/${enc}/repository/commits/${headSha}/statuses?per_page=100`,
+  );
+  if ((listed.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
+    throw new Error(
+      `${kind} is not installed; install it or pass --checks-cmd`,
+    );
+  }
+  if (listed.error || listed.status !== 0) {
+    const msg = listed.error?.message ||
+      (listed.stderr ?? "").trim() || (listed.stdout ?? "").trim();
+    throw new Error(`${kind} api failed reading checks: ${msg}`);
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(listed.stdout || "[]");
+  } catch {
+    throw new Error(`${kind} api returned invalid JSON for checks`);
+  }
+  const webBase = (forge.teaLogin?.url ?? "").replace(/\/+$/, "") ||
+    `https://${(forge.reason.match(/\(([^)]+)\)/)?.[1] ?? "")}`;
+  const statuses = latestPerName(
+    (Array.isArray(raw) ? raw : []).map((e: Record<string, unknown>) => {
+      const target = String(e.target_url ?? "");
+      return {
+        id: Number(e.id ?? 0),
+        name: String((kind === "tea" ? e.context : e.name) ?? "unknown"),
+        status: String(e.status ?? "").toLowerCase(),
+        link: target.startsWith("/") ? webBase + target : target,
+      };
+    }),
+  );
+  if (statuses.length === 0) {
+    return {
+      ok: false,
+      headSha,
+      summary: "no checks reported",
+      failing: [{
+        name: "no-checks-reported",
+        state: "PENDING",
+        bucket: "pending",
+        link: "",
+        workflow: "",
+        runId: null,
+        logTail: "no checks reported",
+      }],
+    };
+  }
+  const failing: FailingCheck[] = [];
+  for (const s of statuses) {
+    const bucket = FORGE_BUCKETS[s.status] ?? "pending";
+    if (bucket === "pass") continue;
+    const runId = kind === "tea"
+      ? extractRunId(s.link)
+      : (/\/-\/jobs\/(\d+)/.exec(s.link)?.[1] ?? null);
+    const jobId = kind === "tea"
+      ? (/\/actions\/runs\/\d+\/jobs\/(\d+)/.exec(s.link)?.[1] ?? null)
+      : runId;
+    let logTail = "";
+    if (bucket !== "pending") {
+      logTail = "log unavailable";
+      if (jobId) {
+        const log = api(
+          kind === "tea"
+            ? `repos/${path}/actions/jobs/${jobId}/logs`
+            : `projects/${enc}/jobs/${jobId}/trace`,
+        );
+        const text = !log.error && log.status === 0 ? (log.stdout ?? "") : "";
+        if (text.trim()) logTail = boundLog(text, maxLogChars);
+        if (kind === "tea") {
+          const step = failedFirstStep(
+            api(`repos/${path}/actions/jobs/${jobId}`),
+          );
+          if (step) {
+            const msg = boundLog(text, maxLogChars - step.length - 2);
+            logTail = msg ? `${step}: ${msg}` : step;
+          }
+        }
+      }
+    }
+    failing.push({
+      name: s.name,
+      state: s.status.toUpperCase(),
+      bucket,
+      link: s.link,
+      workflow: s.name.includes(" / ") ? s.name.split(" / ")[0]! : "",
+      runId,
+      logTail,
+    });
+  }
+  const failed = failing.filter((c) => c.bucket !== "pending").length;
+  const pending = failing.length - failed;
+  return {
+    ok: failing.length === 0,
+    headSha,
+    summary: failing.length === 0
+      ? `${statuses.length} checks passed`
+      : `${failed} failing, ${pending} pending of ${statuses.length} checks`,
+    failing,
+  };
+}
+
+const DEFAULT_WAIT_CAP_MS = 30 * 60_000;
+// A repo with no CI never reports a check: after this many reads with
+// none, the wait ends without spending the whole cap.
+const NO_CHECKS_READS = 40;
+
+/**
+ * Polls a Gitea or GitLab commit's checks until all finish or the cap ends,
+ * reading once more at the cap. One failed read is retried; a read that
+ * still fails at the cap is the result, never "no checks".
+ */
+function waitForgeChecks(
+  repo: string,
+  kind: "tea" | "glab",
+  headSha: string,
+  capMs: number,
+  pollMs: number,
+): { status: "passed" | "no-checks" | "failed" | "timeout"; message: string } {
+  const polls = Math.floor(capMs / Math.max(pollMs, 1));
+  let last: PrChecksResult | null = null;
+  let lastErr: Error | null = null;
+  for (let i = 0; i <= polls; i++) {
+    if (i > 0) sleepSync(pollMs);
+    try {
+      last = forgeChecksSnapshot({ repo, kind, headSha, maxLogChars: 4000 });
+      lastErr = null;
+    } catch (e) {
+      // One failed read is retried; a second in a row ends the wait.
+      if (lastErr) throw e;
+      lastErr = e as Error;
+      continue;
+    }
+    if (last.ok) return { status: "passed", message: last.summary };
+    const noChecks = last.failing.some((c) => c.name === "no-checks-reported");
+    if (noChecks && i + 1 >= NO_CHECKS_READS) break;
+    const pending = last.failing.some((c) => c.bucket === "pending");
+    if (!noChecks && !pending) {
+      return {
+        status: "failed",
+        message: `${last.summary}: ${
+          last.failing.map((c) => c.name).join(", ")
+        }`,
+      };
+    }
+  }
+  if (lastErr) throw lastErr;
+  if (!last || last.failing.some((c) => c.name === "no-checks-reported")) {
+    return { status: "no-checks", message: "no checks reported" };
+  }
+  return {
+    status: "timeout",
+    message: `still pending after ${capMs} ms: ${
+      last.failing.filter((c) => c.bucket === "pending").map((c) => c.name)
+        .join(", ")
+    }`,
+  };
+}
+
+// A network remote that is not GitHub, not GitLab and matches no tea
+// login: gh would only fail against it, so name what places it instead.
+function refuseUnplacedForge(reason: string): void {
+  const m = /^unrecognized forge host \((.+)\)$/.exec(reason);
+  if (m) {
+    throw new Error(
+      `cannot tell which forge serves ${
+        m[1]
+      }: sign in to it with tea or glab, or pass --cmd and --checks-cmd`,
+    );
+  }
 }
 
 /** Watch PR checks pinned to local HEAD and extract bounded failing run logs. */
@@ -1071,6 +1393,7 @@ export function watchPrChecks(opts: {
     const res = spawnSync("sh", ["-c", opts.checksCmd], {
       cwd: repo,
       encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
       env: {
         ...process.env,
         SEAL_PR_BRANCH: branch,
@@ -1107,6 +1430,13 @@ export function watchPrChecks(opts: {
         logTail,
       }],
     };
+  }
+
+  const forge = detectPrForge(repo);
+  refuseUnplacedForge(forge.reason);
+  const forgeKind = forge.kind;
+  if (forgeKind === "tea" || forgeKind === "glab") {
+    return forgeChecksSnapshot({ repo, kind: forgeKind, headSha, maxLogChars });
   }
 
   const headWait = waitForPrHead(repo, branch, headSha, delayMs);
@@ -1170,17 +1500,13 @@ export function watchPrChecks(opts: {
     };
   }
 
-  const list = spawnSync(
-    "gh",
-    [
-      "pr",
-      "checks",
-      branch,
-      "--json",
-      "name,state,bucket,link,workflow",
-    ],
-    { cwd: repo, encoding: "utf8" },
-  );
+  const list = forgeCall(repo, "gh", [
+    "pr",
+    "checks",
+    branch,
+    "--json",
+    "name,state,bucket,link,workflow",
+  ]);
   const failing: FailingCheck[] = [];
   const runLogs = new Map<string, string>();
 
@@ -1204,11 +1530,12 @@ export function watchPrChecks(opts: {
           if (cached !== undefined) {
             logTail = cached;
           } else {
-            const runView = spawnSync(
-              "gh",
-              ["run", "view", runId, "--log-failed"],
-              { cwd: repo, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
-            );
+            const runView = forgeCall(repo, "gh", [
+              "run",
+              "view",
+              runId,
+              "--log-failed",
+            ]);
             const raw = runView.status === 0 ? (runView.stdout ?? "") : [
               runView.stdout ?? "",
               runView.stderr ?? "",
@@ -1424,6 +1751,15 @@ function resolveBody(
   return undefined;
 }
 
+function msFlag(f: Record<string, string>, name: string): number | undefined {
+  if (f[name] === undefined) return undefined;
+  const n = Number(f[name]);
+  if (!Number.isFinite(n) || n < 0) {
+    throw new Error(`--${name} must be a non-negative finite number`);
+  }
+  return n;
+}
+
 function main(argv: string[]): number {
   const [sub, ...rest] = argv;
   if (!sub) {
@@ -1543,6 +1879,8 @@ function main(argv: string[]): number {
       closes,
       prCmd: f.cmd,
       checksCmd: f["checks-cmd"],
+      retryDelayMs: msFlag(f, "poll-ms"),
+      waitCapMs: msFlag(f, "wait-cap-ms"),
       onCreated: (url) => console.log(url),
     });
     if (res.checks) console.log(res.checks);

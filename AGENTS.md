@@ -92,7 +92,7 @@ Run `scripts/check` before every push. `scripts/check` formats, lints and type-c
 
 Run eval cases only through `scripts/eval`, a portable TypeScript runner targeting schema v2 cases with isolated temp repos and writable workspaces. `scripts/eval.test.ts` proves it.
 
-Every pull request requires `scripts/eval --front-to-back` to pass on its `HEAD` commit, and any new feature or skill change includes a `front-to-back` eval case. That run loads every plugin from the commit itself and runs the cases tagged `front-to-back`. `scripts/check` installs the pre-push hook that waits on every push, and `scripts/front-to-back.test.ts` proves it.
+Every pull request requires `scripts/eval --front-to-back` to pass on its `HEAD` commit, and any new feature or skill change includes a `front-to-back` eval case. That run loads every plugin from the commit itself and runs the cases tagged `front-to-back` on every harness. A harness that cannot start, or whose judge cannot answer, is skipped with its reason; every harness that runs must pass, and at least one must run. A case that fails its first run is rerun twice and passes only if both reruns pass; the run names it as flaky. `scripts/check` installs the pre-push hook that waits on every push, and `scripts/front-to-back.test.ts` proves it.
 
 ## Scripts and hooks
 

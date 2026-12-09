@@ -716,6 +716,18 @@ function makeTimestampDir(baseDir: string, timestamp: string): string {
 // HEAD's own plugins, exported from the commit and loaded together, after each
 // hook they declare has run once. A pass is recorded for HEAD's plugins tree,
 // which lets a push of that tree through the push check.
+// Why the last runCli could not run a case at all: its harness failed to
+// start, or its judge could not answer. Empty when it ran.
+let unavailable = "";
+// The cases the last runCli saw fail outright: a failed run, with no run that
+// could not finish. The front-to-back run reruns only these.
+let failedCases: string[] = [];
+// A case that failed its first run passes front-to-back only when both
+// reruns pass, so a real regression, which fails every time, still blocks.
+const RERUNS = 2;
+
+const HARNESSES = ["agy", "claude"];
+
 async function runFrontToBack(argv: string[]): Promise<number> {
   if (argv.some((a) => /^--(plugin|case|tag|ablation)(=|$)/.test(a))) {
     console.error(
@@ -741,37 +753,97 @@ async function runFrontToBack(argv: string[]): Promise<number> {
       return 1;
     }
     const pluginDirs = names.map((p) => join(exported.dir, p));
+    const rest = argv.filter((a) => a !== "--front-to-back");
+    const named = rest.some((a) => /^--harness(=|$)/.test(a));
+    // With no --harness, every harness runs the cases. One that cannot run
+    // is skipped with its reason; every one that runs must pass.
+    const harnesses = named ? [parseCliArgs(rest).harness] : HARNESSES;
     let ran = 0;
+    let anyCase = false;
+    const flaky: string[] = [];
     let code = 0;
-    for (const plugin of names) {
-      const dir = join(exported.dir, plugin);
-      if (!existsSync(join(dir, "evals"))) continue;
-      const tagged = discoverCases(dir).map((d) =>
-        loadCase(d, join(dir, "evals"))
-      ).filter((c) => c.tags.includes("front-to-back"));
-      if (tagged.length === 0) continue;
+    for (const harness of harnesses) {
+      let skipped = "";
+      for (const plugin of names) {
+        const dir = join(exported.dir, plugin);
+        if (!existsSync(join(dir, "evals"))) continue;
+        const tagged = discoverCases(dir).map((d) =>
+          loadCase(d, join(dir, "evals"))
+        ).filter((c) => c.tags.includes("front-to-back"));
+        if (tagged.length === 0) continue;
+        anyCase = true;
+        const own = parseCliArgs(rest);
+        unavailable = "";
+        const c = await runCli([], {
+          ...own,
+          harness,
+          plugin,
+          tags: ["front-to-back"],
+          pluginDirs,
+          pluginsBase: exported.dir,
+          resultsDir: own.resultsDir ??
+            join(root, "plugins", plugin, "evals", "results"),
+        });
+        if (unavailable) {
+          skipped = unavailable || "it could not run";
+          break;
+        }
+        if (c === 0) continue;
+        const failed = failedCases;
+        if (failed.length === 0) {
+          code = c;
+          continue;
+        }
+        console.log(
+          `front-to-back: rerunning ${
+            failed.join(", ")
+          } ${RERUNS} times on ${harness}; each must pass both`,
+        );
+        unavailable = "";
+        const again = await runCli([], {
+          ...own,
+          harness,
+          plugin,
+          cases: failed,
+          tags: ["front-to-back"],
+          runs: RERUNS,
+          pluginDirs,
+          pluginsBase: exported.dir,
+          resultsDir: own.resultsDir ??
+            join(root, "plugins", plugin, "evals", "results"),
+        });
+        if (again !== 0 || unavailable) {
+          code = again || 1;
+          continue;
+        }
+        for (const name of failed) {
+          flaky.push(`${name} failed 1 of ${RERUNS + 1} runs on ${harness}`);
+        }
+      }
+      if (!anyCase) break;
+      if (skipped) {
+        console.log(`front-to-back: skipped ${harness}: ${skipped}`);
+        continue;
+      }
       ran++;
-      const rest = argv.filter((a) => a !== "--front-to-back");
-      const own = parseCliArgs(rest);
-      const c = await runCli([], {
-        ...own,
-        plugin,
-        tags: ["front-to-back"],
-        pluginDirs,
-        pluginsBase: exported.dir,
-        resultsDir: own.resultsDir ??
-          join(root, "plugins", plugin, "evals", "results"),
-      });
-      if (c !== 0) code = c;
+    }
+    if (!anyCase) {
+      console.log("front-to-back: no case is tagged front-to-back.");
+      return 1;
     }
     if (ran === 0) {
-      console.log("front-to-back: no case is tagged front-to-back.");
+      console.log(
+        `front-to-back: failed on ${
+          exported.commit.slice(0, 12)
+        }: no harness could run (${harnesses.join(", ")}).`,
+      );
       return 1;
     }
     if (code !== 0) {
       console.log(`front-to-back: failed on ${exported.commit.slice(0, 12)}.`);
       return code;
     }
+    for (const f of flaky) console.log(`front-to-back: flaky: ${f}`);
     writeRecord(root, exported.tree, exported.commit);
     console.log(
       `front-to-back: passed on ${
@@ -788,6 +860,7 @@ export async function runCli(
   argv: string[],
   given?: CliOptions,
 ): Promise<number> {
+  failedCases = [];
   let options: CliOptions;
   try {
     options = given ?? parseCliArgs(argv);
@@ -895,6 +968,7 @@ export async function runCli(
       console.error(
         `scripts/eval: judge preflight failed: ${preflight.reason}`,
       );
+      unavailable = `its judge failed: ${preflight.reason}`;
       return 1;
     }
   }
@@ -1129,6 +1203,10 @@ export async function runCli(
       );
       const arm = summarizeArm(reports);
       if (!arm.passed) allPassed = false;
+      if (
+        !arm.passed && arm.outcomes.failed > 0 &&
+        arm.outcomes.inconclusive === 0
+      ) failedCases.push(evalCase.name);
       caseSummaries.push({
         name: evalCase.name,
         group: evalCase.group,
@@ -1257,5 +1335,9 @@ export async function runCli(
   writeFileSync(outFile, JSON.stringify(aggregate, null, 2) + "\n");
   console.log(`Results: ${outFile}`);
 
+  if (aborted) {
+    unavailable = `it failed to start: ${aborted.reason}`;
+    return 1;
+  }
   return allPassed ? 0 : 1;
 }
