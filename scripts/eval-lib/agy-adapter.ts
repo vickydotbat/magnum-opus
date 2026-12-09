@@ -155,6 +155,7 @@ export function parseAgyStream(stdout: string): StreamState {
       state: string;
       toolError?: string;
       subagentIds: string[];
+      path?: string;
     }
   >();
 
@@ -240,8 +241,14 @@ export function parseAgyStream(stdout: string): StreamState {
           : typeof toolInfo?.name === "string"
           ? toolInfo.name
           : undefined;
+        const params = typeof toolInfo?.parameters === "object" &&
+            toolInfo.parameters !== null
+          ? (toolInfo.parameters as Record<string, unknown>)
+          : {};
+        const rawPath = params.Path ?? params.AbsolutePath ?? params.file_path;
         const prev = steps.get(idx);
         steps.set(idx, {
+          path: typeof rawPath === "string" ? rawPath : prev?.path,
           stepType: stepType || prev?.stepType || "",
           toolName: toolName ?? prev?.toolName,
           state: state || prev?.state || "",
@@ -268,6 +275,21 @@ export function parseAgyStream(stdout: string): StreamState {
 
   const executedTools: ExecutedTool[] = [];
   for (const [, step] of [...steps.entries()].sort((a, b) => a[0] - b[0])) {
+    // agy starts a skill the model picks by reading its SKILL.md, with no
+    // skill tool, so a read of one that succeeds counts as the skill started.
+    const skillRead = step.path?.match(
+      /(?:^|\/)(?:plugins\/([^/]+)\/)?skills\/([^/]+)\/SKILL\.md$/,
+    );
+    if (
+      skillRead && step.state === "DONE" && step.toolError === undefined &&
+      CAPABILITY_TOOLS.read.includes(step.toolName ?? "")
+    ) {
+      const name = skillRead[1]
+        ? `${skillRead[1]}:${skillRead[2]}`
+        : skillRead[2]!;
+      if (!expandedSkills.includes(name)) expandedSkills.push(name);
+      executedTools.push({ name: "skill", succeeded: true, denied: false });
+    }
     const name = step.toolName ??
       (step.stepType === "subagent" ? "invoke_subagent" : "");
     if (!name) continue;

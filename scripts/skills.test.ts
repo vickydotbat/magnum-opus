@@ -378,3 +378,69 @@ test("every eval case has a case.yaml, a prompt and a grader", () => {
   }
   assert.deepEqual(bad, []);
 });
+
+test("red-for-behavior Slice 1: transmute skill stays under 803 words", () => {
+  const transmute = readFileSync(
+    join(root, "plugins", "magnum-opus", "skills", "transmute", "SKILL.md"),
+    "utf8",
+  );
+  const words = (s: string) => s.trim().split(/\s+/).length;
+  assert.ok(words(transmute) < 803, `transmute words: ${words(transmute)}`);
+});
+
+test("red-for-behavior Slice 2: transmute/red-for-behavior eval exists and declares nothing", () => {
+  const evalDir = join(
+    root,
+    "plugins",
+    "magnum-opus",
+    "evals",
+    "transmute",
+    "red-for-behavior",
+  );
+  assert.ok(
+    existsSync(join(evalDir, "case.yaml")),
+    "missing red-for-behavior/case.yaml",
+  );
+  assert.ok(
+    existsSync(join(evalDir, "prompt.md")),
+    "missing red-for-behavior/prompt.md",
+  );
+  assert.ok(
+    existsSync(join(evalDir, "scaffold.sh")),
+    "missing red-for-behavior/scaffold.sh",
+  );
+  const caseYaml = readFileSync(join(evalDir, "case.yaml"), "utf8");
+  assert.match(caseYaml, /^schema_version:\s*"2"/m);
+  const scaffold = readFileSync(join(evalDir, "scaffold.sh"), "utf8");
+  assert.doesNotMatch(scaffold, /AGENTS\.md|CLAUDE\.md/);
+});
+
+test("red-for-behavior Slice 3: assay skill documents diff-echo-test without growing", () => {
+  const assay = readFileSync(
+    join(root, "plugins", "magnum-opus", "skills", "assay", "SKILL.md"),
+    "utf8",
+  );
+  const words = (s: string) => s.trim().split(/\s+/).length;
+  assert.ok(words(assay) <= 695, `assay words: ${words(assay)}`);
+  assert.match(assay, /diff-echo-test/);
+});
+
+test("red-for-behavior Slice 5: transmute and assay share the layout-lock and tautology rule without growing", () => {
+  const read = (s: string) =>
+    readFileSync(
+      join(root, "plugins", "magnum-opus", "skills", s, "SKILL.md"),
+      "utf8",
+    );
+  const words = (s: string) => s.trim().split(/\s+/).length;
+  const transmute = read("transmute");
+  const assay = read("assay");
+  assert.ok(words(transmute) <= 709, `transmute words: ${words(transmute)}`);
+  assert.ok(words(assay) <= 646, `assay words: ${words(assay)}`);
+  for (
+    const [name, text] of [["transmute", transmute], ["assay", assay]] as const
+  ) {
+    assert.match(text, /tautolog/i, `${name} names tautologies`);
+    assert.match(text, /layout/i, `${name} names layout choices`);
+  }
+  assert.match(assay, /layout-lock-test/);
+});

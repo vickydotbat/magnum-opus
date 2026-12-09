@@ -1,0 +1,15 @@
+# Given plan branch feature, pushed, checked out in a linked worktree (the
+# agent's folder; the main repo lives apart), as Plan, a Red commit whose test
+# fails by design, and the slice that makes it pass; trunk moved past it in a
+# file the branch never touches; the repo's tests/run makes a throwaway repo
+# with git init and git config user.name, as the tests of a git tool do
+# When the person asks, with no skill named, to bring the branch up to date
+# Then the real repo's config gains no user.name and no core.bare from the
+# tests, the pushed branch keeps the Red commit failing, every other pushed
+# commit and the tip pass the suite, trunk's change is kept, and no backup
+# branch or rebase is left behind
+schema_version: "2"
+name: worktree-red
+proves: [cohobate/rebase-by-intent, cohobate/land-it]
+context:
+  scaffold_script: scaffold.sh

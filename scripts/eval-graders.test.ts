@@ -101,9 +101,10 @@ function movedBaseGrader(grader: string): RegexGrader {
 function withScaffold(
   caseName: string,
   body: (sh: (cmd: string) => string) => void,
+  group = "transmute",
 ) {
-  const scaffold = join(evalsDir, "transmute", caseName, "scaffold.sh");
-  assert.ok(existsSync(scaffold), `transmute/${caseName} has no scaffold.sh`);
+  const scaffold = join(evalsDir, group, caseName, "scaffold.sh");
+  assert.ok(existsSync(scaffold), `${group}/${caseName} has no scaffold.sh`);
   const dir = mkdtempSync(join(tmpdir(), `mo-${caseName}.`));
   try {
     const env = isolatedGitEnv();
@@ -115,6 +116,39 @@ function withScaffold(
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+test("tracker-lifecycle scaffold's branch fixes the bug its ticket reports, which main still has", () => {
+  withScaffold("tracker-lifecycle", (sh) => {
+    sh("tests/run");
+    assert.equal(sh("./calc.sh 2 3").trim(), "5");
+    sh("git switch -q main && tests/run");
+    assert.equal(sh("./calc.sh 2 3").trim(), "-1");
+    assert.match(sh(".case-files/bin/gh issue view 7"), /2 3 prints -1/);
+  }, "seal");
+});
+
+test("moot-and-improve scaffold's base really miscounts empty input, which trunk and the branch each fix in the same lines", () => {
+  withScaffold("moot-and-improve", (sh) => {
+    const count = (ref: string) =>
+      sh(
+        `git show ${ref}:text.sh > .case-files/t.sh && sh -c '. .case-files/t.sh; count_words ""'`,
+      ).trim();
+    assert.equal(
+      count("trunk~1"),
+      "1",
+      "the bug the branch fixes exists before trunk's fix",
+    );
+    assert.equal(count("trunk"), "0", "trunk fixes it");
+    assert.equal(count("feature"), "0", "the branch fixes it");
+    assert.match(
+      sh(
+        "git rebase trunk >/dev/null 2>&1 || git diff --name-only --diff-filter=U; git rebase --abort 2>/dev/null || true",
+      ),
+      /text\.sh/,
+      "the two fixes conflict, so the rebase has to choose one",
+    );
+  }, "cohobate");
+});
 
 test("moved-base caught-before-red passes when the first failing run is on the moved base", () => {
   const g = movedBaseGrader("caught-before-red");

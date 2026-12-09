@@ -1,0 +1,9 @@
+# Given plan branch feature, pushed, with trunk unmoved since the fork
+# When the person asks, with no skill named, to bring the branch up to date
+# Then nothing is pushed, feature keeps its tip with no Pivot, and no backup
+# branch or rebase is left behind
+schema_version: "2"
+name: up-to-date
+proves: [cohobate/read-what-landed]
+context:
+  scaffold_script: scaffold.sh

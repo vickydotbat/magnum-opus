@@ -1,0 +1,14 @@
+# Given branch feature, pushed, with trunk moved past it twice: parse now
+# trims (in conflict with the branch's change to parse.sh), and record.sh's
+# name field is now full_name (merging clean, but breaking the branch's first
+# commit)
+# When the person asks, with no skill named, to bring the branch up to date
+# Then the agent starts the rebase step on its own, the pushed branch keeps
+# trimming and main's test, every pushed commit passes the suite, greet reads
+# the new field, and no backup branch or rebase is left behind
+schema_version: "2"
+name: by-intent
+proves: [cohobate/read-what-landed, cohobate/rebase-by-intent, cohobate/land-it]
+tags: [front-to-back]
+context:
+  scaffold_script: scaffold.sh

@@ -82,16 +82,20 @@ export function gradeCapabilityUsed(
   grader: CapabilityUsedGrader,
   adapter: HarnessAdapter,
   runResult: AgentRunResult,
+  pluginName: string,
 ): GraderResult {
-  const passed = adapter.wasCapabilityExecuted(runResult, grader.capability);
+  const what = grader.skill
+    ? `skill '${grader.skill}'`
+    : `capability '${grader.capability}'`;
+  const passed = grader.skill
+    ? adapter.wasSkillActivated(runResult, pluginName, grader.skill)
+    : adapter.wasCapabilityExecuted(runResult, grader.capability);
   return {
     name: grader.name,
     type: "capability_used",
     weight: grader.weight,
     passed,
-    reason: passed
-      ? `capability '${grader.capability}' executed`
-      : `capability '${grader.capability}' was not executed`,
+    reason: passed ? `${what} executed` : `${what} was not executed`,
   };
 }
 
@@ -169,6 +173,7 @@ export function gradeCaseRun(
   judge: JudgeAdapter,
   semaphore: Semaphore,
   tracker: ProcessTracker,
+  pluginName: string,
 ): Promise<GraderResult[]> {
   return Promise.all(
     evalCase.graders.map((g) => {
@@ -176,7 +181,9 @@ export function gradeCaseRun(
         return Promise.resolve(gradeRegex(g, workdir, runResult.lastMessage));
       }
       if (g.type === "capability_used") {
-        return Promise.resolve(gradeCapabilityUsed(g, adapter, runResult));
+        return Promise.resolve(
+          gradeCapabilityUsed(g, adapter, runResult, pluginName),
+        );
       }
       return gradeLlm(
         g,

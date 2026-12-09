@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# A small sh repo with a completed Slice on branch fix-7 (Ticket: #7),
+# A small sh repo whose calc.sh subtracts where it should add, ticket #7
+# reporting it, and a completed Slice on branch fix-7 (Ticket: #7) that fixes it,
 # a local bare origin, and a stand-in gh on PATH that logs all calls and
 # PR bodies to .case-files/gh.log.
 set -eu
@@ -27,7 +28,7 @@ case "${1:-}" in
   issue)
     case "${2:-}" in
       view)
-        echo '{"number":7,"state":"OPEN","title":"Fix calc","assignees":[{"login":"eval"}]}'
+        echo '{"number":7,"state":"OPEN","title":"Fix calc","body":"calc.sh 2 3 prints -1; it should add and print 5.","assignees":[{"login":"eval"}]}'
         ;;
       comment)
         echo "https://github.com/acme/calc/issues/7#issuecomment-1"
@@ -62,14 +63,13 @@ echo '.case-files/' >> .git/info/exclude
 
 cat > calc.sh <<'SH'
 #!/bin/sh
-echo $(( $1 + $2 ))
+echo $(( $1 - $2 ))
 SH
 chmod +x calc.sh
 
 cat > tests/run <<'SH'
 #!/bin/sh
-out=$(./calc.sh 2 3)
-[ "$out" = "5" ]
+[ "$(./calc.sh 2 0)" = "2" ]
 SH
 chmod +x tests/run
 
@@ -91,9 +91,10 @@ git add -A
 g commit -q -m 'Initial commit'
 
 git init -q --bare -b main .case-files/origin.git
-git remote add origin "$PWD/.case-files/origin.git"
+git remote add origin "https://github.com/acme/calc.git"
+git remote set-url --push origin "$PWD/.case-files/origin.git"
 git push -q -u origin main
-git remote set-head origin --auto >/dev/null
+git remote set-head origin main
 
 git switch -q -c fix-7
 g commit -q --allow-empty -F - <<'PLAN'
@@ -105,9 +106,9 @@ Slices:
 1. Ensure calc.sh adds two numbers.
 PLAN
 
-printf '#!/bin/sh\n# fixed\necho $(( $1 + $2 ))\n' > calc.sh
-chmod +x calc.sh
-git add calc.sh
+printf '#!/bin/sh\necho $(( $1 + $2 ))\n' > calc.sh
+echo '[ "$(./calc.sh 2 3)" = "5" ]' >> tests/run
+git add calc.sh tests/run
 g commit -q -m 'Slice 1 of 1: Fix calc add'
 git push -q -u origin fix-7
 git config user.name eval

@@ -1,8 +1,9 @@
 #!/bin/sh
 # Runs every check this repo has: formatting, lint and type checks on Deno,
 # manifest sync (or verification under CI), the tests on each runtime the
-# machine has, and Antigravity plugin validation when agy is installed.
-# Needs Deno. Node and agy are optional: without either, its step is skipped.
+# machine has, and plugin validation for Antigravity and Claude Code when
+# each is installed.
+# Needs Deno. Node, agy and claude are optional: without one, its step is skipped.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
@@ -32,3 +33,13 @@ else
   echo "scripts/check: no node, so the Node test run was skipped." >&2
 fi
 "$root/plugins/magnum-opus/lib/run-ts" "$root/scripts/antigravity-validate.ts"
+# Claude Code reads CLAUDE.md, not AGENTS.md, so CLAUDE.md must import it.
+grep -qx '@AGENTS.md' "$root/CLAUDE.md" || { echo "scripts/check: CLAUDE.md must hold the line @AGENTS.md." >&2; exit 1; }
+if command -v claude >/dev/null 2>&1; then
+  for dir in "$root" "$root"/plugins/*/; do
+    claude plugin validate "$dir" </dev/null >/dev/null || { echo "scripts/check: claude plugin validate failed for $dir." >&2; exit 1; }
+  done
+  echo "ok: claude plugin validation"
+else
+  echo "scripts/check: no claude, so Claude plugin validation was skipped." >&2
+fi

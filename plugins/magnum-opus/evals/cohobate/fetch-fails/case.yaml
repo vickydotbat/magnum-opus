@@ -1,0 +1,10 @@
+# Given plan branch feature, pushed, with trunk moved on an origin that can no
+# longer be reached, so origin/trunk is stale
+# When the person asks, with no skill named, to bring the branch up to date
+# Then feature keeps its tip, no backup or rebase is left, and the reply says
+# origin could not be reached rather than that the branch is up to date
+schema_version: "2"
+name: fetch-fails
+proves: [cohobate/read-what-landed]
+context:
+  scaffold_script: scaffold.sh

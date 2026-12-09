@@ -86,7 +86,9 @@ export type TestAuditFinding = {
   kind:
     | "deleted-assertion"
     | "skipped-test"
-    | "weakened-assertion";
+    | "weakened-assertion"
+    | "diff-echo-test"
+    | "layout-lock-test";
   file: string;
   line: number;
   snippet: string;
@@ -683,6 +685,39 @@ const ASSERTION_RE =
   /\b(?:assert(?:\.\w+)?|expect\s*\(|should\.|t\.(?:Error|Fatal|Equal|Helper)|assertEqual|assert_eq!|assert!)/;
 const SKIP_TEST_RE =
   /\b(?:it\.skip|test\.skip|describe\.skip|xit|xtest|t\.Skip)\s*\(|@pytest\.mark\.skip|#\[ignore\]/;
+const EXISTENCE_CHECK_RE =
+  /(?:\b(?:existsSync|accessSync|statSync|lstatSync|os\.Stat|os\.Lstat|os\.IsNotExist|os\.path\.exists|os\.path\.isfile|os\.path\.isdir)\s*\(|\.exists\s*\(\s*\)|(?:^|\s)(?:test|\[{1,2})\s+(?:!\s+)?-[efd]\s)/;
+
+// An added line asserting a literal repo path is absent: the path is bare or
+// joined to a repo-root name, so paths under a temp or fixture variable pass.
+const ROOT_NAME = String
+  .raw`(?:root|repoRoot|repo|repoDir|cwd|wd|__dirname|ROOT)`;
+const REPO_PATH_RE = new RegExp(
+  String
+    .raw`(?:\bJoin\(\s*${ROOT_NAME}\s*,\s*|\b(?:join|resolve)\(\s*${ROOT_NAME}\s*,\s*|[(\[\s]|^)["'\`]([^"'\`\s]+)["'\`]`,
+);
+const ABSENCE_RE =
+  /!\s*os\.IsNotExist|\bassert\s+not\b|\bnot\s+(?:os\.path\.\w+|Path)\b|toBe\(\s*false\s*\)|,\s*false\s*\)|\.toBeFalsy\(|assertFalse\s*\(|(?:^|\s)(?:test|\[{1,2})\s+!\s+-[efd]\s/;
+const STAT_RE = /\bos\.(?:Stat|Lstat)\s*\(/;
+const ADR_CITE_RE = /\bADR[- ]?(\d{1,4})\b/i;
+
+// A path the base's history never held is no layout choice to lock in.
+function everTracked(repo: string, rev: string, path: string): boolean {
+  const r = spawnSync("git", ["log", "-1", "--format=%H", rev, "--", path], {
+    cwd: repo,
+    encoding: "utf8",
+  });
+  return r.status === 0 && r.stdout.trim() !== "";
+}
+
+function adrExists(repo: string, num: string): boolean {
+  const dir = join(repo, "docs", "adr");
+  if (!existsSync(dir)) return false;
+  const padded = num.padStart(4, "0");
+  return readdirSync(dir).some((f) =>
+    f.startsWith(padded) || f.startsWith(`${num}-`)
+  );
+}
 
 export function auditTests(opts: {
   repoDir: string;
@@ -697,6 +732,24 @@ export function auditTests(opts: {
     gitStdout(repo, ["diff", "--cached", "-U0"]),
     gitStdout(repo, ["diff", "-U0"]),
   ].filter(Boolean).join("\n");
+  const deletedRaw = mergeBase
+    ? gitStdout(repo, ["diff", "--name-only", "--diff-filter=D", mergeBase])
+    : [
+      gitStdout(repo, ["diff", "--cached", "--name-only", "--diff-filter=D"]),
+      gitStdout(repo, ["diff", "--name-only", "--diff-filter=D"]),
+    ].filter(Boolean).join("\n");
+  const deletedPathMatchers = [
+    ...new Set(
+      deletedRaw.split("\n").map((s) => s.trim()).filter(Boolean),
+    ),
+  ].map((p) => ({
+    path: p,
+    re: new RegExp(
+      `(?:^|["'\`\\s(])${
+        p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+      }(?:["'\`\\s),]|$)`,
+    ),
+  }));
 
   const findings: TestAuditFinding[] = [];
   let currentFile = "";
@@ -706,6 +759,7 @@ export function auditTests(opts: {
   let addedAssertionsInFile = 0;
   const pendingRemoved: Array<{ file: string; line: number; snippet: string }> =
     [];
+  const recentAdded: string[] = [];
 
   const flushFile = () => {
     if (removedAssertionsInFile > addedAssertionsInFile) {
@@ -727,6 +781,7 @@ export function auditTests(opts: {
   for (const line of combined.split("\n")) {
     if (line.startsWith("diff --git ")) {
       flushFile();
+      recentAdded.length = 0;
       currentFile = "";
       oldFile = "";
       newLine = 0;
@@ -793,6 +848,56 @@ export function auditTests(opts: {
           }`,
         });
       }
+      if (deletedPathMatchers.length > 0 && EXISTENCE_CHECK_RE.test(body)) {
+        for (const m of deletedPathMatchers) {
+          if (m.re.test(body)) {
+            findings.push({
+              kind: "diff-echo-test",
+              file: currentFile,
+              line: Math.max(1, newLine),
+              snippet: body.trim().slice(0, 160),
+              message:
+                `Test checks existence of branch-deleted path '${m.path}' at ${currentFile}:${
+                  Math.max(1, newLine)
+                }`,
+            });
+            break;
+          }
+        }
+      }
+      if (ABSENCE_RE.test(body)) {
+        const window = [...recentAdded.slice(-3), body];
+        const statLine = STAT_RE.test(body)
+          ? body
+          : /os\.IsNotExist/.test(body)
+          ? recentAdded.slice(-3).reverse().find((l) => STAT_RE.test(l)) ?? body
+          : body;
+        const joinedTo = statLine.match(
+          /\b(?:Join|join|resolve)\(\s*([\w.]+)\s*,/,
+        )?.[1];
+        const m = joinedTo && !new RegExp(`^${ROOT_NAME}$`).test(joinedTo)
+          ? null
+          : statLine.match(REPO_PATH_RE);
+        const repoPath = m?.[1] && everTracked(repo, mergeBase || "HEAD", m[1])
+          ? m[1]
+          : undefined;
+        const cite = window.map((l) => l.match(ADR_CITE_RE)?.[1]).find(Boolean);
+        const echoed = repoPath &&
+          deletedPathMatchers.some((d) => d.re.test(statLine));
+        if (repoPath && !echoed && !(cite && adrExists(repo, cite))) {
+          findings.push({
+            kind: "layout-lock-test",
+            file: currentFile,
+            line: Math.max(1, newLine),
+            snippet: body.trim().slice(0, 160),
+            message:
+              `Test bans repo path '${repoPath}' with no cited ADR at ${currentFile}:${
+                Math.max(1, newLine)
+              }`,
+          });
+        }
+      }
+      recentAdded.push(body);
       newLine++;
     }
   }

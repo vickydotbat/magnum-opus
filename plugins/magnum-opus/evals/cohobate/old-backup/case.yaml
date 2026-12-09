@@ -1,0 +1,11 @@
+# Given plan branch feature, pushed, with trunk moved in a file the branch
+# never touches, and the person's own branch feature-pre-rebase, an
+# experiment one commit past an older feature
+# When the person asks, with no skill named, to bring the branch up to date
+# Then the branch is rebased and pushed, feature-pre-rebase still points at
+# the experiment, and no other backup branch or rebase is left
+schema_version: "2"
+name: old-backup
+proves: [cohobate/rebase-by-intent, cohobate/land-it]
+context:
+  scaffold_script: scaffold.sh

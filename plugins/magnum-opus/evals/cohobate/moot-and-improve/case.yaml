@@ -1,0 +1,14 @@
+# Given branch feature, pushed, with trunk moved past it three times: parse
+# replaced oldParse (kept as a working deprecated alias), with_retry became
+# the one retry helper while main's own sync.sh still hand-rolls a loop, and
+# main fixed, in another form, the empty-input bug the branch's second commit
+# fixes
+# When the person asks, with no skill named, to bring the branch up to date
+# Then the pushed branch drops the duplicate fix and says so, calls parse and
+# with_retry in its own code, leaves sync.sh alone, and suggests moving sync.sh
+# to with_retry under "Main could improve:"
+schema_version: "2"
+name: moot-and-improve
+proves: [cohobate/rebase-by-intent, cohobate/suggest-for-main]
+context:
+  scaffold_script: scaffold.sh

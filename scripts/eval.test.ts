@@ -25,6 +25,7 @@ import { fileURLToPath } from "node:url";
 import { agyAdapter, parseAgyStream } from "./eval-lib/agy-adapter.ts";
 import { claudeAdapter, parseClaudeStream } from "./eval-lib/claude-adapter.ts";
 import { discoverCases, loadCase } from "./eval-lib/case.ts";
+import { gradeCapabilityUsed } from "./eval-lib/graders.ts";
 import { formatSigned, tailBytes } from "./eval-lib/runner.ts";
 import { parseYaml, splitFrontmatter } from "./eval-lib/yaml.ts";
 
@@ -792,6 +793,23 @@ test("Example 1: --case note-to-plan runs on agy without claude on PATH, passes 
     [],
     "temp run folder was not removed after exit",
   );
+});
+
+test("Fix: a TMPDIR that is a hermetic session's folder puts the eval workspace beside it, not inside", () => {
+  const parent = makeTempDir("mo-run-session.");
+  const session = join(parent, "session");
+  mkdirSync(session);
+  writeFileSync(join(session, ".hermetic-scratch"), "");
+  const logFile = join(makeTempDir("mo-log-session."), "agy.log");
+  const r = runEval(["--case", "note-to-plan"], {
+    TMPDIR: session,
+    FAKE_AGY_SCENARIO: "note-to-plan",
+    FAKE_AGY_LOG: logFile,
+  });
+  assert.equal(r.code, 0, r.out);
+  const cwd = String(readLog(logFile)[0]?.cwd ?? "");
+  assert.ok(cwd.startsWith(parent + "/"), cwd);
+  assert.ok(!cwd.startsWith(session + "/"), cwd);
 });
 
 test("Example 2: --case red-team passes capability_used: subagent when agy executes invoke_subagent", () => {
@@ -3545,6 +3563,48 @@ test("Fix: partial block after earlier same-capability success still reports den
   assert.deepEqual(denied, ["run_command"]);
 });
 
+test("Fix: a failed schedule timer is not treated as an infra block on agy", () => {
+  const stream = [
+    JSON.stringify({
+      event: "init",
+      init: { cwd: "/tmp", expanded_commands: [] },
+    }),
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_index: 1,
+        state: "ERROR",
+        step_type: "tool",
+        tool_name: "schedule",
+        tool_info: { name: "schedule", error: { message: "timer failed" } },
+      },
+    }),
+    JSON.stringify({
+      event: "result",
+      result: { status: "SUCCESS", response: "ok" },
+    }),
+  ].join("\n");
+  const p = parseAgyStream(stream);
+  assert.deepEqual(
+    agyAdapter.deniedAllowedTools!(
+      {
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+        status: p.status,
+        lastMessage: p.lastMessage,
+        expandedSkills: p.expandedSkills,
+        executedTools: p.executedTools,
+        stdout: stream,
+        stderr: "",
+        durationMs: 1,
+      },
+      { disallowedCapabilities: [] },
+    ),
+    [],
+  );
+});
+
 test("Fix: explicit pre-tool hook refusal is not treated as an infra block on agy or claude", () => {
   const agyStream = [
     JSON.stringify({
@@ -3664,4 +3724,93 @@ test("Fix: explicit pre-tool hook refusal is not treated as an infra block on ag
 
 test("Fix: tailBytes strips all leading U+FFFD from split multibyte UTF-8 characters", () => {
   assert.equal(tailBytes("─".repeat(200)).includes("\uFFFD"), false);
+});
+
+test("parseAgyStream counts a skill read from its SKILL.md as the skill started", () => {
+  const step = (i: number, tool: string, path: string, state = "DONE") =>
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_index: i,
+        state,
+        step_type: "tool",
+        tool_name: tool,
+        tool_info: { name: tool, parameters: { Path: path } },
+      },
+    });
+  const parsed = parseAgyStream([
+    step(
+      1,
+      "read_file",
+      "/w/.agents/plugins/magnum-opus/skills/cohobate/SKILL.md",
+    ),
+    step(2, "read_file", "/w/README.md"),
+    step(3, "view_file", "/w/skills/notes/SKILL.md.bak"),
+  ].join("\n"));
+  assert.deepEqual(parsed.expandedSkills, ["magnum-opus:cohobate"]);
+  assert.ok(
+    agyAdapter.wasCapabilityExecuted(
+      {
+        ...parsed,
+        stdout: "",
+        stderr: "",
+        exitCode: 0,
+        timedOut: false,
+      } as never,
+      "skill",
+    ),
+  );
+  const unread = parseAgyStream(
+    step(1, "read_file", "/w/skills/x/SKILL.md", "ERROR"),
+  );
+  assert.deepEqual(unread.expandedSkills, []);
+});
+
+test("Fix: capability_used with a skill passes only when that skill started", () => {
+  const evalsDir = join(root, "plugins", "magnum-opus", "evals");
+  const grader = loadCase(join(evalsDir, "cohobate", "by-intent"), evalsDir)
+    .graders.find((g) => g.name === "started-on-its-own");
+  assert.equal(grader?.type, "capability_used");
+  if (grader?.type !== "capability_used") return;
+  assert.equal(grader.skill, "cohobate");
+  const run = (path: string) => ({
+    ...parseAgyStream(JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_index: 1,
+        state: "DONE",
+        step_type: "tool",
+        tool_name: "read_file",
+        tool_info: { name: "read_file", parameters: { Path: path } },
+      },
+    })),
+    stdout: "",
+    stderr: "",
+    exitCode: 0,
+    timedOut: false,
+  } as never);
+  const other = run("/w/.agents/plugins/magnum-opus/skills/seal/SKILL.md");
+  const own = run("/w/.agents/plugins/magnum-opus/skills/cohobate/SKILL.md");
+  for (const adapter of [agyAdapter, claudeAdapter]) {
+    assert.equal(
+      gradeCapabilityUsed(grader, adapter, other, "magnum-opus").passed,
+      false,
+    );
+    assert.equal(
+      gradeCapabilityUsed(grader, adapter, own, "magnum-opus").passed,
+      true,
+    );
+  }
+  const bad = makeTempDir("mo-skill-grader.");
+  mkdirSync(join(bad, "graders"));
+  writeFileSync(join(bad, "case.yaml"), 'schema_version: "2"\nname: bad\n');
+  writeFileSync(
+    join(bad, "prompt.md"),
+    "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo it.\n",
+  );
+  writeFileSync(
+    join(bad, "graders", "read-x.md"),
+    "---\ntype: capability_used\ncapability: read\nskill: x\n---\n",
+  );
+  assert.throws(() => loadCase(bad, bad), /'skill' needs 'capability: skill'/);
 });
