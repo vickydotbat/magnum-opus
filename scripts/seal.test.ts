@@ -17,10 +17,12 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   discoverBranchTickets,
+  discoverBranchTicketSets,
   formatPrBody,
   hasClosingLine,
   preLandGuard,
   squashBranch,
+  unresolvedPivots,
 } from "../plugins/magnum-opus/lib/seal.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -516,6 +518,168 @@ test("pivots allows a non-empty Pivot commit after the last Slice when no follow
       0,
       "empty Pivot after last Slice must still be flagged",
     );
+  } finally {
+    cleanup();
+  }
+});
+
+// A plan branch: Plan, Slice 1 of 1, then each [title, body] as an empty commit.
+function planBranchWith(dir: string, ...pivots: [string, string?][]) {
+  git(dir, "switch", "-c", "feat");
+  git(dir, "commit", "--allow-empty", "-m", "Plan: add a");
+  writeFileSync(join(dir, "a.txt"), "a\n");
+  git(dir, "add", "a.txt");
+  git(dir, "commit", "-m", "Slice 1 of 1: add a");
+  for (const [title, body] of pivots) {
+    const args = ["commit", "--allow-empty", "-m", title];
+    if (body) args.push("-m", body);
+    git(dir, ...args);
+  }
+}
+
+function runPivots(dir: string) {
+  return spawnSync(
+    runTs,
+    [sealScript, "pivots", "--repo", dir, "--base", "origin/main"],
+    { encoding: "utf8" },
+  );
+}
+
+test("pivots passes an empty rebase record at the tip, for any one-word base", () => {
+  for (const base of ["origin/main", "trunk"]) {
+    const { dir, cleanup } = makeTempRepo();
+    try {
+      planBranchWith(dir, [`Pivot: Rebased on ${base}`]);
+      const r = runPivots(dir);
+      assert.equal(r.status, 0, `rebase on ${base} must pass: ${r.stderr}`);
+      assert.equal(r.stdout + r.stderr, "");
+    } finally {
+      cleanup();
+    }
+  }
+});
+
+test("pivots passes a rebase record followed by a Fix commit", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    planBranchWith(dir, ["Pivot: Rebased on main"]);
+    writeFileSync(join(dir, "a.txt"), "a, fixed\n");
+    git(dir, "commit", "-am", "Fix: typo");
+    const r = runPivots(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup();
+  }
+});
+
+test("pivots flags a rebase-like title whose base is not one word", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    planBranchWith(dir, ["Pivot: Rebased on x, drop slice 2"]);
+    const r = runPivots(dir);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /Rebased on x, drop slice 2/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("pivots flags a rebase record whose body holds a Follow-up line", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    planBranchWith(dir, [
+      "Pivot: Rebased on main",
+      "Follow-up: re-check the cut cache test",
+    ]);
+    const sha = git(dir, "rev-parse", "--short=7", "HEAD");
+    const r = runPivots(dir);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, new RegExp(`${sha} Pivot: Rebased on main`));
+  } finally {
+    cleanup();
+  }
+});
+
+test("pivots names only the open Pivot after a rebase record", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    planBranchWith(dir, ["Pivot: Rebased on main"], ["Pivot: drop slice 2"]);
+    const r = runPivots(dir);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /Pivot: drop slice 2/);
+    assert.doesNotMatch(r.stderr, /Rebased on main/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("pivots flags a Pivot exactly when it holds an open item or is an empty non-rebase Pivot after the last Slice", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    git(dir, "commit", "--allow-empty", "-m", "Plan: add a");
+    const titles = [
+      "Pivot: Rebased on main",
+      "Pivot: Rebased on origin/main",
+      "Pivot: Rebased",
+      "Pivot: Rebased on main and drop b",
+      "Pivot: drop slice 2",
+    ];
+    const bodies = [
+      "",
+      "Blocker: x",
+      "Follow-up: x",
+      "Deferred: x",
+      "Resolved: x",
+      "Closed: x",
+      "Landed on main: x",
+    ];
+    let n = 0;
+    for (const title of titles) {
+      for (const body of bodies) {
+        for (const empty of [true, false]) {
+          const branch = `p${n++}`;
+          git(dir, "switch", "-q", "-c", branch, "main");
+          writeFileSync(join(dir, "a.txt"), "a\n");
+          git(dir, "add", "a.txt");
+          git(dir, "commit", "-q", "-m", "Slice 1 of 1: add a");
+          if (!empty) writeFileSync(join(dir, "b.txt"), `${branch}\n`);
+          git(dir, "add", "-A");
+          const args = ["commit", "-q", "--allow-empty", "-m", title];
+          if (body) args.push("-m", body);
+          git(dir, ...args);
+          const isRebase = /^Pivot: Rebased on \S+$/.test(title);
+          const open = /^(?:Blocker|Follow-up|Deferred):/.test(body);
+          const closed = /^(?:Resolved|Closed):/.test(body);
+          const want = open || (empty && !isRebase && !closed);
+          const got = !unresolvedPivots({ repoDir: dir, base: "main" }).ok;
+          assert.equal(got, want, `${title} | ${body || "(no body)"} | empty=${empty}`);
+        }
+      }
+    }
+  } finally {
+    cleanup();
+  }
+});
+
+test("pivots passes the rebase step's own record, title read from its skill", () => {
+  const skill = readFileSync(
+    join(root, "plugins/magnum-opus/skills/cohobate/SKILL.md"),
+    "utf8",
+  );
+  const form = skill.match(/`(Pivot: Rebased on <base>)`/)?.[1];
+  assert.ok(form, "cohobate's SKILL.md no longer names its rebase record title");
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    planBranchWith(dir, [
+      form.replace("<base>", "trunk"),
+      "Landed on trunk:\n- words.sh ignores glob characters.\n\n" +
+      "Cut: the branch's own glob fix, which trunk made moot.\n\n" +
+      "Changes to follow: none.\n\nCloses #7",
+    ]);
+    const r = runPivots(dir);
+    assert.equal(r.status, 0, r.stderr);
+    const sets = discoverBranchTicketSets({ repoDir: dir, base: "origin/main" });
+    assert.deepEqual(sets.blocked, []);
   } finally {
     cleanup();
   }
