@@ -653,7 +653,7 @@ function teaFirstStepBody(log: string): string {
         status: "completed",
         conclusion: "failure",
       },
-      { number: 2, name: "test", status: "completed", conclusion: "skipped" },
+      { number: 1, name: "test", status: "completed", conclusion: "skipped" },
     ],
   });
   const status = JSON.stringify([{
@@ -716,6 +716,28 @@ test("a first step with an empty message reports the step's name", () => {
   const f = forgeRepo(`${GITEA}/o/r.git`, { tea: teaFirstStepBody("") });
   try {
     assert.equal(firstFailing(f).logTail, "Refuse WIP title");
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("seal checks on a forge host it cannot place, with tea signed out, names tea and never calls gh", () => {
+  const f = forgeRepo(`${GITEA}/o/r.git`, {
+    tea: `case "$*" in
+  "logins list --output json") echo '[]' ;;
+  *) echo "Error: no available login" >&2; exit 1 ;;
+esac`,
+  });
+  try {
+    const r = runChecks(f);
+    assert.equal(
+      f.calls("gh"),
+      "",
+      "an unplaced forge host must never call gh",
+    );
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /tea/);
+    assert.doesNotMatch(r.stdout + r.stderr, /no checks/);
   } finally {
     f.cleanup();
   }

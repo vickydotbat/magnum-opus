@@ -914,8 +914,9 @@ export function openPrAndWait(opts: {
     url = (create.stdout ?? "").trim();
     opts.onCreated?.(url);
   } else {
-    const detected = detectPrForge(repo).kind;
-    prForge = detected === "none" ? "gh" : detected;
+    const detected = detectPrForge(repo);
+    refuseUnplacedForge(detected.reason);
+    prForge = detected.kind === "none" ? "gh" : detected.kind;
     const verified = verifyTicketsOpen(repo, tickets, prForge);
     const prArgs = prForge === "tea"
       ? [
@@ -1346,6 +1347,19 @@ function waitForgeChecks(
   };
 }
 
+// A network remote that is not GitHub, not GitLab and matches no tea
+// login: gh would only fail against it, so name what places it instead.
+function refuseUnplacedForge(reason: string): void {
+  const m = /^unrecognized forge host \((.+)\)$/.exec(reason);
+  if (m) {
+    throw new Error(
+      `cannot tell which forge serves ${
+        m[1]
+      }: sign in to it with tea or glab, or pass --cmd and --checks-cmd`,
+    );
+  }
+}
+
 /** Watch PR checks pinned to local HEAD and extract bounded failing run logs. */
 export function watchPrChecks(opts: {
   repoDir: string;
@@ -1414,7 +1428,9 @@ export function watchPrChecks(opts: {
     };
   }
 
-  const forgeKind = detectPrForge(repo).kind;
+  const forge = detectPrForge(repo);
+  refuseUnplacedForge(forge.reason);
+  const forgeKind = forge.kind;
   if (forgeKind === "tea" || forgeKind === "glab") {
     return forgeChecksSnapshot({ repo, kind: forgeKind, headSha, maxLogChars });
   }
