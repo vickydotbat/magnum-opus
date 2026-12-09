@@ -298,3 +298,196 @@ esac`,
     f.cleanup();
   }
 });
+
+// A fake tea whose statuses answer the nth call with seq[n] (the last one
+// repeats); "error" makes that call fail. pulls create prints a URL.
+function teaSeq(seq: Array<Status[] | "error">, counter: string): string {
+  const arms = seq.map((s, i) => {
+    const out = s === "error"
+      ? 'echo "502 Bad Gateway" >&2; exit 1'
+      : `echo '${
+        JSON.stringify(s.map((x) => ({
+          id: x.id,
+          status: x.status,
+          context: x.context,
+          target_url: `/o/r/actions/runs/${x.run}/jobs/${x.job}`,
+        })))
+      }'`;
+    return `  ${i === seq.length - 1 ? "*" : String(i + 1)}) ${out} ;;`;
+  }).join("\n");
+  return `case "$*" in
+  "logins list --output json") echo '[{"name":"forge","url":"${GITEA}","default":true}]' ;;
+  "pulls create"*) echo "${GITEA}/o/r/pulls/7" ;;
+  *"commits/@SHA@/statuses"*)
+    n=$(( $(cat "${counter}" 2>/dev/null || echo 0) + 1 )); echo "$n" > "${counter}"
+    case "$n" in
+${arms}
+    esac ;;
+  *) exit 1 ;;
+esac`;
+}
+
+function runPr(f: Forge, capMs: number, pollMs: number) {
+  git(f.dir, "update-ref", "refs/remotes/origin/feat", "HEAD");
+  const started = Date.now();
+  const r = spawnSync(
+    runTs,
+    [
+      sealScript,
+      "pr",
+      "--repo",
+      f.dir,
+      "--base",
+      "main",
+      "--branch",
+      "feat",
+      "--title",
+      "Add a",
+      "--body",
+      "Adds a.",
+      "--wait-cap-ms",
+      String(capMs),
+      "--poll-ms",
+      String(pollMs),
+    ],
+    {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${f.bin}:${process.env.PATH ?? ""}` },
+      timeout: 60_000,
+    },
+  );
+  return { ...r, elapsed: Date.now() - started };
+}
+
+const pass = (id: number): Status => ({
+  id,
+  status: "success",
+  context: "ci / test",
+  run: 1,
+  job: 10,
+});
+
+function statusCalls(f: Forge): number {
+  return f.calls("tea").split("\n").filter((l) => l.includes("/statuses"))
+    .length;
+}
+
+test("seal pr waits for Gitea checks that register late, then reports them", () => {
+  const base = mkdtempSync(join(tmpdir(), "seal-ctr-"));
+  const f = forgeRepo(`${GITEA}/o/r.git`, {
+    tea: teaSeq([[], [], [pass(1)]], join(base, "n")),
+  });
+  try {
+    const r = runPr(f, 5_000, 10);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /pulls\/7/);
+    assert.match(r.stdout, /1 checks passed/);
+    assert.equal(statusCalls(f), 3);
+    assert.equal(f.calls("gh"), "");
+  } finally {
+    f.cleanup();
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("seal pr reports no checks, not a pass, when none appear within the cap", () => {
+  const base = mkdtempSync(join(tmpdir(), "seal-ctr-"));
+  const f = forgeRepo(`${GITEA}/o/r.git`, {
+    tea: teaSeq([[]], join(base, "n")),
+  });
+  try {
+    const r = runPr(f, 300, 100);
+    assert.match(r.stdout + r.stderr, /no checks reported/);
+    assert.doesNotMatch(r.stdout, /passed/);
+    assert.equal(statusCalls(f), 4, "three polls and one more at the cap");
+    assert.ok(r.elapsed < 300 + 10_000, `took ${r.elapsed} ms`);
+  } finally {
+    f.cleanup();
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("seal pr counts Gitea checks that appear at the cap", () => {
+  const base = mkdtempSync(join(tmpdir(), "seal-ctr-"));
+  const f = forgeRepo(`${GITEA}/o/r.git`, {
+    tea: teaSeq([[], [], [], [pass(1)]], join(base, "n")),
+  });
+  try {
+    const r = runPr(f, 300, 100);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /1 checks passed/);
+  } finally {
+    f.cleanup();
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("seal pr reads a check still queued or awaiting approval at the cap as a timeout", () => {
+  for (const status of ["pending", "waiting", "blocked"]) {
+    const base = mkdtempSync(join(tmpdir(), "seal-ctr-"));
+    const f = forgeRepo(`${GITEA}/o/r.git`, {
+      tea: teaSeq([[{ ...pass(1), status }]], join(base, "n")),
+    });
+    try {
+      const r = runPr(f, 200, 100);
+      assert.notEqual(r.status, 0, `${status}: ${r.stdout}`);
+      assert.match(r.stderr, /timed out/, status);
+      assert.doesNotMatch(r.stdout, /passed/, status);
+      assert.ok(r.elapsed < 200 + 10_000, `took ${r.elapsed} ms`);
+    } finally {
+      f.cleanup();
+      rmSync(base, { recursive: true, force: true });
+    }
+  }
+});
+
+test("seal pr on GitHub stops watching at the cap", () => {
+  const f = forgeRepo("https://github.com/o/r.git", {
+    gh: `case "$1 $2" in
+  "pr create") echo "https://github.com/o/r/pull/7" ;;
+  "pr checks") sleep 30 ;;
+  *) exit 1 ;;
+esac`,
+  });
+  try {
+    const r = runPr(f, 500, 100);
+    assert.notEqual(r.status, 0, r.stdout);
+    assert.match(r.stderr, /timed out/);
+    assert.ok(r.elapsed < 500 + 10_000, `took ${r.elapsed} ms`);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("seal pr rides out one forge error and reports the checks after it", () => {
+  const base = mkdtempSync(join(tmpdir(), "seal-ctr-"));
+  const f = forgeRepo(`${GITEA}/o/r.git`, {
+    tea: teaSeq(["error", [pass(1)]], join(base, "n")),
+  });
+  try {
+    const r = runPr(f, 5_000, 10);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /1 checks passed/);
+  } finally {
+    f.cleanup();
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("seal pr names a failing Gitea check once checks finish", () => {
+  const base = mkdtempSync(join(tmpdir(), "seal-ctr-"));
+  const f = forgeRepo(`${GITEA}/o/r.git`, {
+    tea: teaSeq([[{ ...pass(1), status: "pending" }], [{
+      ...pass(1),
+      status: "failure",
+    }]], join(base, "n")),
+  });
+  try {
+    const r = runPr(f, 5_000, 10);
+    assert.notEqual(r.status, 0, r.stdout);
+    assert.match(r.stderr, /ci \/ test/);
+  } finally {
+    f.cleanup();
+    rmSync(base, { recursive: true, force: true });
+  }
+});
