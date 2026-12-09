@@ -742,3 +742,40 @@ esac`,
     f.cleanup();
   }
 });
+
+test("seal pr in a repo with no CI stops looking for checks well before the cap", () => {
+  const base = mkdtempSync(join(tmpdir(), "seal-ctr-"));
+  const f = forgeRepo(`${GITEA}/o/r.git`, {
+    tea: teaSeq([[]], join(base, "n")),
+  });
+  try {
+    const r = runPr(f, 600_000, 1);
+    assert.match(r.stdout + r.stderr, /no checks reported/);
+    assert.ok(r.elapsed < 20_000, `took ${r.elapsed} ms`);
+    assert.ok(statusCalls(f) <= 41, `${statusCalls(f)} reads`);
+  } finally {
+    f.cleanup();
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("seal pr on GitHub with no CI stops looking for checks well before the cap", () => {
+  const f = forgeRepo("https://github.com/o/r.git", {
+    gh: `case "$1 $2" in
+  "pr create") echo "https://github.com/o/r/pull/7" ;;
+  "pr checks") echo "no checks reported on the 'feat' branch" >&2; exit 1 ;;
+  *) exit 1 ;;
+esac`,
+  });
+  try {
+    const r = runPr(f, 600_000, 1);
+    assert.match(r.stdout + r.stderr, /no checks reported/);
+    assert.ok(r.elapsed < 30_000, `took ${r.elapsed} ms`);
+    const watches = f.calls("gh").split("\n").filter((l) =>
+      l.startsWith("pr checks")
+    ).length;
+    assert.ok(watches <= 41, `${watches} watches`);
+  } finally {
+    f.cleanup();
+  }
+});

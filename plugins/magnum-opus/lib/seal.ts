@@ -679,7 +679,7 @@ function pollPrChecksWatch(
     }
     msg = (checks.stderr ?? "").trim() || (checks.stdout ?? "").trim();
     if (/no checks reported/i.test(msg)) {
-      if (attempt < attempts - 1) {
+      if (attempt < attempts - 1 && attempt + 1 < NO_CHECKS_READS) {
         sleepSync(Math.min(delayMs, Math.max(deadline - Date.now(), 0)));
         continue;
       }
@@ -1295,6 +1295,9 @@ function forgeChecksSnapshot(opts: {
 }
 
 const DEFAULT_WAIT_CAP_MS = 30 * 60_000;
+// A repo with no CI never reports a check: after this many reads with
+// none, the wait ends without spending the whole cap.
+const NO_CHECKS_READS = 40;
 
 /**
  * Polls a Gitea or GitLab commit's checks until all finish or the cap ends,
@@ -1324,6 +1327,7 @@ function waitForgeChecks(
     }
     if (last.ok) return { status: "passed", message: last.summary };
     const noChecks = last.failing.some((c) => c.name === "no-checks-reported");
+    if (noChecks && i + 1 >= NO_CHECKS_READS) break;
     const pending = last.failing.some((c) => c.bucket === "pending");
     if (!noChecks && !pending) {
       return {
