@@ -291,6 +291,7 @@ function parseClaudeJudgeResult(stdout: string): JudgeVote {
 
 export const claudeAdapter: HarnessAdapter = {
   name: "claude",
+  defaultJudgeModel: "haiku",
 
   prepareWorkspace(): void {
     // claude loads the plugin from its folder with --plugin-dir; nothing to stage.
