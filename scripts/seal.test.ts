@@ -428,6 +428,58 @@ test("pivots surfaces unresolved Pivot follow-ups unless explicitly closed or ha
   }
 });
 
+test("pivots: one Follow-up entry per flagged Pivot hands them all off without quoting their subjects", () => {
+  const { dir, cleanup } = makeTempRepo();
+  try {
+    git(dir, "switch", "-c", "feat");
+    writeFileSync(join(dir, "a.txt"), "a\n");
+    git(dir, "add", "a.txt");
+    git(dir, "commit", "-m", "Slice 1 of 3: add a");
+    git(dir, "commit", "--allow-empty", "-m", "Pivot: slice 2 left out, cache");
+    git(dir, "commit", "--allow-empty", "-m", "Pivot: slice 3 left out, retry");
+    const pivots = (body: string) =>
+      spawnSync(
+        runTs,
+        [
+          sealScript,
+          "pivots",
+          "--repo",
+          dir,
+          "--base",
+          "origin/main",
+          "--body",
+          body,
+        ],
+        { encoding: "utf8" },
+      );
+
+    for (
+      const body of [
+        "## Follow-up\n\n- Caching: no eval can fail for it yet.\n- Retries: revisit with a fake clock.\n",
+        "## Why\n\nx\n\nFollow-up: caching, once an eval can fail.\nFollow-up: retries, with a fake clock.\n",
+      ]
+    ) {
+      const r = pivots(body);
+      assert.equal(r.status, 0, `${body}: ${r.stderr}`);
+    }
+
+    for (
+      const body of [
+        "## Follow-up\n\n- Caching and retries, later.\n",
+        "## Follow-up\n\n- Caching, later.\n  - with a sub-point\n",
+        "## Why\n\n- one\n- two\n\n## Follow-up\n\nLater.\n",
+      ]
+    ) {
+      const r = pivots(body);
+      assert.notEqual(r.status, 0, body);
+      assert.match(r.stderr, /slice 2 left out, cache/, body);
+      assert.match(r.stderr, /slice 3 left out, retry/, body);
+    }
+  } finally {
+    cleanup();
+  }
+});
+
 test("pivots allows a non-empty Pivot commit after the last Slice when no follow-up is declared", () => {
   const { dir, cleanup } = makeTempRepo();
   try {

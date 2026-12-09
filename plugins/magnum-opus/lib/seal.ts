@@ -429,6 +429,22 @@ export function preLandGuard(opts: {
   return { ok: errors.length === 0, errors };
 }
 
+// The body's handoff entries: each top-level list item under a Follow-up or
+// Handed-off heading, and each line that opens with "Follow-up:".
+export function handoffEntries(body: string): number {
+  let n = 0;
+  let inSection = false;
+  for (const line of body.split("\n")) {
+    if (/^#+\s/.test(line)) {
+      inSection = /^#+\s*(?:follow-up|handed-off)\b/i.test(line);
+      continue;
+    }
+    if (/^(?:follow-up|handed-off):\s*\S/i.test(line)) n++;
+    else if (inSection && /^(?:[-*+]|\d+[.)])\s+\S/.test(line)) n++;
+  }
+  return n;
+}
+
 export type UnresolvedPivot = {
   sha: string;
   subject: string;
@@ -459,6 +475,7 @@ export function unresolvedPivots(opts: {
       .test(opts.body ?? "");
 
   const items: UnresolvedPivot[] = [];
+  let needing = 0;
   for (let i = 0; i < commits.length; i++) {
     const c = commits[i]!;
     if (!c.subject.startsWith("Pivot: ")) continue;
@@ -475,6 +492,7 @@ export function unresolvedPivots(opts: {
 
     if (isPivotClosedLater(commits, i, c.sha)) continue;
 
+    needing++;
     const shortSha = c.sha.slice(0, 7);
     const handedOffInPr = hasHandoffSection &&
       (bodyLower.includes(shortSha.toLowerCase()) ||
@@ -491,6 +509,11 @@ export function unresolvedPivots(opts: {
     });
   }
 
+  // One entry per Pivot that needs a handoff hands them all off, so the body
+  // need not quote commit subjects that the squash will drop.
+  if (needing > 0 && handoffEntries(opts.body ?? "") >= needing) {
+    return { ok: true, items: [] };
+  }
   return { ok: items.length === 0, items };
 }
 
