@@ -366,3 +366,61 @@ test("fix: squash and format-patch refuse, as pr does, while an example is unsee
     cleanup();
   }
 });
+
+test("fix: format-patch checks the --head it writes, not the checked-out HEAD", () => {
+  const { dir, cleanup } = repo();
+  try {
+    commit(dir, plan(["- 1: a person runs a; it prints 1."]));
+    writeFileSync(join(dir, "a.txt"), "a\n");
+    git(dir, "add", "a.txt");
+    commit(dir, "Slice 1 of 2: a prints 1\n");
+    git(dir, "switch", "-q", "-c", "seen", "feat");
+    commit(dir, "Fix: a was seen\n\nSeen 1.1: printed 1.\n");
+    // HEAD (seen) is clean; --head feat is not.
+    assert.throws(
+      () =>
+        formatPatchSeries({
+          repoDir: dir,
+          base: "origin/main",
+          head: "feat",
+          outDir: join(dir, "..", "p1"),
+          title: "Add a",
+        }),
+      /1\.1/,
+    );
+    // HEAD (feat) is unseen; --head seen is clean.
+    git(dir, "switch", "-q", "feat");
+    const out = formatPatchSeries({
+      repoDir: dir,
+      base: "origin/main",
+      head: "seen",
+      outDir: join(dir, "..", "p2"),
+      title: "Add a",
+    });
+    assert.ok(out.patches.length > 0);
+  } finally {
+    cleanup();
+  }
+});
+
+test("fix: a blank line inside the Examples list does not end it, and the next heading does", () => {
+  const { dir, cleanup } = repo();
+  try {
+    commit(
+      dir,
+      plan([
+        "- 1: a person runs a; it prints 1.",
+        "",
+        "- 2: a person runs b; it prints 2.",
+        "",
+        "Properties, per slice:",
+        "- 1: none: plain.",
+      ]),
+    );
+    commit(dir, "Slice 1 of 2: a\n\nSeen 1.1: printed 1.\n");
+    commit(dir, "Slice 2 of 2: b\n");
+    assert.deepEqual(check(dir).items, ["Example 2.1 has no Seen 2.1: line"]);
+  } finally {
+    cleanup();
+  }
+});

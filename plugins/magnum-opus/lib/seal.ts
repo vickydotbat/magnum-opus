@@ -520,6 +520,7 @@ function examplesIn(body: string): Map<number, number> | null {
   const counts = new Map<number, number>();
   for (const line of lines.slice(start + 1)) {
     if (/^\s+\S/.test(line)) continue; // a wrapped example's next line
+    if (line.trim() === "") continue; // the next heading ends the list
     const m = /^- (?:slice )?(\d+): /i.exec(line);
     if (!m) break;
     const s = Number(m[1]);
@@ -528,8 +529,13 @@ function examplesIn(body: string): Map<number, number> | null {
   return counts;
 }
 
-function refuseUnseen(sub: string, repo: string, base: string): void {
-  const unseen = unseenExamples({ repoDir: repo, base });
+function refuseUnseen(
+  sub: string,
+  repo: string,
+  base: string,
+  head = "HEAD",
+): void {
+  const unseen = unseenExamples({ repoDir: repo, base, head });
   if (unseen.ok) return;
   throw new Error(
     `${sub}: refused:\n${unseen.items.join("\n")}\n` +
@@ -1673,7 +1679,7 @@ export function formatPatchSeries(opts: {
   const head = opts.head ?? "HEAD";
   const baseSha = mustGit(repo, "rev-parse", opts.base);
   const headSha = mustGit(repo, "rev-parse", head);
-  refuseUnseen("format-patch", repo, opts.base);
+  refuseUnseen("format-patch", repo, opts.base, head);
   const commits = readBranchCommits(repo, baseSha, headSha);
   const tickets = normalizeCloses([
     ...discoverBranchTickets({ repoDir: repo, base: opts.base, head }),
