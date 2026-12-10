@@ -1102,3 +1102,17 @@ test("verify-claims reads claims from a file, and steers a file path given as --
     cleanup();
   }
 });
+
+test("prepare names the fix commit's title form, even in a repo that declares none", () => {
+  const { dir, cleanup } = makeTempRepo({ bare: false });
+  try {
+    const r = runAssay(["prepare", "--repo", dir]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(
+      JSON.parse(r.stdout).leads.commitConvention,
+      "Fix: <what broke>",
+    );
+  } finally {
+    cleanup();
+  }
+});
