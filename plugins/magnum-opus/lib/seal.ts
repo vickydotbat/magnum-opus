@@ -519,7 +519,8 @@ function examplesIn(body: string): Map<number, number> | null {
   if (start === -1) return null;
   const counts = new Map<number, number>();
   for (const line of lines.slice(start + 1)) {
-    const m = /^- (\d+): /.exec(line);
+    if (/^\s+\S/.test(line)) continue; // a wrapped example's next line
+    const m = /^- (?:slice )?(\d+): /i.exec(line);
     if (!m) break;
     const s = Number(m[1]);
     counts.set(s, (counts.get(s) ?? 0) + 1);

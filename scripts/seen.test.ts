@@ -309,3 +309,21 @@ test("property: the check passes exactly when each example of each built slice h
     }
   }
 });
+
+test("fix: wrapped examples and the '- slice <n>:' form each count as one example", () => {
+  const { dir, cleanup } = repo();
+  try {
+    commit(
+      dir,
+      plan([
+        "- 1: a person runs a; the terminal shows",
+        "  1 on one line.",
+        "- slice 1: a person runs a twice; it shows 1 twice.",
+      ]),
+    );
+    commit(dir, "Slice 1 of 2: a\n\nSeen 1.2: showed 1 twice.\n");
+    assert.deepEqual(check(dir).items, ["Example 1.1 has no Seen 1.1: line"]);
+  } finally {
+    cleanup();
+  }
+});
