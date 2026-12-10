@@ -4,12 +4,13 @@
 // it, or refused with the same steer when it cannot be rewritten safely.
 // It reads the command's form and the repository's state, nothing else.
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
 import {
   git as runGit,
   type Holder,
+  ignoreWorktrees,
   listWorktrees,
   noteMade,
   quote,
@@ -629,14 +630,6 @@ function worktrees(top: string): Map<string, string> {
   return map;
 }
 
-function exclude(top: string) {
-  if (git(top, "check-ignore", "-q", `${FOLDER}/x`).ok) return;
-  const common =
-    git(top, "rev-parse", "--path-format=absolute", "--git-common-dir").out;
-  mkdirSync(join(common, "info"), { recursive: true });
-  appendFileSync(join(common, "info", "exclude"), `${FOLDER}/\n`);
-}
-
 // The cap on a fetch of the default branch; each hook that fetches has 20 s.
 export const FETCH_MS = 8000;
 
@@ -947,6 +940,7 @@ export function decide(
   cwd: string,
   options: Options = {},
 ): Decision {
+  ignoreWorktrees(cwd);
   const ctx: WtExecContext = { pendingMade: [], wtEnvDrifted: false };
   const d = decideInner(command, cwd, options, ctx, true);
   if (d.kind === "pass" && options.who && ctx.pendingMade.length > 0) {
@@ -1772,7 +1766,7 @@ function rewrite(
       ),
     };
   }
-  exclude(top);
+  ignoreWorktrees(top, true);
   try {
     sweep(top, { fetch: false, deadline: Date.now() + 2000 }); // landed worktrees go first
   } catch {
