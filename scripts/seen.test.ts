@@ -14,7 +14,11 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { unseenExamples } from "../plugins/magnum-opus/lib/seal.ts";
+import {
+  formatPatchSeries,
+  squashBranch,
+  unseenExamples,
+} from "../plugins/magnum-opus/lib/seal.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const runTs = join(root, "plugins/magnum-opus/lib/run-ts");
@@ -323,6 +327,41 @@ test("fix: wrapped examples and the '- slice <n>:' form each count as one exampl
     );
     commit(dir, "Slice 1 of 2: a\n\nSeen 1.2: showed 1 twice.\n");
     assert.deepEqual(check(dir).items, ["Example 1.1 has no Seen 1.1: line"]);
+  } finally {
+    cleanup();
+  }
+});
+
+test("fix: squash and format-patch refuse, as pr does, while an example is unseen", () => {
+  const { dir, cleanup } = repo();
+  try {
+    commit(dir, plan(["- 1: a person runs a; it prints 1."]));
+    writeFileSync(join(dir, "a.txt"), "a\n");
+    git(dir, "add", "a.txt");
+    commit(dir, "Slice 1 of 2: a prints 1\n\nRemains: example 1 live\n");
+    const head = git(dir, "rev-parse", "HEAD");
+    assert.throws(
+      () =>
+        squashBranch({
+          repoDir: dir,
+          base: "origin/main",
+          branch: "feat",
+          title: "Add a",
+          body: "Adds a.",
+        }),
+      /1\.1/,
+    );
+    assert.equal(git(dir, "rev-parse", "HEAD"), head, "squash left HEAD alone");
+    assert.throws(
+      () =>
+        formatPatchSeries({
+          repoDir: dir,
+          base: "origin/main",
+          outDir: join(dir, "..", "patches"),
+          title: "Add a",
+        }),
+      /1\.1/,
+    );
   } finally {
     cleanup();
   }

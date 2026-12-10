@@ -528,6 +528,15 @@ function examplesIn(body: string): Map<number, number> | null {
   return counts;
 }
 
+function refuseUnseen(sub: string, repo: string, base: string): void {
+  const unseen = unseenExamples({ repoDir: repo, base });
+  if (unseen.ok) return;
+  throw new Error(
+    `${sub}: refused:\n${unseen.items.join("\n")}\n` +
+      "Run each example for real and quote it on a Seen line, or leave it out with a Pivot.",
+  );
+}
+
 // Each example of each built slice needs a "Seen <slice>.<n>:" line in a
 // commit after the Plan, or a Pivot's "Left out <slice>.<n>:" line, and each
 // Unknown in the Plan's Risks needs an "Answered <n>:" line. A Pivot with an
@@ -666,6 +675,7 @@ export function squashBranch(opts: {
   const repo = resolve(opts.repoDir);
   assertSafeGitRef(opts.base, "--base");
   assertSafeGitRef(opts.branch, "--branch");
+  refuseUnseen("squash", repo, opts.base);
   const title = stripAgentSignOff(opts.title);
   const ticketSets = discoverBranchTicketSets({
     repoDir: repo,
@@ -923,13 +933,7 @@ export function openPrAndWait(opts: {
       );
     }
   }
-  const unseen = unseenExamples({ repoDir: repo, base: opts.base });
-  if (!unseen.ok) {
-    throw new Error(
-      `pr: refused before the pull request:\n${unseen.items.join("\n")}\n` +
-        "Run each example for real and quote it on a Seen line, or leave it out with a Pivot.",
-    );
-  }
+  refuseUnseen("pr", repo, opts.base);
   const title = stripAgentSignOff(opts.title);
   const commits = readBranchCommits(repo, opts.base, "HEAD");
   const squashedTickets = commits.length === 1
@@ -1669,6 +1673,7 @@ export function formatPatchSeries(opts: {
   const head = opts.head ?? "HEAD";
   const baseSha = mustGit(repo, "rev-parse", opts.base);
   const headSha = mustGit(repo, "rev-parse", head);
+  refuseUnseen("format-patch", repo, opts.base);
   const commits = readBranchCommits(repo, baseSha, headSha);
   const tickets = normalizeCloses([
     ...discoverBranchTickets({ repoDir: repo, base: opts.base, head }),
