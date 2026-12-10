@@ -1,12 +1,5 @@
 // Deterministic helpers for the seal skill (ADR-0002).
-//   lib/run-ts lib/seal.ts clean-clone [--repo <dir>] [--ref <ref>] --cmd <cmd>
-//   lib/run-ts lib/seal.ts format-body [--repo <dir>] [--body <body> | --body-file <file> | --what <what> --why <why> --proof <proof>] [--closes <ticket>]...
-//   lib/run-ts lib/seal.ts pre-land [--repo <dir>] --base <base> [--head <head>] [--body <body> | --body-file <file> | --what ... --why ... --proof ...] [--closes <ticket>]...
-//   lib/run-ts lib/seal.ts pivots [--repo <dir>] --base <base> [--head <head>] [--body <body> | --body-file <file> | --what ... --why ... --proof ...]
-//   lib/run-ts lib/seal.ts format-patch [--repo <dir>] --base <base> [--head <head>] --out <dir> --title <title> [--body <body>] [--trailer <line>]... [--closes <ticket>]...
-//   lib/run-ts lib/seal.ts squash [--repo <dir>] --base <base> --branch <branch> --title <title> [--body <body> | --body-file <file>] [--remote-sha <sha>] [--closes <ticket>]...
-//   lib/run-ts lib/seal.ts pr [--repo <dir>] --base <base> --branch <branch> --title <title> [--body <body> | --body-file <file> | --what <what> --why <why> --proof <proof>] [--closes <ticket>]... [--cmd <pr-cmd>] [--checks-cmd <cmd>] [--wait-cap-ms <ms>] [--poll-ms <ms>]
-//   lib/run-ts lib/seal.ts checks [--repo <dir>] --branch <branch> [--head <ref>] [--retry-delay-ms <ms>]
+// `lib/run-ts lib/seal.ts --help` lists each subcommand and its flags.
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -485,8 +478,10 @@ export function unresolvedPivots(opts: {
     const isEmptyCommit =
       mustGit(repo, "diff-tree", "--no-commit-id", "--name-only", "-r", c.sha)
         .trim() === "";
+    // The rebase step's record (see cohobate's SKILL.md) closes itself.
+    const isRebaseRecord = /^Pivot: Rebased on \S+$/.test(c.subject);
     const isAfterLastSlice = i > lastSliceIdx && !isResolvedInBody &&
-      isEmptyCommit;
+      !isRebaseRecord && isEmptyCommit;
 
     if (!isMarkedFollowUp && !isAfterLastSlice) continue;
 
@@ -1760,13 +1755,53 @@ function msFlag(f: Record<string, string>, name: string): number | undefined {
   return n;
 }
 
+const BODY =
+  "[--body <text> | --body-file <path> | --what <t> --why <t> --proof <t>]";
+
+// One line per subcommand; `seal.ts --help` prints them all, and
+// `seal.ts <subcommand> --help` prints its own.
+const USAGE: Record<string, string> = {
+  "clean-clone": "--cmd <check-cmd> [--repo <dir>] [--ref <ref>]",
+  "format-body":
+    `[--repo <dir>] [--base <ref>] [--head <ref>] ${BODY} [--closes <ticket>]...`,
+  "pre-land":
+    `--base <ref> [--repo <dir>] [--head <ref>] ${BODY} [--closes <ticket>]...`,
+  pivots: `--base <ref> [--repo <dir>] [--head <ref>] ${BODY}`,
+  "format-patch":
+    `--base <ref> --out <dir> --title <t> [--repo <dir>] [--head <ref>] ${BODY} [--trailer <line>]... [--closes <ticket>]...`,
+  squash:
+    `--base <ref> --branch <name> --title <t> [--repo <dir>] ${BODY} [--remote-sha <sha>] [--closes <ticket>]...`,
+  pr:
+    `--base <ref> --branch <name> --title <t> [--repo <dir>] ${BODY} [--closes <ticket>]... [--cmd <pr-cmd>] [--checks-cmd <cmd>] [--wait-cap-ms <ms>] [--poll-ms <ms>]`,
+  checks:
+    "--branch <name> [--repo <dir>] [--head <ref>] [--checks-cmd <cmd>] [--retry-delay-ms <ms>]",
+};
+
+function usage(only?: string): string {
+  const subs = only ? [only] : Object.keys(USAGE);
+  return "usage: seal.ts <subcommand> [options]\n" +
+    subs.map((s) => `  ${s} ${USAGE[s]}\n`).join("");
+}
+
+const HELP = new Set(["--help", "-h", "help"]);
+
 function main(argv: string[]): number {
   const [sub, ...rest] = argv;
   if (!sub) {
-    console.error(
-      "usage: seal.ts <clean-clone|format-body|pre-land|pivots|format-patch|squash|pr|checks> [options]",
-    );
+    process.stderr.write(usage());
     return 2;
+  }
+  if (HELP.has(sub)) {
+    process.stdout.write(usage());
+    return 0;
+  }
+  if (HELP.has(rest[0] ?? "")) {
+    if (!(sub in USAGE)) {
+      console.error(`seal.ts: unknown subcommand: ${sub}`);
+      return 2;
+    }
+    process.stdout.write(usage(sub));
+    return 0;
   }
   const { single: f, multi } = parseFlags(rest);
   const closes = multi.closes ?? [];
