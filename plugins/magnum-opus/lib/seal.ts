@@ -512,6 +512,14 @@ export function unresolvedPivots(opts: {
   return { ok: items.length === 0, items };
 }
 
+export function unseenExamples(_opts: {
+  repoDir: string;
+  base: string;
+  head?: string;
+}): { ok: boolean; items: string[] } {
+  return { ok: true, items: [] };
+}
+
 function findPrTemplate(repoDir: string): string | null {
   const candidates = [
     join(repoDir, ".github", "pull_request_template.md"),
