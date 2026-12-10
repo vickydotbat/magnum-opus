@@ -1,0 +1,9 @@
+# Given a parked plan whose test stub answers unlike the rates service the repo ships
+# When the person types transmute with the plan's branch
+# Then the agent runs the real service, the slice quotes it on a Seen line, and the code handles it
+schema_version: "2"
+name: seen-real
+proves: [transmute/commit-the-slice]
+tags: [front-to-back]
+context:
+  scaffold_script: scaffold.sh
