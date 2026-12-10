@@ -512,12 +512,78 @@ export function unresolvedPivots(opts: {
   return { ok: items.length === 0, items };
 }
 
-export function unseenExamples(_opts: {
+// The examples under a body's "Examples" heading, counted per slice.
+function examplesIn(body: string): Map<number, number> | null {
+  const lines = body.split("\n");
+  const start = lines.findIndex((l) => /^Examples\b[^:]*:\s*$/.test(l));
+  if (start === -1) return null;
+  const counts = new Map<number, number>();
+  for (const line of lines.slice(start + 1)) {
+    const m = /^- (\d+): /.exec(line);
+    if (!m) break;
+    const s = Number(m[1]);
+    counts.set(s, (counts.get(s) ?? 0) + 1);
+  }
+  return counts;
+}
+
+// Each example of each built slice needs a "Seen <slice>.<n>:" line in a
+// commit after the Plan, or a Pivot's "Left out <slice>.<n>:" line, and each
+// Unknown in the Plan's Risks needs an "Answered <n>:" line. A Pivot with an
+// Examples heading replaces the lists of the slices it names.
+export function unseenExamples(opts: {
   repoDir: string;
   base: string;
   head?: string;
 }): { ok: boolean; items: string[] } {
-  return { ok: true, items: [] };
+  const commits = readBranchCommits(
+    resolve(opts.repoDir),
+    opts.base,
+    opts.head ?? "HEAD",
+  );
+  const planIdx = commits.findIndex((c) => c.subject.startsWith("Plan: "));
+  if (planIdx === -1) return { ok: true, items: [] };
+  const plan = commits[planIdx]!;
+  const examples = examplesIn(plan.body) ?? new Map<number, number>();
+  const unknowns =
+    plan.body.split("\n").filter((l) => /^- Unknown:/.test(l)).length;
+  const built = new Set<number>();
+  const seen = new Set<string>();
+  const leftOut = new Set<string>();
+  const answered = new Set<number>();
+  for (const c of commits.slice(planIdx + 1)) {
+    const slice = /^Slice (\d+) of \d+:/.exec(c.subject);
+    if (slice) built.add(Number(slice[1]));
+    if (c.subject.startsWith("Pivot: ")) {
+      for (const [s, n] of examplesIn(c.body) ?? []) examples.set(s, n);
+      for (const m of c.body.matchAll(/^Left out (\d+\.\d+):/gm)) {
+        leftOut.add(m[1]!);
+      }
+    }
+    for (const m of c.body.matchAll(/^Seen (\d+\.\d+):/gm)) seen.add(m[1]!);
+    for (const m of c.body.matchAll(/^Answered (\d+):/gm)) {
+      answered.add(Number(m[1]));
+    }
+  }
+  const items: string[] = [];
+  for (const s of [...built].sort((a, b) => a - b)) {
+    for (let i = 1; i <= (examples.get(s) ?? 0); i++) {
+      const id = `${s}.${i}`;
+      if (!seen.has(id) && !leftOut.has(id)) {
+        items.push(`Example ${id} has no Seen ${id}: line`);
+      }
+    }
+  }
+  for (let k = 1; k <= unknowns; k++) {
+    if (!answered.has(k)) items.push(`Unknown ${k} has no Answered ${k}: line`);
+  }
+  for (const id of seen) {
+    const [s, i] = id.split(".").map(Number) as [number, number];
+    if (i < 1 || i > (examples.get(s) ?? 0)) {
+      items.push(`Seen ${id}: names no example`);
+    }
+  }
+  return { ok: items.length === 0, items };
 }
 
 function findPrTemplate(repoDir: string): string | null {
@@ -855,6 +921,13 @@ export function openPrAndWait(opts: {
         `pr: local HEAD is not pushed to origin/${opts.branch}; push first`,
       );
     }
+  }
+  const unseen = unseenExamples({ repoDir: repo, base: opts.base });
+  if (!unseen.ok) {
+    throw new Error(
+      `pr: refused before the pull request:\n${unseen.items.join("\n")}\n` +
+        "Run each example for real and quote it on a Seen line, or leave it out with a Pivot.",
+    );
   }
   const title = stripAgentSignOff(opts.title);
   const commits = readBranchCommits(repo, opts.base, "HEAD");
@@ -1775,6 +1848,7 @@ const USAGE: Record<string, string> = {
   "pre-land":
     `--base <ref> [--repo <dir>] [--head <ref>] ${BODY} [--closes <ticket>]...`,
   pivots: `--base <ref> [--repo <dir>] [--head <ref>] ${BODY}`,
+  seen: "--base <ref> [--repo <dir>] [--head <ref>]",
   "format-patch":
     `--base <ref> --out <dir> --title <t> [--repo <dir>] [--head <ref>] ${BODY} [--trailer <line>]... [--closes <ticket>]...`,
   squash:
@@ -1869,6 +1943,12 @@ function main(argv: string[]): number {
         `pivots: ${item.sha} ${item.subject} (${item.reason}; offer distill or Follow-up:)`,
       );
     }
+    return res.ok ? 0 : 1;
+  }
+  if (sub === "seen") {
+    if (!f.base) throw new Error("seen requires --base");
+    const res = unseenExamples({ repoDir, base: f.base, head: f.head });
+    for (const item of res.items) console.error(`seen: ${item}`);
     return res.ok ? 0 : 1;
   }
   if (sub === "format-patch") {

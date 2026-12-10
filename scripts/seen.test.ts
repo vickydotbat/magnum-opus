@@ -57,7 +57,18 @@ function commit(dir: string, msg: string) {
   const r = spawnSync(
     "git",
     ["-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-F", "-"],
-    { cwd: dir, input: msg, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "T", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "T", GIT_COMMITTER_EMAIL: "t@example.invalid" } },
+    {
+      cwd: dir,
+      input: msg,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "T",
+        GIT_AUTHOR_EMAIL: "t@example.invalid",
+        GIT_COMMITTER_NAME: "T",
+        GIT_COMMITTER_EMAIL: "t@example.invalid",
+      },
+    },
   );
   if (r.status !== 0) throw new Error(r.stderr);
 }
@@ -84,10 +95,24 @@ function check(dir: string) {
 function pr(dir: string, binDir: string) {
   return spawnSync(
     runTs,
-    [sealScript, "pr", "--repo", dir, "--base", "origin/main", "--branch",
-      "feat", "--title", "Add a", "--body",
-      "Adds a.\n\nRemains: example 1 on a live pull request\n"],
-    { encoding: "utf8", env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` } },
+    [
+      sealScript,
+      "pr",
+      "--repo",
+      dir,
+      "--base",
+      "origin/main",
+      "--branch",
+      "feat",
+      "--title",
+      "Add a",
+      "--body",
+      "Adds a.\n\nRemains: example 1 on a live pull request\n",
+    ],
+    {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
+    },
   );
 }
 
@@ -111,7 +136,10 @@ esac
 
 function remainsBranch(dir: string) {
   commit(dir, plan(["- 1: a person runs a; it prints 1."]));
-  commit(dir, "Slice 1 of 2: a prints 1\n\nRemains: example 1 on a live pull request\n");
+  commit(
+    dir,
+    "Slice 1 of 2: a prints 1\n\nRemains: example 1 on a live pull request\n",
+  );
 }
 
 test("example 2.1: seal stops before the pull request and names example 1.1 when a slice says Remains", () => {
@@ -134,7 +162,10 @@ test("example 2.2: a Seen 1.1 line in a later Fix commit lets seal open the pull
   const { dir, cleanup } = repo();
   try {
     remainsBranch(dir);
-    commit(dir, "Fix: see a on the live pull request\n\nSeen 1.1: the live pull request showed 1.\n");
+    commit(
+      dir,
+      "Fix: see a on the live pull request\n\nSeen 1.1: the live pull request showed 1.\n",
+    );
     git(dir, "push", "-q", "-u", "origin", "feat");
     const { binDir, log } = fakeGh(dir);
     const r = pr(dir, binDir);
@@ -148,7 +179,13 @@ test("example 2.2: a Seen 1.1 line in a later Fix commit lets seal open the pull
 test("edge: an Unknown needs an Answered line; None unknown needs none", () => {
   const { dir, cleanup } = repo();
   try {
-    commit(dir, plan(["- 1: a prints 1."], "- Unknown: whether a runs here.\n- Foreseen: b."));
+    commit(
+      dir,
+      plan(
+        ["- 1: a prints 1."],
+        "- Unknown: whether a runs here.\n- Foreseen: b.",
+      ),
+    );
     commit(dir, "Slice 1 of 2: a\n\nSeen 1.1: printed 1.\n");
     assert.deepEqual(check(dir).items, ["Unknown 1 has no Answered 1: line"]);
     commit(dir, "Fix: answer\n\nAnswered 1: yes, it runs.\n");
@@ -170,7 +207,10 @@ test("edge: a Pivot that adds or renumbers a slice's examples replaces that slic
   const { dir, cleanup } = repo();
   try {
     commit(dir, plan(["- 1: a prints 1.", "- 2: b prints 2."]));
-    commit(dir, "Pivot: a also takes a flag\n\nExamples, one behaviour each:\n- 1: a --flag prints 9.\n- 1: a prints 1.\n");
+    commit(
+      dir,
+      "Pivot: a also takes a flag\n\nExamples, one behaviour each:\n- 1: a --flag prints 9.\n- 1: a prints 1.\n",
+    );
     commit(dir, "Slice 1 of 2: a\n\nSeen 1.1: printed 9.\n");
     assert.deepEqual(check(dir).items, ["Example 1.2 has no Seen 1.2: line"]);
   } finally {
@@ -182,7 +222,10 @@ test("edge: a Seen line for an example that does not exist is named", () => {
   const { dir, cleanup } = repo();
   try {
     commit(dir, plan(["- 1: a prints 1."]));
-    commit(dir, "Slice 1 of 2: a\n\nSeen 1.1: printed 1.\nSeen 1.4: nothing.\n");
+    commit(
+      dir,
+      "Slice 1 of 2: a\n\nSeen 1.1: printed 1.\nSeen 1.4: nothing.\n",
+    );
     assert.deepEqual(check(dir).items, ["Seen 1.4: names no example"]);
   } finally {
     cleanup();
@@ -211,7 +254,10 @@ test("edge: a Pivot leaving an example out clears it", () => {
   const { dir, cleanup } = repo();
   try {
     commit(dir, plan(["- 1: a prints 1.", "- 1: a runs live."]));
-    commit(dir, "Pivot: a's live run left out\n\nLeft out 1.2: no live service here; kept the stub test.\n");
+    commit(
+      dir,
+      "Pivot: a's live run left out\n\nLeft out 1.2: no live service here; kept the stub test.\n",
+    );
     commit(dir, "Slice 1 of 2: a\n\nSeen 1.1: printed 1.\n");
     assert.deepEqual(check(dir), { ok: true, items: [] });
   } finally {
@@ -243,12 +289,21 @@ test("property: the check passes exactly when each example of each built slice h
           const p = r();
           if (p < 0.5) lines.push(`Seen ${s}.${i}: saw it.`);
           else if (p < 0.7) {
-            commit(dir, `Pivot: ${s}.${i} left out\n\nLeft out ${s}.${i}: cannot run here.\n`);
+            commit(
+              dir,
+              `Pivot: ${s}.${i} left out\n\nLeft out ${s}.${i}: cannot run here.\n`,
+            );
           } else expectOk = false;
         }
         commit(dir, `Slice ${s} of 2: s${s}\n\n${lines.join("\n")}\n`);
       }
-      assert.equal(check(dir).ok, expectOk, `round ${round}: ${git(dir, "log", "--format=%B", "origin/main..HEAD")}`);
+      assert.equal(
+        check(dir).ok,
+        expectOk,
+        `round ${round}: ${
+          git(dir, "log", "--format=%B", "origin/main..HEAD")
+        }`,
+      );
     } finally {
       cleanup();
     }
