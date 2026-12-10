@@ -21,7 +21,7 @@ import {
 import { dirname, join, sep } from "node:path";
 import process from "node:process";
 import { guardOff } from "./opt-out.ts";
-import { git as runGit, listWorktrees } from "./worktrees.ts";
+import { git as runGit, ignoreWorktrees, listWorktrees } from "./worktrees.ts";
 
 export const FOLDER = ".worktrees";
 const FOLDERS = [FOLDER, join(".claude", "worktrees")];
@@ -138,6 +138,7 @@ export function sweep(
   opts: { fetch: boolean; deadline: number },
 ): Swept {
   if (guardOff(cwd)) return { removed: [] };
+  ignoreWorktrees(cwd);
   until = opts.deadline;
   try {
     return sweepUntil(cwd, opts.fetch);

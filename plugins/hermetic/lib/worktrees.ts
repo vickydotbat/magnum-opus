@@ -1,10 +1,17 @@
 // Worktree discovery and per-session created-worktree memory for hermetic.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import process from "node:process";
+import { guardOff } from "./opt-out.ts";
 
 const BUDGET_MS = 5000;
 
@@ -26,6 +33,41 @@ export function git(
     env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
   });
   return { ok: r.status === 0, out: (r.stdout ?? "").trim() };
+}
+
+// Keeps .worktrees/ out of git status in the clone holding cwd, however its
+// worktrees were made, with a line in the clone's own info/exclude, never a
+// tracked file. Only when the folder exists, or will (now), and nothing ignores
+// it yet; never in a bare repo or one with hermetic turned off. Never throws.
+export function ignoreWorktrees(cwd: string, now = false): void {
+  try {
+    const r = git(cwd, [
+      "rev-parse",
+      "--path-format=absolute",
+      "--git-common-dir",
+      "--is-bare-repository",
+    ]);
+    const [common, bare] = r.out.split("\n");
+    if (!r.ok || !common || bare === "true" || basename(common) !== ".git") {
+      return;
+    }
+    const top = dirname(common);
+    if (!now && !existsSync(join(top, ".worktrees"))) return;
+    if (guardOff(top)) return;
+    if (git(top, ["check-ignore", "-q", ".worktrees/x"]).ok) return;
+    const file = join(common, "info", "exclude");
+    mkdirSync(dirname(file), { recursive: true });
+    let old = "";
+    try {
+      old = readFileSync(file, "utf8");
+    } catch {
+      // no exclude file yet
+    }
+    const sep = old && !old.endsWith("\n") ? "\n" : "";
+    appendFileSync(file, `${sep}.worktrees/\n`);
+  } catch {
+    // fail open: an exclude hermetic cannot write never blocks the agent
+  }
 }
 
 export type Worktree = {
