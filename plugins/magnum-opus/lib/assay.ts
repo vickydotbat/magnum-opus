@@ -1073,7 +1073,17 @@ if (
     const rawText = claimsFile
       ? readFileSync(claimsFile, "utf8")
       : (claimsJson ?? "[]");
-    const parsed = JSON.parse(rawText);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      console.error(
+        claimsFile
+          ? `verify-claims: ${claimsFile} does not hold JSON claims.`
+          : "verify-claims: --claims-json takes the claims as JSON text; for a file of claims, use --claims <file>.",
+      );
+      process.exit(2);
+    }
     const claims = Array.isArray(parsed) ? parsed : [];
     const res = verifyClaims({ repoDir, claims, runRepro, timeoutMs });
     console.log(JSON.stringify(res, null, 2));

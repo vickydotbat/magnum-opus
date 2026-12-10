@@ -1056,3 +1056,49 @@ test("test-audit flags layout-lock-test: added tests banning a literal repo path
     cleanup();
   }
 });
+
+test("verify-claims reads claims from a file, and steers a file path given as --claims-json", () => {
+  const { dir, cleanup } = makeTempRepo({ bare: false });
+  try {
+    writeFileSync(
+      join(dir, "a.ts"),
+      "export const a = 1;\nexport const b = 2;\n",
+    );
+    git(dir, "add", "a.ts");
+    git(dir, "commit", "-m", "Add a.ts");
+    const claimsFile = join(dir, "..", `claims-${process.pid}.json`);
+    writeFileSync(
+      claimsFile,
+      JSON.stringify([{
+        file: "a.ts",
+        line: 2,
+        severity: "blocker",
+        message: "m",
+      }]),
+    );
+    try {
+      const r = runAssay([
+        "verify-claims",
+        "--repo",
+        dir,
+        "--claims",
+        claimsFile,
+      ]);
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(JSON.parse(r.stdout).accepted.length, 1);
+      const wrong = runAssay([
+        "verify-claims",
+        "--repo",
+        dir,
+        "--claims-json",
+        claimsFile,
+      ]);
+      assert.equal(wrong.status, 2, wrong.stdout);
+      assert.match(wrong.stderr, /use --claims <file>/);
+    } finally {
+      rmSync(claimsFile, { force: true });
+    }
+  } finally {
+    cleanup();
+  }
+});

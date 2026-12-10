@@ -1,9 +1,8 @@
 // The front-to-back run's state and its push check. scripts/eval
 // --front-to-back runs each plugin's front-to-back cases on a commit's own
 // plugins, exported from the commit, and records a pass for that commit's
-// plugins tree in the repo's git folder. A push that changes a plugin's hooks
-// or lib then goes through only when a pass is recorded for the plugins tree
-// it pushes.
+// plugins tree in the repo's git folder. A push of new commits then goes
+// through only when a pass is recorded for the plugins tree it pushes.
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -19,9 +18,6 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import process from "node:process";
 
-// The paths whose change waits for a run: each plugin's hooks, its lib, and
-// Antigravity's hooks.json at the plugin's root.
-export const TRIGGER = /^plugins\/[^/]+\/(hooks\/|lib\/|hooks\.json$)/;
 const ZERO = /^0+$/;
 const MARK =
   "# magnum-opus front-to-back push check: scripts/check wrote it, and rewrites it only while this line stays.";
