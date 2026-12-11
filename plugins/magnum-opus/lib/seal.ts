@@ -529,6 +529,21 @@ function examplesIn(body: string): Map<number, number> | null {
   return counts;
 }
 
+// The numbered slices under a body's "Slices" heading, or null with none.
+function slicesIn(body: string): number | null {
+  const lines = body.split("\n");
+  const start = lines.findIndex((l) => /^Slices\b[^:]*:\s*$/.test(l));
+  if (start === -1) return null;
+  let n = 0;
+  for (const line of lines.slice(start + 1)) {
+    if (/^\s+\S/.test(line)) continue; // a wrapped slice's next line
+    const m = /^(\d+)\. /.exec(line);
+    if (!m) break;
+    n = Math.max(n, Number(m[1]));
+  }
+  return n;
+}
+
 function refuseUnseen(
   sub: string,
   repo: string,
@@ -543,10 +558,12 @@ function refuseUnseen(
   );
 }
 
-// Each example of each built slice needs a "Seen <slice>.<n>:" line in a
-// commit after the Plan, or a Pivot's "Left out <slice>.<n>:" line, and each
-// Unknown in the Plan's Risks needs an "Answered <n>:" line. A Pivot with an
-// Examples heading replaces the lists of the slices it names.
+// Each planned slice needs a "Slice <n> of" commit, or a Pivot's
+// "Left out <slice>.<n>:" line for each of its examples. Each example of each
+// built slice needs a "Seen <slice>.<n>:" line in a commit after the Plan, or
+// a Left out line, and each Unknown in the Plan's Risks needs an
+// "Answered <n>:" line. A Pivot with an Examples or Slices heading replaces
+// the lists of the slices it names, or the slice count.
 export function unseenExamples(opts: {
   repoDir: string;
   base: string;
@@ -561,6 +578,7 @@ export function unseenExamples(opts: {
   if (planIdx === -1) return { ok: true, items: [] };
   const plan = commits[planIdx]!;
   const examples = examplesIn(plan.body) ?? new Map<number, number>();
+  let planned = slicesIn(plan.body) ?? 0;
   const unknowns =
     plan.body.split("\n").filter((l) => /^- Unknown:/.test(l)).length;
   const built = new Set<number>();
@@ -572,6 +590,7 @@ export function unseenExamples(opts: {
     if (slice) built.add(Number(slice[1]));
     if (c.subject.startsWith("Pivot: ")) {
       for (const [s, n] of examplesIn(c.body) ?? []) examples.set(s, n);
+      planned = slicesIn(c.body) ?? planned;
       for (const m of c.body.matchAll(/^Left out (\d+\.\d+):/gm)) {
         leftOut.add(m[1]!);
       }
@@ -582,6 +601,24 @@ export function unseenExamples(opts: {
     }
   }
   const items: string[] = [];
+  const total = Math.max(planned, ...examples.keys(), ...built);
+  for (let s = 1; s <= total; s++) {
+    if (built.has(s)) continue;
+    const n = examples.get(s) ?? 0;
+    const missing = Array.from({ length: n }, (_, i) => `${s}.${i + 1}`)
+      .filter((id) => !leftOut.has(id));
+    if (n === 0) {
+      items.push(
+        `Slice ${s} has no Slice ${s} of ${total}: commit and no example to leave out: build it`,
+      );
+    } else if (missing.length > 0) {
+      items.push(
+        `Slice ${s} has no Slice ${s} of ${total}: commit: build it, or leave out each of its examples (Left out ${
+          missing.join(", ")
+        })`,
+      );
+    }
+  }
   for (const s of [...built].sort((a, b) => a - b)) {
     for (let i = 1; i <= (examples.get(s) ?? 0); i++) {
       const id = `${s}.${i}`;
