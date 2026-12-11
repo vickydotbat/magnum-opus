@@ -714,3 +714,34 @@ test("edge 4: a failing command's quoted output is cut to its last 300 character
     cleanup();
   }
 });
+
+test("fix: --timeout-ms 0 is refused as a usage error, not run as an instant timeout", () => {
+  const { dir, cleanup } = repo();
+  try {
+    oneExample(dir, "Seen 1.1: `true` printed nothing.");
+    const r = seenRun(dir, "--timeout-ms", "0");
+    assert.notEqual(r.status, 0, r.stderr);
+    assert.match(r.stderr, /--timeout-ms must be a positive/);
+    assert.doesNotMatch(r.stderr, /timed out/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("fix: a Seen command cannot push from the clean clone into the repo it checks", () => {
+  const { dir, cleanup } = repo();
+  try {
+    oneExample(
+      dir,
+      "Seen 1.1: `git push -q origin HEAD:refs/heads/leak` pushed.",
+    );
+    seenRun(dir);
+    assert.equal(
+      git(dir, "branch", "--list", "leak"),
+      "",
+      "the clone pushed back",
+    );
+  } finally {
+    cleanup();
+  }
+});

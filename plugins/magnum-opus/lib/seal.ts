@@ -694,6 +694,8 @@ export async function rerunSeen(opts: {
   try {
     mustGit(repo, "clone", "--quiet", repo, cloneDir);
     mustGit(cloneDir, "checkout", "--quiet", "--detach", sha);
+    // No remote: a Seen command cannot write back to the repo it checks.
+    mustGit(cloneDir, "remote", "remove", "origin");
     for (const [i, [id, cmd]] of todo.entries()) {
       const out = join(tmp, `out-${i}`);
       const r = await runInGroup(cmd, cloneDir, out, timeoutMs);
@@ -1995,11 +1997,19 @@ function resolveBody(
   return undefined;
 }
 
-function msFlag(f: Record<string, string>, name: string): number | undefined {
+function msFlag(
+  f: Record<string, string>,
+  name: string,
+  min = 0,
+): number | undefined {
   if (f[name] === undefined) return undefined;
   const n = Number(f[name]);
-  if (!Number.isFinite(n) || n < 0) {
-    throw new Error(`--${name} must be a non-negative finite number`);
+  if (!Number.isFinite(n) || n < min) {
+    throw new Error(
+      `--${name} must be a ${
+        min > 0 ? "positive" : "non-negative"
+      } finite number`,
+    );
   }
   return n;
 }
@@ -2122,7 +2132,7 @@ function main(argv: string[]): number | Promise<number> {
       repoDir,
       base: f.base,
       head: f.head,
-      timeoutMs: msFlag(f, "timeout-ms"),
+      timeoutMs: msFlag(f, "timeout-ms", 1),
     }).then((rerun) => {
       for (const item of rerun.items) console.error(`seen: ${item}`);
       return rerun.ok ? 0 : 1;
