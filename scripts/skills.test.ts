@@ -444,3 +444,12 @@ test("red-for-behavior Slice 5: transmute and assay share the layout-lock and ta
   }
   assert.match(assay, /layout-lock-test/);
 });
+
+test("distill skill stays within 891 words", () => {
+  const distill = readFileSync(
+    join(root, "plugins", "magnum-opus", "skills", "distill", "SKILL.md"),
+    "utf8",
+  );
+  const words = (s: string) => s.trim().split(/\s+/).length;
+  assert.ok(words(distill) <= 891, `distill words: ${words(distill)}`);
+});
