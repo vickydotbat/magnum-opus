@@ -8,6 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { AsyncLocalStorage } from "node:async_hooks";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import type { HarnessAdapter, PluginMode } from "./adapter.ts";
@@ -38,6 +39,8 @@ export type CliOptions = {
   judgeModel?: string;
   judgeCmd?: string;
   judgeConcurrency: number;
+  // How many cases run at once. The front-to-back run defaults it to 3.
+  concurrency: number;
   ablation: "plugin" | "variant" | "none";
   resultsDir?: string;
   keepTemp: boolean;
@@ -78,6 +81,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
   let judgeModel: string | undefined;
   let judgeCmd: string | undefined;
   let judgeConcurrency = 3;
+  let concurrency = 1;
   let ablation: "plugin" | "variant" | "none" = "none";
   let resultsDir: string | undefined;
   let keepTemp = false;
@@ -152,6 +156,16 @@ export function parseCliArgs(argv: string[]): CliOptions {
       }
       judgeConcurrency = n;
       i = res.nextIdx;
+    } else if (arg === "--concurrency" || arg.startsWith("--concurrency=")) {
+      const res = takeArgValue(argv, i, "--concurrency");
+      const n = Number(res.value);
+      if (!Number.isInteger(n) || n <= 0) {
+        throw new Error(
+          `--concurrency must be a positive integer, got '${res.value}'`,
+        );
+      }
+      concurrency = n;
+      i = res.nextIdx;
     } else if (arg === "--ablation" || arg.startsWith("--ablation=")) {
       const res = takeArgValue(argv, i, "--ablation");
       if (
@@ -184,6 +198,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     judgeModel,
     judgeCmd,
     judgeConcurrency,
+    concurrency,
     ablation,
     resultsDir,
     keepTemp,
@@ -236,7 +251,7 @@ function getAdapter(name: string): HarnessAdapter {
 
 function printUsage(): void {
   console.log(
-    "usage: scripts/eval [--plugin <name>] [--case <name>] [--tag <tag>] [--harness agy|claude] [--model <slug>] [--runs <n>] [--judge harness|cmd] [--judge-model <slug>] [--judge-cmd <cmd>] [--judge-concurrency <n>] [--ablation plugin|variant|none] [--results-dir <dir>] [--keep-temp] [--front-to-back]",
+    "usage: scripts/eval [--plugin <name>] [--case <name>] [--tag <tag>] [--harness agy|claude] [--model <slug>] [--runs <n>] [--judge harness|cmd] [--judge-model <slug>] [--judge-cmd <cmd>] [--judge-concurrency <n>] [--concurrency <n>] [--ablation plugin|variant|none] [--results-dir <dir>] [--keep-temp] [--front-to-back]",
   );
 }
 
@@ -727,6 +742,49 @@ let failedCases: string[] = [];
 const RERUNS = 2;
 
 const HARNESSES = ["agy", "claude"];
+// How many front-to-back cases run at once when --concurrency is not given.
+const FRONT_TO_BACK_CONCURRENCY = 3;
+
+// Runs work on each item, at most limit at once, and waits for them all.
+export async function eachAtMost<T>(
+  items: T[],
+  limit: number,
+  work: (item: T, i: number) => Promise<void>,
+): Promise<void> {
+  let next = 0;
+  const lane = async () => {
+    while (next < items.length) {
+      const i = next++;
+      await work(items[i]!, i);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, lane),
+  );
+}
+
+// Console lines written while fn runs, held and printed together when it
+// ends, so cases that run at once do not interleave their lines.
+const held = new AsyncLocalStorage<string[]>();
+let holding = 0;
+let rawLog = console.log;
+export async function buffered<T>(fn: () => Promise<T>): Promise<T> {
+  if (holding++ === 0) {
+    rawLog = console.log;
+    console.log = (...args: unknown[]) => {
+      const lines = held.getStore();
+      if (lines) lines.push(args.map(String).join(" "));
+      else rawLog(...args);
+    };
+  }
+  const lines: string[] = [];
+  try {
+    return await held.run(lines, fn);
+  } finally {
+    for (const l of lines) rawLog(l);
+    if (--holding === 0) console.log = rawLog;
+  }
+}
 
 async function runFrontToBack(argv: string[]): Promise<number> {
   if (argv.some((a) => /^--(plugin|case|tag|ablation)(=|$)/.test(a))) {
@@ -773,6 +831,9 @@ async function runFrontToBack(argv: string[]): Promise<number> {
         if (tagged.length === 0) continue;
         anyCase = true;
         const own = parseCliArgs(rest);
+        if (!rest.some((a) => /^--concurrency(=|$)/.test(a))) {
+          own.concurrency = FRONT_TO_BACK_CONCURRENCY;
+        }
         unavailable = "";
         const c = await runCli([], {
           ...own,
@@ -1067,11 +1128,16 @@ export async function runCli(
     Record<string, unknown> & { passed: boolean; mean_score: number }
   > = [];
   let allPassed = true;
-  for (const evalCase of matched) {
+  // Cases run up to options.concurrency at a time. Each case's lines print
+  // together when it ends, and its summary keeps its place in the list.
+  const runCase = async (evalCase: EvalCase, i: number): Promise<void> => {
+    const settle = (s: (typeof caseSummaries)[number]) => {
+      caseSummaries[i] = s;
+    };
     const specs = armsFor(evalCase);
     if (aborted) {
       allPassed = false;
-      caseSummaries.push({
+      settle({
         name: evalCase.name,
         group: evalCase.group,
         unrun: true,
@@ -1091,7 +1157,7 @@ export async function runCli(
           : {}),
         runs: [],
       });
-      continue;
+      return;
     }
     if (specs) {
       const [first, second] = specs;
@@ -1105,7 +1171,7 @@ export async function runCli(
       const firstArm = summarizeArm(firstReports);
       if (aborted) {
         allPassed = false;
-        caseSummaries.push({
+        settle({
           name: evalCase.name,
           group: evalCase.group,
           unrun: true,
@@ -1122,7 +1188,7 @@ export async function runCli(
           }),
           runs: [],
         });
-        continue;
+        return;
       }
       const secondReports = await runArm(
         evalCase,
@@ -1133,7 +1199,7 @@ export async function runCli(
       const secondArm = summarizeArm(secondReports);
       if (aborted) {
         allPassed = false;
-        caseSummaries.push({
+        settle({
           name: evalCase.name,
           group: evalCase.group,
           unrun: true,
@@ -1150,7 +1216,7 @@ export async function runCli(
           }),
           runs: [],
         });
-        continue;
+        return;
       }
       if (!secondArm.passed) allPassed = false;
       const delta = secondArm.mean_score - firstArm.mean_score;
@@ -1178,7 +1244,7 @@ export async function runCli(
           formatSigned(toolCallsDelta, 1)
         })`,
       );
-      caseSummaries.push({
+      settle({
         name: evalCase.name,
         group: evalCase.group,
         passed: secondArm.passed,
@@ -1207,7 +1273,7 @@ export async function runCli(
         !arm.passed && arm.outcomes.failed > 0 &&
         arm.outcomes.inconclusive === 0
       ) failedCases.push(evalCase.name);
-      caseSummaries.push({
+      settle({
         name: evalCase.name,
         group: evalCase.group,
         passed: arm.passed,
@@ -1217,7 +1283,13 @@ export async function runCli(
         runs: arm.runs,
       });
     }
-  }
+  };
+  await eachAtMost(
+    matched,
+    options.concurrency,
+    (c, i) =>
+      options.concurrency > 1 ? buffered(() => runCase(c, i)) : runCase(c, i),
+  );
 
   const outFile = join(outDir, "aggregate-result.json");
   const totalCases = caseSummaries.length;

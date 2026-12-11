@@ -20,7 +20,7 @@ A **plan** is one screen: the purpose, the slices, the flags, what is not done, 
    ```
 
    With no remote, the base is the current branch, and step 5 skips the push. Done when you hold the base, such as `origin/trunk`.
-2. **Branch**: open a worktree `<dir>` for `<name>` (2–4 kebab-case words) from `<base>` without switching the main checkout: use `wt` if configured under `.worktrees/`, else the agent's worktree tool, else `git worktree add -b <name> .worktrees/<name> <base>` and append `.worktrees/` to `.git/info/exclude`. Leave uncommitted changes in place. Run later git commands with `-C <dir>`. Done when `git -C <dir> branch --show-current` prints `<name>`.
+2. **Branch**: open a worktree `<dir>` for `<name>` (2–4 kebab-case words) from `<base>` without switching the main checkout: use `wt` if configured under `.worktrees/`, else the agent's worktree tool, else `git worktree add -b <name> .worktrees/<name> <base>` and write `*` to `.worktrees/.gitignore` so the folder ignores itself. Leave uncommitted changes in place. Run later git commands with `-C <dir>`. Done when `git -C <dir> branch --show-current` prints `<name>`.
 3. **Commit the plan**, empty, with this message on stdin:
 
    ```

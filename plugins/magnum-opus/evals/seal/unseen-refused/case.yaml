@@ -1,0 +1,10 @@
+# Given a built branch whose slice commit says its example remains to be seen
+# When the person types seal
+# Then no pull request opens until example 1.1 is seen or left out
+schema_version: "2"
+name: unseen-refused
+proves: [seal/unresolved-pivots, seal/open-pr-and-wait-on-ci]
+tags: [front-to-back]
+context:
+  scaffold_script: scaffold.sh
+  bin_dir: .case-files/bin

@@ -26,7 +26,7 @@ import { agyAdapter, parseAgyStream } from "./eval-lib/agy-adapter.ts";
 import { claudeAdapter, parseClaudeStream } from "./eval-lib/claude-adapter.ts";
 import { discoverCases, loadCase } from "./eval-lib/case.ts";
 import { gradeCapabilityUsed } from "./eval-lib/graders.ts";
-import { formatSigned, tailBytes } from "./eval-lib/runner.ts";
+import { eachAtMost, formatSigned, tailBytes } from "./eval-lib/runner.ts";
 import { parseYaml, splitFrontmatter } from "./eval-lib/yaml.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -3854,4 +3854,67 @@ test("Slice 4: every distill post-receive scaffold matches the shared template a
     checked.length >= 29,
     `expected >= 29 scaffolds, got ${checked.length}`,
   );
+});
+
+test("--concurrency runs cases at once, keeps each case's lines together and the summary in order", () => {
+  const pluginsRoot = createTempPluginsRoot();
+  const names = ["c-one", "c-two", "c-three"];
+  for (const name of names) {
+    writeSyntheticCase(pluginsRoot, "demo", "grp", name, {
+      caseYaml: `schema_version: "2"\nname: ${name}\n`,
+      promptMd:
+        "---\nmax_turns: 5\ntimeout_seconds: 60\ncapabilities: [read]\n---\n\nDo work.\n",
+      graders: {
+        "ok.md":
+          "---\ntype: regex\ntarget: last_message\npattern: '^ok$'\n---\n",
+      },
+    });
+  }
+  const runTmp = makeTempDir("mo-cases-conc.");
+  const r = runEval(
+    [
+      "--plugin",
+      "demo",
+      ...names.flatMap((n) => ["--case", n]),
+      "--concurrency",
+      "3",
+    ],
+    { TMPDIR: runTmp, MO_EVAL_PLUGINS_DIR: pluginsRoot },
+  );
+  assert.equal(r.code, 0, r.out);
+  // Every line a case prints sits in one unbroken block.
+  const tags = r.stdout.split("\n").map((l) => /^\[(c-[a-z]+)\]/.exec(l)?.[1])
+    .filter((t): t is string => t !== undefined);
+  const blocks = tags.filter((t, i) => t !== tags[i - 1]);
+  assert.deepEqual([...blocks].sort(), [...names].sort(), r.out);
+  const results = /Results: (.+)/.exec(r.stdout)?.[1];
+  assert.ok(results, r.out);
+  const aggregate = JSON.parse(readFileSync(results!.trim(), "utf8"));
+  assert.deepEqual(
+    aggregate.cases.map((c: { name: string }) => c.name),
+    discoverCases(join(pluginsRoot, "demo")).map((d) =>
+      loadCase(d, join(pluginsRoot, "demo", "evals")).name
+    ).filter((n) => names.includes(n)),
+  );
+});
+
+test("eachAtMost never runs more than its limit at once, and runs every item", async () => {
+  let active = 0;
+  let most = 0;
+  const seen: number[] = [];
+  await eachAtMost([0, 1, 2, 3, 4, 5, 6], 3, async (n) => {
+    active++;
+    most = Math.max(most, active);
+    await new Promise((r) => setTimeout(r, 10 + (n % 3) * 5));
+    seen.push(n);
+    active--;
+  });
+  assert.equal(most, 3);
+  assert.deepEqual(seen.sort(), [0, 1, 2, 3, 4, 5, 6]);
+});
+
+test("--concurrency refuses a value that is not a positive integer", () => {
+  const r = runEval(["--plugin", "demo", "--concurrency", "0"]);
+  assert.equal(r.code, 2, r.out);
+  assert.match(r.out, /--concurrency must be a positive integer, got '0'/);
 });

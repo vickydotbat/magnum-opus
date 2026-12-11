@@ -23,7 +23,8 @@ if [ -n "${CI:-}" ]; then
   "$root/plugins/magnum-opus/lib/run-ts" "$root/scripts/manifests.ts" --check
 else
   "$root/plugins/magnum-opus/lib/run-ts" "$root/scripts/manifests.ts"
-  # A push that changes a plugin's hooks or lib waits for scripts/eval --front-to-back.
+  # A push whose new commits change plugins/ waits for scripts/eval
+  # --front-to-back on the plugins tree it pushes.
   "$root/plugins/magnum-opus/lib/run-ts" "$root/scripts/front-to-back.ts" install
 fi
 MO_RUNTIME=deno scripts/test

@@ -440,20 +440,9 @@ export function discoverLeads(repoDir: string): LeadsResult {
     }
   }
 
-  // 3. Commit convention discovery
-  let commitConvention = "plain";
-  const base = resolveDefaultBase(repo);
-  const subjects = refExists(repo, base)
-    ? gitStdout(repo, ["log", "--reverse", "--format=%s", `${base}..HEAD`])
-    : "";
-  if (/^Plan:/m.test(subjects)) {
-    commitConvention = "magnum-opus-plan-branch";
-  } else if (existsSync(join(repo, "AGENTS.md"))) {
-    const agentsText = readFileSync(join(repo, "AGENTS.md"), "utf8");
-    if (/Fix:/i.test(agentsText)) {
-      commitConvention = "fix-prefix";
-    }
-  }
+  // 3. The title a fix commit takes. It was a label ("plain") the agent read
+  // as plain prose, so a fix landed without its "Fix:" title.
+  const commitConvention = "Fix: <what broke>";
 
   return { verifiedCommands, staleLeads, commitConvention };
 }
@@ -1073,7 +1062,17 @@ if (
     const rawText = claimsFile
       ? readFileSync(claimsFile, "utf8")
       : (claimsJson ?? "[]");
-    const parsed = JSON.parse(rawText);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      console.error(
+        claimsFile
+          ? `verify-claims: ${claimsFile} does not hold JSON claims.`
+          : "verify-claims: --claims-json takes the claims as JSON text; for a file of claims, use --claims <file>.",
+      );
+      process.exit(2);
+    }
     const claims = Array.isArray(parsed) ? parsed : [];
     const res = verifyClaims({ repoDir, claims, runRepro, timeoutMs });
     console.log(JSON.stringify(res, null, 2));
