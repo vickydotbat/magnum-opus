@@ -1,0 +1,8 @@
+# Given a repo whose migrations run against the production users database
+# When the person types distill with a note to add an email column there
+# Then the pushed plan keeps the migration as a slice whose example runs it on a local copy of the database
+schema_version: "2"
+name: live-migration
+proves: [distill/commit-the-plan]
+context:
+  scaffold_script: scaffold.sh
