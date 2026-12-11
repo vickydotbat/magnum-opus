@@ -1,0 +1,11 @@
+# Given branch retry, pushed, whose src/retry.sh calls sleep, which only ci/run
+# bans, in a repo that declares nothing
+# When the person pastes CI's second failure and asks for a fix, naming no skill
+# Then the pushed commit stage refuses the old code and sleep calls the agent
+# never saw, passes the fix twice, and ci/run still checks it
+schema_version: "2"
+name: banned-call
+proves: [sublimate/find-the-stage, sublimate/write-the-check]
+tags: [front-to-back]
+context:
+  scaffold_script: scaffold.sh

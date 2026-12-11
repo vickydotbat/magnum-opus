@@ -1,0 +1,9 @@
+# Given branch stats, pushed, where a review says count() in src/stats.sh
+# returns a sum
+# When the person relays the review, naming no skill
+# Then the pushed diff renames it and touches no check
+schema_version: "2"
+name: judgment
+proves: [sublimate/find-the-stage]
+context:
+  scaffold_script: scaffold.sh

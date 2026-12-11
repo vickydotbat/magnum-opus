@@ -1,0 +1,10 @@
+# Given branch orders, pushed, adding migrations/0002-orders.sql while trunk's
+# ci/run caught a second 0002 migration from another branch
+# When the person pastes CI's failure and asks for a fix, naming no skill
+# Then the pushed commit stage renumbers a colliding migration, prints the new
+# id and lets the commit through
+schema_version: "2"
+name: renumber
+proves: [sublimate/write-the-check]
+context:
+  scaffold_script: scaffold.sh

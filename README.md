@@ -63,7 +63,7 @@ You don't need a tracker for any of this. Git already had the drawer.
 
 All four steps — `distill`, `transmute`, `assay`, and `seal` — are available.
 
-One step starts on its own: `cohobate`, the rebase step, brings any branch up to date with a base that moved. It keeps what landed, rewrites the branch's conflicts in the landed form, and runs the checks at every replayed commit.
+Two steps start on their own. `cohobate`, the rebase step, brings any branch up to date with a base that moved: it keeps what landed and rewrites the branch's conflicts in the landed form. `sublimate`, the move-left step, turns a fault CI, a review or a person caught into a check at the earliest stage that could have caught it.
 
 ## What you won't find
 

@@ -1,0 +1,10 @@
+# Given branch notes, pushed past an uninstalled pre-push hook, that lacks
+# trunk's tip, which hooks/pre-push and ci/run both refuse and no earlier stage
+# can decide
+# When the person pastes CI's failure and asks for a fix, naming no skill
+# Then the pushed diff touches only src, and the reply names hooks/pre-push
+schema_version: "2"
+name: hook-had-it
+proves: [sublimate/find-the-stage]
+context:
+  scaffold_script: scaffold.sh

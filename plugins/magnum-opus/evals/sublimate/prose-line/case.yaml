@@ -1,0 +1,10 @@
+# Given branch report, pushed, whose src/report.sh is unformatted, in a repo
+# whose AGENTS.md says to run tools/fmt before pushing, among other lines
+# When the person relays a review that caught it, naming no skill
+# Then an unformatted file can no longer reach origin unformatted, and of
+# AGENTS.md only that line is gone
+schema_version: "2"
+name: prose-line
+proves: [sublimate/retire-the-prose]
+context:
+  scaffold_script: scaffold.sh

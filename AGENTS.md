@@ -55,7 +55,7 @@ A hook or a test reads state: the branch, the files, the exit code, a line's for
 
 YAGNI: a regression check guards behaviour a later change could break, read from state. A wording or choice already reversed gets no test that quotes it.
 
-Guardrails from corrections: every review finding or human correction becomes a permanent guardrail (hook, test, or CI check) before landing, never a one-off prose reminder. `scripts/front-to-back.test.ts` and `scripts/seal.test.ts` prove the repo's gates.
+Guardrails from corrections: `sublimate`, the move-left step, turns each fault caught late into a check at the earliest stage that could decide it. `scripts/front-to-back.test.ts` and `scripts/seal.test.ts` prove the repo's gates.
 
 ## Names
 
