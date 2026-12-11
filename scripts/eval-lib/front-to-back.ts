@@ -1,8 +1,9 @@
 // The front-to-back run's state and its push check. scripts/eval
 // --front-to-back runs each plugin's front-to-back cases on a commit's own
 // plugins, exported from the commit, and records a pass for that commit's
-// plugins tree in the repo's git folder. A push of new commits then goes
-// through only when a pass is recorded for the plugins tree it pushes.
+// plugins tree in the repo's git folder. A push whose new commits change
+// plugins/ then goes through only when a pass is recorded for the plugins tree
+// it pushes. One that leaves plugins/ as the remote has it needs no run.
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -165,8 +166,8 @@ export function smokeHooks(pluginsDir: string): string[] {
   return failures;
 }
 
-// Reads git's pre-push lines and refuses when a push has unpushed commits and
-// no front-to-back run has passed on its plugins tree.
+// Reads git's pre-push lines and refuses when a push has unpushed commits that
+// change plugins/ and no front-to-back run has passed on its plugins tree.
 export function prePush(
   repo: string,
   remote: string,
@@ -184,6 +185,8 @@ export function prePush(
       ...(known ? [`^${remoteSha}`] : []),
       "--not",
       `--remotes=${remote}`,
+      "--",
+      "plugins",
     ]).out.trim();
     if (!commits) continue;
     const tree = git(repo, ["rev-parse", "--verify", `${local}:plugins`]).out;
