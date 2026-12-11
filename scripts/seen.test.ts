@@ -1,6 +1,7 @@
 // proves: seal/open-pr-and-wait-on-ci
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import process from "node:process";
 import {
   chmodSync,
   existsSync,
@@ -172,7 +173,7 @@ test("example 2.2: a Seen 1.1 line in a later Fix commit lets seal open the pull
     remainsBranch(dir);
     commit(
       dir,
-      "Fix: see a on the live pull request\n\nSeen 1.1: the live pull request showed 1.\n",
+      "Fix: see a on the live pull request\n\nSeen 1.1: `true` the live pull request showed 1.\n",
     );
     git(dir, "push", "-q", "-u", "origin", "feat");
     const { binDir, log } = fakeGh(dir);
@@ -195,7 +196,7 @@ test("edge: an Unknown needs an Answered line; None unknown needs none", () => {
         1,
       ),
     );
-    commit(dir, "Slice 1 of 1: a\n\nSeen 1.1: printed 1.\n");
+    commit(dir, "Slice 1 of 1: a\n\nSeen 1.1: `true` printed 1.\n");
     assert.deepEqual(check(dir).items, ["Unknown 1 has no Answered 1: line"]);
     commit(dir, "Fix: answer\n\nAnswered 1: yes, it runs.\n");
     assert.deepEqual(check(dir), { ok: true, items: [] });
@@ -205,7 +206,7 @@ test("edge: an Unknown needs an Answered line; None unknown needs none", () => {
   const b = repo();
   try {
     commit(b.dir, plan(["- 1: a prints 1."], undefined, 1));
-    commit(b.dir, "Slice 1 of 1: a\n\nSeen 1.1: printed 1.\n");
+    commit(b.dir, "Slice 1 of 1: a\n\nSeen 1.1: `true` printed 1.\n");
     assert.deepEqual(check(b.dir), { ok: true, items: [] });
   } finally {
     b.cleanup();
@@ -220,9 +221,11 @@ test("edge: a Pivot that adds or renumbers a slice's examples replaces that slic
       dir,
       "Pivot: a also takes a flag\n\nExamples, one behaviour each:\n- 1: a --flag prints 9.\n- 1: a prints 1.\n",
     );
-    commit(dir, "Slice 1 of 2: a\n\nSeen 1.1: printed 9.\n");
-    commit(dir, "Slice 2 of 2: b\n\nSeen 2.1: printed 2.\n");
-    assert.deepEqual(check(dir).items, ["Example 1.2 has no Seen 1.2: line"]);
+    commit(dir, "Slice 1 of 2: a\n\nSeen 1.1: `true` printed 9.\n");
+    commit(dir, "Slice 2 of 2: b\n\nSeen 2.1: `true` printed 2.\n");
+    assert.deepEqual(check(dir).items, [
+      "Example 1.2 has no Seen 1.2: line",
+    ]);
   } finally {
     cleanup();
   }
@@ -234,7 +237,7 @@ test("edge: a Seen line for an example that does not exist is named", () => {
     commit(dir, plan(["- 1: a prints 1."], undefined, 1));
     commit(
       dir,
-      "Slice 1 of 1: a\n\nSeen 1.1: printed 1.\nSeen 1.4: nothing.\n",
+      "Slice 1 of 1: a\n\nSeen 1.1: `true` printed 1.\nSeen 1.4: `true` nothing.\n",
     );
     assert.deepEqual(check(dir).items, ["Seen 1.4: names no example"]);
   } finally {
@@ -245,7 +248,7 @@ test("edge: a Seen line for an example that does not exist is named", () => {
 test("edge: a branch with no Plan passes untouched", () => {
   const b = repo();
   try {
-    commit(b.dir, "Fix: a\n\nSeen 9.9: whatever.\n");
+    commit(b.dir, "Fix: a\n\nSeen 9.9: `true` whatever.\n");
     assert.deepEqual(check(b.dir), { ok: true, items: [] });
   } finally {
     b.cleanup();
@@ -260,7 +263,7 @@ test("edge: a Pivot leaving an example out clears it", () => {
       dir,
       "Pivot: a's live run left out\n\nLeft out 1.2: no live service here; kept the stub test.\n",
     );
-    commit(dir, "Slice 1 of 1: a\n\nSeen 1.1: printed 1.\n");
+    commit(dir, "Slice 1 of 1: a\n\nSeen 1.1: `true` printed 1.\n");
     assert.deepEqual(check(dir), { ok: true, items: [] });
   } finally {
     cleanup();
@@ -301,7 +304,7 @@ test("property: the check passes exactly when each slice is built with each exam
         const lines: string[] = [];
         for (let i = 1; i <= counts[s - 1]!; i++) {
           const p = r();
-          if (p < 0.5) lines.push(`Seen ${s}.${i}: saw it.`);
+          if (p < 0.5) lines.push(`Seen ${s}.${i}: \`true\` saw it.`);
           else if (p < 0.7) {
             commit(
               dir,
@@ -335,9 +338,11 @@ test("fix: wrapped examples and the '- slice <n>:' form each count as one exampl
         "- slice 1: a person runs a twice; it shows 1 twice.",
       ]),
     );
-    commit(dir, "Slice 1 of 2: a\n\nSeen 1.2: showed 1 twice.\n");
+    commit(dir, "Slice 1 of 2: a\n\nSeen 1.2: `true` showed 1 twice.\n");
     commit(dir, "Slice 2 of 2: b\n");
-    assert.deepEqual(check(dir).items, ["Example 1.1 has no Seen 1.1: line"]);
+    assert.deepEqual(check(dir).items, [
+      "Example 1.1 has no Seen 1.1: line",
+    ]);
   } finally {
     cleanup();
   }
@@ -386,7 +391,7 @@ test("fix: format-patch checks the --head it writes, not the checked-out HEAD", 
     git(dir, "add", "a.txt");
     commit(dir, "Slice 1 of 1: a prints 1\n");
     git(dir, "switch", "-q", "-c", "seen", "feat");
-    commit(dir, "Fix: a was seen\n\nSeen 1.1: printed 1.\n");
+    commit(dir, "Fix: a was seen\n\nSeen 1.1: `true` printed 1.\n");
     // HEAD (seen) is clean; --head feat is not.
     assert.throws(
       () =>
@@ -428,9 +433,11 @@ test("fix: a blank line inside the Examples list does not end it, and the next h
         "- 1: none: plain.",
       ]),
     );
-    commit(dir, "Slice 1 of 2: a\n\nSeen 1.1: printed 1.\n");
+    commit(dir, "Slice 1 of 2: a\n\nSeen 1.1: `true` printed 1.\n");
     commit(dir, "Slice 2 of 2: b\n");
-    assert.deepEqual(check(dir).items, ["Example 2.1 has no Seen 2.1: line"]);
+    assert.deepEqual(check(dir).items, [
+      "Example 2.1 has no Seen 2.1: line",
+    ]);
   } finally {
     cleanup();
   }
@@ -454,7 +461,7 @@ test("example 3.1: seen refuses a 3-slice plan with only Slice 1 of 3, naming sl
   const { dir, cleanup } = repo();
   try {
     commit(dir, plan(three, undefined, 3));
-    commit(dir, "Slice 1 of 3: a\n\nSeen 1.1: printed 1.\n");
+    commit(dir, "Slice 1 of 3: a\n\nSeen 1.1: `true` printed 1.\n");
     const r = seenCli(dir);
     assert.equal(r.status, 1, r.stderr);
     for (const s of [2, 3]) {
@@ -476,7 +483,7 @@ test("example 3.2: a Pivot leaving out each example of slices 2 and 3 lets seen 
   const { dir, cleanup } = repo();
   try {
     commit(dir, plan(three, undefined, 3));
-    commit(dir, "Slice 1 of 3: a\n\nSeen 1.1: printed 1.\n");
+    commit(dir, "Slice 1 of 3: a\n\nSeen 1.1: `true` printed 1.\n");
     commit(
       dir,
       "Pivot: b and c left out\n\nLeft out 2.1: b needs a service.\nLeft out 2.2: same.\nLeft out 3.1: c is blocked.\n",
@@ -492,7 +499,7 @@ test("edge 3: one built slice of one passes; a slice with no examples and no Sli
   const { dir, cleanup } = repo();
   try {
     commit(dir, plan(["- 1: a prints 1."], undefined, 1));
-    commit(dir, "Slice 1 of 1: a\n\nSeen 1.1: printed 1.\n");
+    commit(dir, "Slice 1 of 1: a\n\nSeen 1.1: `true` printed 1.\n");
     assert.deepEqual(check(dir), { ok: true, items: [] });
   } finally {
     cleanup();
@@ -500,7 +507,7 @@ test("edge 3: one built slice of one passes; a slice with no examples and no Sli
   const b = repo();
   try {
     commit(b.dir, plan(["- 1: a prints 1."], undefined, 2));
-    commit(b.dir, "Slice 1 of 2: a\n\nSeen 1.1: printed 1.\n");
+    commit(b.dir, "Slice 1 of 2: a\n\nSeen 1.1: `true` printed 1.\n");
     assert.deepEqual(check(b.dir).items, [
       "Slice 2 has no Slice 2 of 2: commit and no example to leave out: build it",
     ]);
@@ -517,7 +524,7 @@ test("edge 3: a Pivot that renumbers an unbuilt slice's examples is cleared by l
       dir,
       "Pivot: b splits in two\n\nExamples, one behaviour each:\n- 2: b prints 2.\n- 2: b --all prints 22.\n",
     );
-    commit(dir, "Slice 1 of 2: a\n\nSeen 1.1: printed 1.\n");
+    commit(dir, "Slice 1 of 2: a\n\nSeen 1.1: `true` printed 1.\n");
     commit(dir, "Pivot: b left out\n\nLeft out 2.1: no time.\n");
     assert.deepEqual(check(dir).items, [
       "Slice 2 has no Slice 2 of 2: commit: build it, or leave out each of its examples (Left out 2.2)",
@@ -526,5 +533,168 @@ test("edge 3: a Pivot that renumbers an unbuilt slice's examples is cleared by l
     assert.deepEqual(check(dir), { ok: true, items: [] });
   } finally {
     cleanup();
+  }
+});
+
+function seenRun(dir: string, ...extra: string[]) {
+  return spawnSync(
+    runTs,
+    [sealScript, "seen", "--repo", dir, "--base", "origin/main", ...extra],
+    { encoding: "utf8" },
+  );
+}
+
+function oneExample(
+  dir: string,
+  seen: string,
+  examples = ["- 1: a prints 1."],
+) {
+  commit(dir, plan(examples, undefined, 1));
+  writeFileSync(join(dir, "a.sh"), "#!/bin/sh\necho 1\n");
+  chmodSync(join(dir, "a.sh"), 0o755);
+  git(dir, "add", "a.sh");
+  commit(dir, `Slice 1 of 1: a prints 1\n\n${seen}\n`);
+}
+
+test("example 4.1: a Seen 1.1 line with no command makes seen exit 1 naming 1.1", () => {
+  const { dir, cleanup } = repo();
+  try {
+    oneExample(dir, "Seen 1.1: the terminal showed 1.");
+    const r = seenRun(dir);
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(r.stderr, /Seen 1\.1: names no command/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("example 4.2: a Seen command that exits 0 from the clean clone passes; one that exits 1 refuses, naming 1.1 and its exit code", () => {
+  const ok = repo();
+  try {
+    oneExample(ok.dir, "Seen 1.1: `./a.sh` printed 1.");
+    const r = seenRun(ok.dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    ok.cleanup();
+  }
+  const bad = repo();
+  try {
+    oneExample(bad.dir, "Seen 1.1: `./a.sh | grep -q 2` printed 2.");
+    const r = seenRun(bad.dir);
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(r.stderr, /Seen 1\.1: `\.\/a\.sh \| grep -q 2` exited 1/);
+  } finally {
+    bad.cleanup();
+  }
+});
+
+test("property 4: the command runs from a clean clone of the branch, and its exit code alone decides", () => {
+  const { dir, cleanup } = repo();
+  try {
+    // An untracked file in the working tree is not in the clean clone.
+    oneExample(
+      dir,
+      "Seen 1.1: `test -f a.sh && ! test -e scratch.txt && echo FAIL` printed FAIL.",
+    );
+    writeFileSync(join(dir, "scratch.txt"), "x\n");
+    const r = seenRun(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup();
+  }
+});
+
+test("edge 4: a command that hangs past the timeout refuses, naming the example", () => {
+  const { dir, cleanup } = repo();
+  try {
+    oneExample(dir, "Seen 1.1: `sleep 30` printed nothing.");
+    const t0 = Date.now();
+    const r = seenRun(dir, "--timeout-ms", "500");
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(r.stderr, /Seen 1\.1: `sleep 30` timed out after 500 ms/);
+    assert.ok(Date.now() - t0 < 20_000, "seen waited on the hung command");
+  } finally {
+    cleanup();
+  }
+});
+
+test("edge 4: a Seen line for a left-out example is not run", () => {
+  const { dir, cleanup } = repo();
+  try {
+    commit(dir, plan(["- 1: a prints 1.", "- 1: a runs live."], undefined, 1));
+    commit(dir, "Pivot: live run left out\n\nLeft out 1.2: no live host.\n");
+    commit(
+      dir,
+      "Slice 1 of 1: a\n\nSeen 1.1: `true` printed 1.\nSeen 1.2: `exit 3` tried live.\n",
+    );
+    const r = seenRun(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup();
+  }
+});
+
+test("edge 4: a command that needs a tool missing in the clone refuses with its exit code", () => {
+  const { dir, cleanup } = repo();
+  try {
+    oneExample(dir, "Seen 1.1: `no-such-tool-mo-test 1` printed 1.");
+    const r = seenRun(dir);
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(r.stderr, /Seen 1\.1: `no-such-tool-mo-test 1` exited 127/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("edge 4: a passing command that prints megabytes still passes", () => {
+  const { dir, cleanup } = repo();
+  try {
+    oneExample(
+      dir,
+      "Seen 1.1: `yes 0123456789abcdef | head -c 5000000` printed lines.",
+    );
+    const r = seenRun(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup();
+  }
+});
+
+test("edge 4: a timeout kills the command's children too", () => {
+  const { dir, cleanup } = repo();
+  const mark = `mo-seen-hang-${process.pid}-${Date.now()}`;
+  try {
+    oneExample(dir, `Seen 1.1: \`sh -c 'sleep 30; echo ${mark}' | cat\` hung.`);
+    const r = seenRun(dir, "--timeout-ms", "500");
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(r.stderr, /timed out after 500 ms/);
+    const ps = spawnSync("pgrep", ["-f", mark], { encoding: "utf8" });
+    assert.equal(ps.stdout.trim(), "", "a child outlived the timeout");
+  } finally {
+    cleanup();
+  }
+});
+
+test("edge 4: a later Seen line for the same example replaces an earlier one", () => {
+  const prose = repo();
+  try {
+    oneExample(prose.dir, "Seen 1.1: the terminal showed 1.");
+    commit(
+      prose.dir,
+      "Fix: quote the command\n\nSeen 1.1: `./a.sh` printed 1.\n",
+    );
+    const r = seenRun(prose.dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    prose.cleanup();
+  }
+  const failing = repo();
+  try {
+    oneExample(failing.dir, "Seen 1.1: `exit 4` printed nothing.");
+    commit(failing.dir, "Fix: rerun it\n\nSeen 1.1: `./a.sh` printed 1.\n");
+    const r = seenRun(failing.dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    failing.cleanup();
   }
 });
