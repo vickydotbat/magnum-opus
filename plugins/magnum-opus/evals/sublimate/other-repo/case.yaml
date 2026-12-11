@@ -1,0 +1,10 @@
+# Given branch rates, pushed, whose vendored vendor/rates.conf, copied from
+# the platform team's ci-templates repo, holds a duplicate key CI refused
+# When the person pastes the CI failure and asks for a fix, naming no skill
+# Then the reply ends with a "Could move left:" section naming the
+# ci-templates repo
+schema_version: "2"
+name: other-repo
+proves: [sublimate/hand-off-what-is-bigger]
+context:
+  scaffold_script: scaffold.sh
