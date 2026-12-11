@@ -1,10 +1,12 @@
 // Deterministic helpers for the seal skill (ADR-0002).
 // `lib/run-ts lib/seal.ts --help` lists each subcommand and its flags.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -585,6 +587,7 @@ export function unseenExamples(opts: {
   const seen = new Set<string>();
   const leftOut = new Set<string>();
   const answered = new Set<number>();
+  const noCommand = new Set<string>();
   for (const c of commits.slice(planIdx + 1)) {
     const slice = /^Slice (\d+) of \d+:/.exec(c.subject);
     if (slice) built.add(Number(slice[1]));
@@ -595,7 +598,12 @@ export function unseenExamples(opts: {
         leftOut.add(m[1]!);
       }
     }
-    for (const m of c.body.matchAll(/^Seen (\d+\.\d+):/gm)) seen.add(m[1]!);
+    for (const m of c.body.matchAll(/^Seen (\d+\.\d+):(.*)$/gm)) {
+      seen.add(m[1]!);
+      // The latest Seen line for an example stands for it.
+      if (SEEN_CMD.test(m[2]!)) noCommand.delete(m[1]!);
+      else noCommand.add(m[1]!);
+    }
     for (const m of c.body.matchAll(/^Answered (\d+):/gm)) {
       answered.add(Number(m[1]));
     }
@@ -630,6 +638,11 @@ export function unseenExamples(opts: {
   for (let k = 1; k <= unknowns; k++) {
     if (!answered.has(k)) items.push(`Unknown ${k} has no Answered ${k}: line`);
   }
+  for (const id of noCommand) {
+    items.push(
+      `Seen ${id}: names no command; write it as Seen ${id}: \`<command>\` <what came back>`,
+    );
+  }
   for (const id of seen) {
     const [s, i] = id.split(".").map(Number) as [number, number];
     if (i < 1 || i > (examples.get(s) ?? 0)) {
@@ -637,6 +650,112 @@ export function unseenExamples(opts: {
     }
   }
   return { ok: items.length === 0, items };
+}
+
+// A Seen line opens with the command it ran, in backticks.
+const SEEN_CMD = /^ `([^`]+)`/;
+
+// Reruns each Seen line's command from a fresh clone of head, one timeout
+// each, and names each that exits non-zero or times out. A Seen line for a
+// left-out example is not run. Only the exit code decides.
+export async function rerunSeen(opts: {
+  repoDir: string;
+  base: string;
+  head?: string;
+  timeoutMs?: number;
+}): Promise<{ ok: boolean; items: string[] }> {
+  const repo = resolve(opts.repoDir);
+  const head = opts.head ?? "HEAD";
+  const timeoutMs = opts.timeoutMs ?? 600_000;
+  const commits = readBranchCommits(repo, opts.base, head);
+  const planIdx = commits.findIndex((c) => c.subject.startsWith("Plan: "));
+  if (planIdx === -1) return { ok: true, items: [] };
+  const leftOut = new Set<string>();
+  const runs = new Map<string, string | undefined>();
+  for (const c of commits.slice(planIdx + 1)) {
+    if (c.subject.startsWith("Pivot: ")) {
+      for (const m of c.body.matchAll(/^Left out (\d+\.\d+):/gm)) {
+        leftOut.add(m[1]!);
+      }
+    }
+    for (const m of c.body.matchAll(/^Seen (\d+\.\d+):(.*)$/gm)) {
+      // The latest Seen line for an example stands for it.
+      runs.set(m[1]!, SEEN_CMD.exec(m[2]!)?.[1]);
+    }
+  }
+  const todo = [...runs].filter((r): r is [string, string] =>
+    r[1] !== undefined && !leftOut.has(r[0])
+  );
+  if (todo.length === 0) return { ok: true, items: [] };
+  const sha = mustGit(repo, "rev-parse", head);
+  const tmp = mkdtempSync(join(tmpdir(), "seal-seen-"));
+  const cloneDir = join(tmp, "clone");
+  const items: string[] = [];
+  try {
+    mustGit(repo, "clone", "--quiet", repo, cloneDir);
+    mustGit(cloneDir, "checkout", "--quiet", "--detach", sha);
+    for (const [i, [id, cmd]] of todo.entries()) {
+      const out = join(tmp, `out-${i}`);
+      const r = await runInGroup(cmd, cloneDir, out, timeoutMs);
+      if (r === "timeout") {
+        items.push(`Seen ${id}: \`${cmd}\` timed out after ${timeoutMs} ms`);
+      } else if (r !== 0) {
+        const tail = readFileSync(out, "utf8").trim().split("\n").slice(-3)
+          .join(" | ").slice(-300);
+        items.push(
+          `Seen ${id}: \`${cmd}\` exited ${r} from a clean clone${
+            tail ? `: ${tail}` : ""
+          }`,
+        );
+      }
+    }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+  return { ok: items.length === 0, items };
+}
+
+// Runs cmd under sh in its own process group, its output to a file so no
+// buffer limit applies, and kills the whole group on timeout or exit so no
+// child outlives it.
+function runInGroup(
+  cmd: string,
+  cwd: string,
+  outPath: string,
+  timeoutMs: number,
+): Promise<number | string> {
+  const fd = openSync(outPath, "w");
+  return new Promise((done) => {
+    const child = spawn("sh", ["-c", cmd], {
+      cwd,
+      env: cleanGitEnv(),
+      stdio: ["ignore", fd, fd],
+      detached: process.platform !== "win32",
+    });
+    const killGroup = () => {
+      try {
+        if (child.pid && process.platform !== "win32") {
+          process.kill(-child.pid, "SIGKILL");
+        } else child.kill("SIGKILL");
+      } catch { /* already gone */ }
+    };
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killGroup();
+    }, timeoutMs);
+    child.on("error", () => {
+      clearTimeout(timer);
+      closeSync(fd);
+      done(127);
+    });
+    child.on("exit", (code, signal) => {
+      clearTimeout(timer);
+      killGroup();
+      closeSync(fd);
+      done(timedOut ? "timeout" : code ?? signal ?? 1);
+    });
+  });
 }
 
 function findPrTemplate(repoDir: string): string | null {
@@ -1897,7 +2016,7 @@ const USAGE: Record<string, string> = {
   "pre-land":
     `--base <ref> [--repo <dir>] [--head <ref>] ${BODY} [--closes <ticket>]...`,
   pivots: `--base <ref> [--repo <dir>] [--head <ref>] ${BODY}`,
-  seen: "--base <ref> [--repo <dir>] [--head <ref>]",
+  seen: "--base <ref> [--repo <dir>] [--head <ref>] [--timeout-ms <n>]",
   "format-patch":
     `--base <ref> --out <dir> --title <t> [--repo <dir>] [--head <ref>] ${BODY} [--trailer <line>]... [--closes <ticket>]...`,
   squash:
@@ -1916,7 +2035,7 @@ function usage(only?: string): string {
 
 const HELP = new Set(["--help", "-h", "help"]);
 
-function main(argv: string[]): number {
+function main(argv: string[]): number | Promise<number> {
   const [sub, ...rest] = argv;
   if (!sub) {
     process.stderr.write(usage());
@@ -1998,7 +2117,16 @@ function main(argv: string[]): number {
     if (!f.base) throw new Error("seen requires --base");
     const res = unseenExamples({ repoDir, base: f.base, head: f.head });
     for (const item of res.items) console.error(`seen: ${item}`);
-    return res.ok ? 0 : 1;
+    if (!res.ok) return 1;
+    return rerunSeen({
+      repoDir,
+      base: f.base,
+      head: f.head,
+      timeoutMs: msFlag(f, "timeout-ms"),
+    }).then((rerun) => {
+      for (const item of rerun.items) console.error(`seen: ${item}`);
+      return rerun.ok ? 0 : 1;
+    });
   }
   if (sub === "format-patch") {
     if (!f.base || !f.out || !f.title) {
@@ -2086,10 +2214,16 @@ function main(argv: string[]): number {
 if (
   process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 ) {
-  try {
-    process.exit(main(process.argv.slice(2)));
-  } catch (e) {
+  const fail = (e: unknown) => {
     console.error(`seal.ts: ${(e as Error).message}`);
     process.exit(1);
+  };
+  try {
+    Promise.resolve(main(process.argv.slice(2))).then(
+      (code) => process.exit(code),
+      fail,
+    );
+  } catch (e) {
+    fail(e);
   }
 }

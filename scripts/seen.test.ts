@@ -698,3 +698,19 @@ test("edge 4: a later Seen line for the same example replaces an earlier one", (
     failing.cleanup();
   }
 });
+
+test("edge 4: a failing command's quoted output is cut to its last 300 characters", () => {
+  const { dir, cleanup } = repo();
+  try {
+    oneExample(
+      dir,
+      "Seen 1.1: `head -c 5000 /dev/zero | tr '\\\\0' x; exit 2` printed x.",
+    );
+    const r = seenRun(dir);
+    assert.equal(r.status, 1, r.stderr);
+    const line = r.stderr.split("\n").find((l) => l.includes("exited 2"));
+    assert.ok(line && line.length < 600, `line length ${line?.length}`);
+  } finally {
+    cleanup();
+  }
+});
