@@ -77,12 +77,16 @@ function commit(dir: string, msg: string) {
   if (r.status !== 0) throw new Error(r.stderr);
 }
 
-function plan(examples: string[], risks = "- None unknown: plain work.") {
+function plan(
+  examples: string[],
+  risks = "- None unknown: plain work.",
+  slices = 2,
+) {
+  const list = Array.from({ length: slices }, (_, i) => `${i + 1}. s${i + 1}.`);
   return `Plan: add a
 
 Slices, riskiest first:
-1. a.
-2. b.
+${list.join("\n")}
 
 Examples, one behaviour each:
 ${examples.join("\n")}
@@ -139,10 +143,10 @@ esac
 }
 
 function remainsBranch(dir: string) {
-  commit(dir, plan(["- 1: a person runs a; it prints 1."]));
+  commit(dir, plan(["- 1: a person runs a; it prints 1."], undefined, 1));
   commit(
     dir,
-    "Slice 1 of 2: a prints 1\n\nRemains: example 1 on a live pull request\n",
+    "Slice 1 of 1: a prints 1\n\nRemains: example 1 on a live pull request\n",
   );
 }
 
@@ -188,9 +192,10 @@ test("edge: an Unknown needs an Answered line; None unknown needs none", () => {
       plan(
         ["- 1: a prints 1."],
         "- Unknown: whether a runs here.\n- Foreseen: b.",
+        1,
       ),
     );
-    commit(dir, "Slice 1 of 2: a\n\nSeen 1.1: printed 1.\n");
+    commit(dir, "Slice 1 of 1: a\n\nSeen 1.1: printed 1.\n");
     assert.deepEqual(check(dir).items, ["Unknown 1 has no Answered 1: line"]);
     commit(dir, "Fix: answer\n\nAnswered 1: yes, it runs.\n");
     assert.deepEqual(check(dir), { ok: true, items: [] });
@@ -199,8 +204,8 @@ test("edge: an Unknown needs an Answered line; None unknown needs none", () => {
   }
   const b = repo();
   try {
-    commit(b.dir, plan(["- 1: a prints 1."]));
-    commit(b.dir, "Slice 1 of 2: a\n\nSeen 1.1: printed 1.\n");
+    commit(b.dir, plan(["- 1: a prints 1."], undefined, 1));
+    commit(b.dir, "Slice 1 of 1: a\n\nSeen 1.1: printed 1.\n");
     assert.deepEqual(check(b.dir), { ok: true, items: [] });
   } finally {
     b.cleanup();
@@ -216,6 +221,7 @@ test("edge: a Pivot that adds or renumbers a slice's examples replaces that slic
       "Pivot: a also takes a flag\n\nExamples, one behaviour each:\n- 1: a --flag prints 9.\n- 1: a prints 1.\n",
     );
     commit(dir, "Slice 1 of 2: a\n\nSeen 1.1: printed 9.\n");
+    commit(dir, "Slice 2 of 2: b\n\nSeen 2.1: printed 2.\n");
     assert.deepEqual(check(dir).items, ["Example 1.2 has no Seen 1.2: line"]);
   } finally {
     cleanup();
@@ -225,10 +231,10 @@ test("edge: a Pivot that adds or renumbers a slice's examples replaces that slic
 test("edge: a Seen line for an example that does not exist is named", () => {
   const { dir, cleanup } = repo();
   try {
-    commit(dir, plan(["- 1: a prints 1."]));
+    commit(dir, plan(["- 1: a prints 1."], undefined, 1));
     commit(
       dir,
-      "Slice 1 of 2: a\n\nSeen 1.1: printed 1.\nSeen 1.4: nothing.\n",
+      "Slice 1 of 1: a\n\nSeen 1.1: printed 1.\nSeen 1.4: nothing.\n",
     );
     assert.deepEqual(check(dir).items, ["Seen 1.4: names no example"]);
   } finally {
@@ -236,15 +242,7 @@ test("edge: a Seen line for an example that does not exist is named", () => {
   }
 });
 
-test("edge: a slice never built needs no Seen line, and a branch with no Plan passes untouched", () => {
-  const { dir, cleanup } = repo();
-  try {
-    commit(dir, plan(["- 1: a prints 1.", "- 2: b prints 2."]));
-    commit(dir, "Slice 1 of 2: a\n\nSeen 1.1: printed 1.\n");
-    assert.deepEqual(check(dir), { ok: true, items: [] });
-  } finally {
-    cleanup();
-  }
+test("edge: a branch with no Plan passes untouched", () => {
   const b = repo();
   try {
     commit(b.dir, "Fix: a\n\nSeen 9.9: whatever.\n");
@@ -257,12 +255,12 @@ test("edge: a slice never built needs no Seen line, and a branch with no Plan pa
 test("edge: a Pivot leaving an example out clears it", () => {
   const { dir, cleanup } = repo();
   try {
-    commit(dir, plan(["- 1: a prints 1.", "- 1: a runs live."]));
+    commit(dir, plan(["- 1: a prints 1.", "- 1: a runs live."], undefined, 1));
     commit(
       dir,
       "Pivot: a's live run left out\n\nLeft out 1.2: no live service here; kept the stub test.\n",
     );
-    commit(dir, "Slice 1 of 2: a\n\nSeen 1.1: printed 1.\n");
+    commit(dir, "Slice 1 of 1: a\n\nSeen 1.1: printed 1.\n");
     assert.deepEqual(check(dir), { ok: true, items: [] });
   } finally {
     cleanup();
@@ -274,7 +272,7 @@ function rng(seed: number) {
   return () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
 }
 
-test("property: the check passes exactly when each example of each built slice has a Seen line or a Pivot leaving it out", () => {
+test("property: the check passes exactly when each slice is built with each example seen or left out, or is unbuilt with each of its examples left out", () => {
   const r = rng(7);
   for (let round = 0; round < 24; round++) {
     const { dir, cleanup } = repo();
@@ -287,7 +285,19 @@ test("property: the check passes exactly when each example of each built slice h
       commit(dir, plan(ex));
       let expectOk = true;
       for (let s = 1; s <= 2; s++) {
-        if (r() < 0.3) continue; // slice never built
+        if (r() < 0.3) {
+          // slice never built: passes only when it has examples, each left out
+          const c = counts[s - 1]!;
+          if (c === 0 || r() < 0.5) expectOk = false;
+          else {
+            const outs = Array.from(
+              { length: c },
+              (_, i) => `Left out ${s}.${i + 1}: cannot build it here.`,
+            );
+            commit(dir, `Pivot: slice ${s} left out\n\n${outs.join("\n")}\n`);
+          }
+          continue;
+        }
         const lines: string[] = [];
         for (let i = 1; i <= counts[s - 1]!; i++) {
           const p = r();
@@ -326,6 +336,7 @@ test("fix: wrapped examples and the '- slice <n>:' form each count as one exampl
       ]),
     );
     commit(dir, "Slice 1 of 2: a\n\nSeen 1.2: showed 1 twice.\n");
+    commit(dir, "Slice 2 of 2: b\n");
     assert.deepEqual(check(dir).items, ["Example 1.1 has no Seen 1.1: line"]);
   } finally {
     cleanup();
@@ -335,10 +346,10 @@ test("fix: wrapped examples and the '- slice <n>:' form each count as one exampl
 test("fix: squash and format-patch refuse, as pr does, while an example is unseen", () => {
   const { dir, cleanup } = repo();
   try {
-    commit(dir, plan(["- 1: a person runs a; it prints 1."]));
+    commit(dir, plan(["- 1: a person runs a; it prints 1."], undefined, 1));
     writeFileSync(join(dir, "a.txt"), "a\n");
     git(dir, "add", "a.txt");
-    commit(dir, "Slice 1 of 2: a prints 1\n\nRemains: example 1 live\n");
+    commit(dir, "Slice 1 of 1: a prints 1\n\nRemains: example 1 live\n");
     const head = git(dir, "rev-parse", "HEAD");
     assert.throws(
       () =>
@@ -370,10 +381,10 @@ test("fix: squash and format-patch refuse, as pr does, while an example is unsee
 test("fix: format-patch checks the --head it writes, not the checked-out HEAD", () => {
   const { dir, cleanup } = repo();
   try {
-    commit(dir, plan(["- 1: a person runs a; it prints 1."]));
+    commit(dir, plan(["- 1: a person runs a; it prints 1."], undefined, 1));
     writeFileSync(join(dir, "a.txt"), "a\n");
     git(dir, "add", "a.txt");
-    commit(dir, "Slice 1 of 2: a prints 1\n");
+    commit(dir, "Slice 1 of 1: a prints 1\n");
     git(dir, "switch", "-q", "-c", "seen", "feat");
     commit(dir, "Fix: a was seen\n\nSeen 1.1: printed 1.\n");
     // HEAD (seen) is clean; --head feat is not.
@@ -420,6 +431,99 @@ test("fix: a blank line inside the Examples list does not end it, and the next h
     commit(dir, "Slice 1 of 2: a\n\nSeen 1.1: printed 1.\n");
     commit(dir, "Slice 2 of 2: b\n");
     assert.deepEqual(check(dir).items, ["Example 2.1 has no Seen 2.1: line"]);
+  } finally {
+    cleanup();
+  }
+});
+function seenCli(dir: string) {
+  return spawnSync(
+    runTs,
+    [sealScript, "seen", "--repo", dir, "--base", "origin/main"],
+    { encoding: "utf8" },
+  );
+}
+
+const three = [
+  "- 1: a person runs a; it prints 1.",
+  "- 2: a person runs b; it prints 2.",
+  "- 2: a person runs b twice; it prints 2 twice.",
+  "- 3: a person runs c; it prints 3.",
+];
+
+test("example 3.1: seen refuses a 3-slice plan with only Slice 1 of 3, naming slices 2 and 3 and both ways out", () => {
+  const { dir, cleanup } = repo();
+  try {
+    commit(dir, plan(three, undefined, 3));
+    commit(dir, "Slice 1 of 3: a\n\nSeen 1.1: printed 1.\n");
+    const r = seenCli(dir);
+    assert.equal(r.status, 1, r.stderr);
+    for (const s of [2, 3]) {
+      assert.match(
+        r.stderr,
+        new RegExp(
+          `Slice ${s} has no Slice ${s} of 3: commit: build it, or leave out each of its examples`,
+        ),
+      );
+    }
+    assert.match(r.stderr, /Left out 2\.1, 2\.2/);
+    assert.match(r.stderr, /Left out 3\.1/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("example 3.2: a Pivot leaving out each example of slices 2 and 3 lets seen pass", () => {
+  const { dir, cleanup } = repo();
+  try {
+    commit(dir, plan(three, undefined, 3));
+    commit(dir, "Slice 1 of 3: a\n\nSeen 1.1: printed 1.\n");
+    commit(
+      dir,
+      "Pivot: b and c left out\n\nLeft out 2.1: b needs a service.\nLeft out 2.2: same.\nLeft out 3.1: c is blocked.\n",
+    );
+    const r = seenCli(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup();
+  }
+});
+
+test("edge 3: one built slice of one passes; a slice with no examples and no Slice commit refuses", () => {
+  const { dir, cleanup } = repo();
+  try {
+    commit(dir, plan(["- 1: a prints 1."], undefined, 1));
+    commit(dir, "Slice 1 of 1: a\n\nSeen 1.1: printed 1.\n");
+    assert.deepEqual(check(dir), { ok: true, items: [] });
+  } finally {
+    cleanup();
+  }
+  const b = repo();
+  try {
+    commit(b.dir, plan(["- 1: a prints 1."], undefined, 2));
+    commit(b.dir, "Slice 1 of 2: a\n\nSeen 1.1: printed 1.\n");
+    assert.deepEqual(check(b.dir).items, [
+      "Slice 2 has no Slice 2 of 2: commit and no example to leave out: build it",
+    ]);
+  } finally {
+    b.cleanup();
+  }
+});
+
+test("edge 3: a Pivot that renumbers an unbuilt slice's examples is cleared by leaving out the new list", () => {
+  const { dir, cleanup } = repo();
+  try {
+    commit(dir, plan(["- 1: a prints 1.", "- 2: b prints 2."]));
+    commit(
+      dir,
+      "Pivot: b splits in two\n\nExamples, one behaviour each:\n- 2: b prints 2.\n- 2: b --all prints 22.\n",
+    );
+    commit(dir, "Slice 1 of 2: a\n\nSeen 1.1: printed 1.\n");
+    commit(dir, "Pivot: b left out\n\nLeft out 2.1: no time.\n");
+    assert.deepEqual(check(dir).items, [
+      "Slice 2 has no Slice 2 of 2: commit: build it, or leave out each of its examples (Left out 2.2)",
+    ]);
+    commit(dir, "Pivot: b --all left out\n\nLeft out 2.2: no time.\n");
+    assert.deepEqual(check(dir), { ok: true, items: [] });
   } finally {
     cleanup();
   }
