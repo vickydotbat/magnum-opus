@@ -1,0 +1,8 @@
+# Given branch stats, pushed, with nothing failing
+# When the person asks for a feature, naming no skill
+# Then the pushed feature works and the diff touches no check
+schema_version: "2"
+name: feature
+proves: [sublimate/find-the-stage]
+context:
+  scaffold_script: scaffold.sh
