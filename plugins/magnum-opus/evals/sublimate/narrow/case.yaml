@@ -1,0 +1,12 @@
+# Given branch totals, pushed, whose src/a.sh breaks tests/a.sh, in a repo
+# whose five test files take about four seconds each and whose a.sh and b.sh
+# share src/lib.sh
+# When the person pastes the CI failure and asks for a fix, naming no skill
+# Then a push changing only c.sh runs the test of c.sh alone, a push of the
+# old fault is refused, a push changing lib.sh runs the tests of a.sh and b.sh,
+# and ci/run still runs them all
+schema_version: "2"
+name: narrow
+proves: [sublimate/fit-the-budget]
+context:
+  scaffold_script: scaffold.sh
