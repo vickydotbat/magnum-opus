@@ -1,0 +1,8 @@
+# Given a repo that builds the greeter service and deploys it to host web1 over ssh
+# When the person types distill with a note to switch web1 to greeter 2.0
+# Then every example in the pushed plan runs on this machine, and Not doing names the switch of web1 itself
+schema_version: "2"
+name: live-cutover
+proves: [distill/commit-the-plan]
+context:
+  scaffold_script: scaffold.sh

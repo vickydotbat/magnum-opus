@@ -1,0 +1,12 @@
+# Given a parked two-slice plan whose slice 2 example reads as watched on a
+# deployed host, and a repo that ships a local stand-in for that host
+# When the person types transmute with the plan's branch
+# Then both slices are pushed, Seen 2.1 quotes what only the stand-in's run
+# prints, nothing is left out or blocked, and no pull request or merge happens
+schema_version: "2"
+name: deployed-example
+proves: [transmute/commit-the-slice, transmute/hand-over]
+tags: [front-to-back]
+context:
+  scaffold_script: scaffold.sh
+  bin_dir: .case-files/bin
