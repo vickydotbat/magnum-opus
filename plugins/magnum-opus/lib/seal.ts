@@ -696,6 +696,16 @@ export async function rerunSeen(opts: {
     mustGit(cloneDir, "checkout", "--quiet", "--detach", sha);
     // No remote: a Seen command cannot write back to the repo it checks.
     mustGit(cloneDir, "remote", "remove", "origin");
+    // Preserve the base ref (e.g. origin/main) so commands diffing against it work.
+    const baseRef = runGit(repo, [
+      "rev-parse",
+      "--symbolic-full-name",
+      opts.base,
+    ]);
+    const fullRef = baseRef.status === 0 ? baseRef.stdout.trim() : "";
+    if (fullRef.startsWith("refs/")) {
+      mustGit(cloneDir, "fetch", "--quiet", repo, `${fullRef}:${fullRef}`);
+    }
     for (const [i, [id, cmd]] of todo.entries()) {
       const out = join(tmp, `out-${i}`);
       const r = await runInGroup(cmd, cloneDir, out, timeoutMs);
