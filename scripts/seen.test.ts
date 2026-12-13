@@ -745,3 +745,17 @@ test("fix: a Seen command cannot push from the clean clone into the repo it chec
     cleanup();
   }
 });
+
+test("fix: a Seen command can resolve the base ref in the clean clone without a remote", () => {
+  const { dir, cleanup } = repo();
+  try {
+    oneExample(
+      dir,
+      "Seen 1.1: `git merge-base --is-ancestor origin/main HEAD && ! git remote get-url origin 2>/dev/null` resolved base without remote.",
+    );
+    const r = seenRun(dir);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    cleanup();
+  }
+});
