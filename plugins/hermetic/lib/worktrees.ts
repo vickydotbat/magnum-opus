@@ -29,6 +29,7 @@ export function git(
     cwd,
     encoding: "utf8",
     timeout,
+    maxBuffer: 64 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
     env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
   });
