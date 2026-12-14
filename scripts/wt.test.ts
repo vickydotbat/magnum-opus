@@ -1483,3 +1483,21 @@ test("review: env -S/--split-string and wt switch -- <branch> cannot bypass wt g
     );
   });
 });
+
+test("wt remove allows a clean worktree whose ls-files -v output exceeds 1 MiB", () => {
+  const { top } = makeRepo();
+  const big = join(top, ".worktrees", "big");
+  ok(top, "worktree", "add", "-q", "-b", "big", big);
+  // Exceed spawnSync's default 1 MiB maxBuffer (~1.2 MiB of tracked paths).
+  const dir = join(big, "a".repeat(200), "b".repeat(200), "c".repeat(200));
+  mkdirSync(dir, { recursive: true });
+  for (let i = 0; i < 2000; i++) {
+    writeFileSync(
+      join(dir, `f-${String(i).padStart(4, "0")}-${"x".repeat(40)}`),
+      "",
+    );
+  }
+  ok(big, "add", ".");
+  ok(big, "commit", "-q", "-m", "many tracked files");
+  passes(decide("wt remove big", top));
+});

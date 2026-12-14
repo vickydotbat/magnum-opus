@@ -1164,11 +1164,11 @@ function guardWtRemove(
         "--untracked-files=all",
       );
       const flags = git(entry.path, "ls-files", "-v");
-      const why = !status.ok
+      const why = !status.ok || !flags.ok
         ? "git cannot read its state"
         : status.out !== ""
         ? "it holds uncommitted or untracked files"
-        : !flags.ok || /^([a-z]|S) /m.test(flags.out)
+        : /^([a-z]|S) /m.test(flags.out)
         ? "it holds assume-unchanged or skip-worktree files"
         : "";
       if (why) {
